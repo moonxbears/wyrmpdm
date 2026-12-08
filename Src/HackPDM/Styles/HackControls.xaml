@@ -69,7 +69,7 @@
 		x:Key="EntryCellTextBlockStyle"
 		BasedOn="{StaticResource CompactCellTextBlockStyle}"
 		TargetType="TextBlock">
-		<Setter Property="Padding" Value="4,0,4,0" />
+		<Setter Property="Padding" Value="0" />
 	</Style>
 
 	<!--  ===== Banners =====  -->

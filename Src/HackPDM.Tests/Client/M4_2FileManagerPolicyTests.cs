@@ -280,4 +280,137 @@ public sealed class M4_2FileManagerPolicyTests
 		Assert.True( double.IsFinite( LayoutRules.ApplyDetailsPreviewSplitterDelta( layout, double.NaN, double.NaN ) ) );
 		Assert.Equal( LayoutRules.MinPreviewRightHeight, layout.PreviewPaneSize );
 	}
+
+	[Fact]
+	public void EntryRowDisplayName_OmitsMatchingTypeExtensionAndSortsByDisplayName()
+	{
+		Assert.Equal( "Bracket", new EntryRow { Name = "Bracket.SLDPRT", Type = "sldprt" }.DisplayName );
+		Assert.Equal( "archive.tar", new EntryRow { Name = "archive.tar.gz", Type = "gz" }.DisplayName );
+		Assert.Equal( "part", new EntryRow { Name = "part.sldprt", Type = ".sldprt" }.DisplayName );
+		Assert.Equal( "README", new EntryRow { Name = "README", Type = "" }.DisplayName );
+		Assert.Equal( "notes.txt", new EntryRow { Name = "notes.txt", Type = null }.DisplayName );
+		Assert.Equal( "notes.txt", new EntryRow { Name = "notes.txt", Type = "pdf" }.DisplayName );
+		Assert.Equal( ".gitignore", new EntryRow { Name = ".gitignore", Type = "gitignore" }.DisplayName );
+		Assert.Equal( "foo_txt", new EntryRow { Name = "foo_txt", Type = "txt" }.DisplayName );
+		Assert.Equal( "", new EntryRow { Name = null, Type = "txt" }.DisplayName );
+
+		Assert.DoesNotContain( nameof( EntryRow.FullName ), EntryRowKeys.Names );
+		Assert.False( EntryRowKeys.TryGetSortKey( nameof( EntryRow.FullName ), out _ ) );
+		Assert.False( EntryRowKeys.TryGetGroupKey( nameof( EntryRow.FullName ), out _ ) );
+
+		List<EntryRow> rows =
+		[
+			new() { Name = "bracket-1.sldprt", Type = "sldprt" },
+			new() { Name = "bracket.sldprt", Type = "sldprt" },
+		];
+		EntryListResult result = new( rows, RemoteCount: 2, LocalOnlyCount: 0, LocalAndRemoteCount: 2 );
+		var prepared = EntryListRules.PreparePresentation( result, ( nameof( EntryRow.Name ), Descending: false ) );
+		Assert.Equal( [ "bracket.sldprt", "bracket-1.sldprt" ], prepared.Rows.Select( r => r.Name ) );
+	}
+
+	[Fact]
+	public void EntryColumns_OmitFullNameByDefaultAndMigrateLegacySavedSettings()
+	{
+		OdooEntryColumns defaults = new();
+		Assert.False( defaults.Columns.ContainsKey( nameof( EntryRow.FullName ) ) );
+		Assert.True( defaults.Columns[ nameof( EntryRow.Name ) ]!.Column.AutoSize );
+
+		Dictionary<string, OdooEntryColumnID?> legacy = new()
+		{
+			[ nameof( EntryRow.Name ) ] = new() { BindingPath = nameof( EntryRow.Name ), Column = new() { DisplayIndex = 0, Header = "Name", Width = 200, AutoSize = false } },
+			[ nameof( EntryRow.FullName ) ] = new() { BindingPath = nameof( EntryRow.FullName ), Column = new() { DisplayIndex = 1, Header = "Full Name", Width = 240, AutoSize = true } },
+			[ nameof( EntryRow.Type ) ] = new() { BindingPath = nameof( EntryRow.Type ), Column = new() { DisplayIndex = 2, Header = "Type", Width = 70, AutoSize = false } },
+			[ nameof( EntryRow.RemoteDate ) ] = new() { BindingPath = nameof( EntryRow.RemoteDate ), Column = new() { DisplayIndex = 7, Header = "Remote Date", Width = 150, AutoSize = false } },
+		};
+
+		Assert.True( ColumnRules.MigrateLegacyColumns( legacy ) );
+		Assert.False( legacy.ContainsKey( nameof( EntryRow.FullName ) ) );
+		Assert.True( legacy[ nameof( EntryRow.Name ) ]!.Column.AutoSize );
+		Assert.Equal( 0, legacy[ nameof( EntryRow.Name ) ]!.Column.DisplayIndex );
+		Assert.Equal( 1, legacy[ nameof( EntryRow.Type ) ]!.Column.DisplayIndex );
+		Assert.Equal( 2, legacy[ nameof( EntryRow.RemoteDate ) ]!.Column.DisplayIndex );
+		Assert.False( ColumnRules.MigrateLegacyColumns( legacy ) );
+	}
+
+	[Fact]
+	public void PathCopyRules_ResolvesRelativeAndAbsolutePathsForFoldersAndEntries()
+	{
+		using PwaScope pwa = new( create: false );
+		string normalizedVault = Path.TrimEndingDirectorySeparator( Path.GetFullPath( pwa.Absolute ) );
+
+		// Breadcrumb folder paths (root, nested, and custom root name)
+		Assert.Equal( "root", PathCopyRules.ResolveFolderRelativePath( "root", [ "root" ] ) );
+		Assert.Equal( normalizedVault, PathCopyRules.ResolveFolderAbsolutePath( "root", [ "root" ] ) );
+		Assert.Equal( @"root\Projects\Parts", PathCopyRules.ResolveFolderRelativePath( @"root\Projects\Parts", [ "root", "Projects", "Parts" ] ) );
+		Assert.Equal(
+			Path.Combine( normalizedVault, "Projects", "Parts" ),
+			PathCopyRules.ResolveFolderAbsolutePath( @"root\Projects\Parts", [ "root", "Projects", "Parts" ] ) );
+		Assert.Equal(
+			@"VaultRoot\Projects\Parts",
+			PathCopyRules.ResolveFolderRelativePath( @"VaultRoot\Projects\Parts", [ "VaultRoot", "Projects", "Parts" ] ) );
+		Assert.Equal(
+			Path.Combine( normalizedVault, "Projects", "Parts" ),
+			PathCopyRules.ResolveFolderAbsolutePath( @"VaultRoot\Projects\Parts", [ "VaultRoot", "Projects", "Parts" ] ) );
+
+		// Remote, synced (Both), local-only, and fallback entry paths
+		EntryRow remote = new()
+		{
+			Id = 10,
+			Name = "Bracket.SLDPRT",
+			Type = "sldprt",
+			FullName = "root / Projects / Parts / Bracket.SLDPRT",
+			ReprType = EntryReprType.Remote,
+		};
+		EntryRow synced = new()
+		{
+			Id = 11,
+			Name = "Assy.SLDASM",
+			Type = "sldasm",
+			FullName = @"root\Projects\Parts\Assy.SLDASM",
+			ReprType = EntryReprType.Both,
+		};
+		string localFullPath = Path.Combine( normalizedVault, "Projects", "Parts", "Draft.txt" );
+		EntryRow localOnly = new()
+		{
+			Id = null,
+			Name = "Draft.txt",
+			Type = "txt",
+			FullName = localFullPath,
+			ReprType = EntryReprType.Local,
+		};
+		EntryRow fallback = new()
+		{
+			Name = "Loose.pdf",
+			Type = "pdf",
+			FullName = null,
+		};
+
+		Assert.Equal( @"root\Projects\Parts\Bracket.SLDPRT", PathCopyRules.ResolveEntryRelativePath( remote, @"root\Projects\Parts" ) );
+		Assert.Equal( Path.Combine( normalizedVault, "Projects", "Parts", "Bracket.SLDPRT" ), PathCopyRules.ResolveEntryAbsolutePath( remote, @"root\Projects\Parts" ) );
+
+		Assert.Equal( @"root\Projects\Parts\Assy.SLDASM", PathCopyRules.ResolveEntryRelativePath( synced, @"root\Projects\Parts" ) );
+		Assert.Equal( Path.Combine( normalizedVault, "Projects", "Parts", "Assy.SLDASM" ), PathCopyRules.ResolveEntryAbsolutePath( synced, @"root\Projects\Parts" ) );
+
+		Assert.Equal( @"root\Projects\Parts\Draft.txt", PathCopyRules.ResolveEntryRelativePath( localOnly, @"root\Projects\Parts" ) );
+		Assert.Equal( localFullPath, PathCopyRules.ResolveEntryAbsolutePath( localOnly, @"root\Projects\Parts" ) );
+
+		Assert.Equal( @"root\Projects\Parts\Loose.pdf", PathCopyRules.ResolveEntryRelativePath( fallback, @"root\Projects\Parts" ) );
+		Assert.Equal( Path.Combine( normalizedVault, "Projects", "Parts", "Loose.pdf" ), PathCopyRules.ResolveEntryAbsolutePath( fallback, @"root\Projects\Parts" ) );
+
+		// Multi-selection formatting
+		string? multiRelative = PathCopyRules.FormatEntryPaths( [ remote, localOnly ], absolute: false, @"root\Projects\Parts" );
+		Assert.Equal(
+			$"root\\Projects\\Parts\\Bracket.SLDPRT{Environment.NewLine}root\\Projects\\Parts\\Draft.txt",
+			multiRelative );
+		string? multiAbsolute = PathCopyRules.FormatEntryPaths( [ remote, localOnly ], absolute: true, @"root\Projects\Parts" );
+		Assert.Equal(
+			$"{Path.Combine( normalizedVault, "Projects", "Parts", "Bracket.SLDPRT" )}{Environment.NewLine}{localFullPath}",
+			multiAbsolute );
+
+		// ActionRules enablement
+		Assert.False( ActionRules.CanCopySelectedRelativePath( [] ) );
+		Assert.False( ActionRules.CanCopySelectedAbsolutePath( [] ) );
+		Assert.True( ActionRules.CanCopySelectedRelativePath( [ remote ], @"root\Projects\Parts" ) );
+		Assert.True( ActionRules.CanCopySelectedAbsolutePath( [ remote ], @"root\Projects\Parts" ) );
+	}
 }

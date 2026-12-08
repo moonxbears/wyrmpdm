@@ -293,7 +293,7 @@ public sealed partial class HackFileManagerView
 
 	private void OnTreeViewItemLoaded( TreeViewItem item )
 	{
-		RowSizing.SetBaseFontSize( item, Math.Clamp( UIStorage.ColumnsInfo.FontSize, 10, 14 ) );
+		RowSizing.SetBaseFontSize( item, Math.Clamp( UIStorage.ColumnsInfo.FontSize, AccessibilitySettings.MinListFont, AccessibilitySettings.MaxListFont ) );
 		if( item.Content is Panel panel )
 			RemoveFolderBadges( panel );
 	}

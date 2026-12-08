@@ -86,7 +86,7 @@
 			<SolidColorBrush x:Key="HackPanelStrokeBrush" Color="DimGray" />
 			<CornerRadius x:Key="HackPanelCornerRadius">10</CornerRadius>
 			<Thickness x:Key="HackPanelBorderThickness">3</Thickness>
-			<FontFamily x:Key="ContentControlThemeFontFamily">ms-appx:///Uno.Fonts.Roboto/Fonts/Roboto-Regular.ttf#Roboto</FontFamily>
+			<FontFamily x:Key="ContentControlThemeFontFamily">ms-appx:///Assets/Fonts/Inter-Regular.ttf#Inter</FontFamily>
 
 			<Style BasedOn="{StaticResource CompactTableViewStyle}" TargetType="tv:TableView" />
 			<Style BasedOn="{StaticResource CompactTableViewStyle}" TargetType="ctrl:EntryTableView" />

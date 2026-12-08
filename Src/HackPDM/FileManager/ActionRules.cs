@@ -117,6 +117,12 @@ internal static class ActionRules
 	public static bool CanShowInGraph( IReadOnlyList<EntryRow> selected )
 		=> AnyIdle( selected, isOperationBusy: false, IsRemoteEntry );
 
+	public static bool CanCopySelectedRelativePath( IReadOnlyList<EntryRow> selected, string? currentFolderTreePath = null )
+		=> PathCopyRules.CanCopyEntryPaths( selected, absolute: false, currentFolderTreePath );
+
+	public static bool CanCopySelectedAbsolutePath( IReadOnlyList<EntryRow> selected, string? currentFolderTreePath = null )
+		=> PathCopyRules.CanCopyEntryPaths( selected, absolute: true, currentFolderTreePath );
+
 	public static bool CanUploadPreview(
 		IReadOnlyList<EntryRow> selected,
 		int? selectedHistoryVersionId = null,

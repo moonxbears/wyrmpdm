@@ -312,6 +312,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 			_state.SelectedDirectory = value;
 			LastSelectedNodePath = value?.TreePath;
 			NotifyDirectoryCommandsChanged();
+			RefreshCopyPathCommandState();
 		}
 	}
 
@@ -327,7 +328,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		set => _state.SelectedDetailTab = value;
 	}
 
-	[ObservableProperty] public partial IReadOnlyList<EntryRow> SelectedEntries { get; set; } = [];
+	[ObservableProperty]
+	[NotifyPropertyChangedFor( nameof( CanCopySelectedPath ) )]
+	public partial IReadOnlyList<EntryRow> SelectedEntries { get; set; } = [];
 
 	partial void OnSelectedEntriesChanged( IReadOnlyList<EntryRow> value )
 	{

@@ -45,7 +45,7 @@ public sealed partial class HackFileManagerView : Page
 
 	private static readonly TableColumnSpec[] LocalChangesCols =
 	[
-		new( "File Name", "EntryNameCellTemplate", 130 ),
+		new( "File Name", "ChangesNameCellTemplate", 130 ),
 		new( "Status", "ChangesStatusCellTemplate" ),
 		new( "Size", "ChangesSizeCellTemplate", 78 ),
 		new( "Local Date", "EntryLocalDateCellTemplate", 152 ),
@@ -53,7 +53,7 @@ public sealed partial class HackFileManagerView : Page
 
 	private static readonly TableColumnSpec[] RemoteChangesCols =
 	[
-		new( "File Name", "EntryNameCellTemplate", 130 ),
+		new( "File Name", "ChangesNameCellTemplate", 130 ),
 		new( "Status", "ChangesStatusCellTemplate" ),
 		new( "Size", "ChangesSizeCellTemplate", 78 ),
 		new( "Remote Date", "EntryRemoteDateCellTemplate", 152 ),
@@ -545,14 +545,38 @@ public sealed partial class HackFileManagerView : Page
 	private void OnPipReturnRequested( object? sender, EventArgs e ) => ReturnPreviewToPage();
 	private void OnPipWindowClosed( object sender, WindowEventArgs args ) => DetachPip();
 
-	private async void CopyPath_Click( object sender, RoutedEventArgs e )
+	private void CopyPathFlyout_Opening( object? sender, object e )
+	{
+		string? relative = ResolveCurrentFolderPath( absolute: false );
+		string? absolute = ResolveCurrentFolderPath( absolute: true );
+		CopyRelativePathItem.IsEnabled = !string.IsNullOrWhiteSpace( relative );
+		CopyAbsolutePathItem.IsEnabled = !string.IsNullOrWhiteSpace( absolute );
+		ToolTipService.SetToolTip( CopyRelativePathItem, relative );
+		ToolTipService.SetToolTip( CopyAbsolutePathItem, absolute );
+	}
+
+	private async void CopyRelativePath_Click( object sender, RoutedEventArgs e )
+		=> await CopyBreadcrumbPathAsync( absolute: false );
+
+	private async void CopyAbsolutePath_Click( object sender, RoutedEventArgs e )
+		=> await CopyBreadcrumbPathAsync( absolute: true );
+
+	private string? ResolveCurrentFolderPath( bool absolute )
+	{
+		string? treePath = ViewModel.LastSelectedNodePath ?? LastSelectedNode?.LinkedData.FullPath;
+		IEnumerable<string?> breadcrumbNames = BreadcrumbPath.Select( static item => item.Name );
+		return absolute
+			? PathCopyRules.ResolveFolderAbsolutePath( treePath, breadcrumbNames )
+			: PathCopyRules.ResolveFolderRelativePath( treePath, breadcrumbNames );
+	}
+
+	private async Task CopyBreadcrumbPathAsync( bool absolute )
 	{
 		try
 		{
-			string? path = ViewModel.LastSelectedNodePath ?? LastSelectedNode?.LinkedData.FullPath;
-			if( string.IsNullOrWhiteSpace( path ) )
+			string? path = ResolveCurrentFolderPath( absolute );
+			if( string.IsNullOrWhiteSpace( path ) || !ClipboardHelper.TrySetText( path, "FileManager" ) )
 				return;
-			ClipboardHelper.TrySetText( path, "FileManager" );
 
 			int version = ++_copyFeedbackVersion;
 			CopyPathIcon.Glyph = "\uE8FB";

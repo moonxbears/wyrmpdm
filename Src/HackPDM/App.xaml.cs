@@ -24,8 +24,6 @@ public sealed partial class HackApp : Application
 	public static HomeView? HomePage;
 	public static Window? Window;
 
-	internal const string RobotoFontFamily = "ms-appx:///Uno.Fonts.Roboto/Fonts/Roboto-Regular.ttf#Roboto";
-
 	private static readonly TimeSpan AutomationStopTimeout = TimeSpan.FromSeconds( 3 );
 	private static int _terminating;
 
@@ -36,7 +34,7 @@ public sealed partial class HackApp : Application
 	{
 		AppSettingsStore.StartPreload();
 #if !WINDOWS
-		Uno.UI.FeatureConfiguration.Font.DefaultTextFontFamily = RobotoFontFamily;
+		Uno.UI.FeatureConfiguration.Font.DefaultTextFontFamily = AccessibilityService.FontUriFor( UiFontFamily.Inter );
 #endif
 		InitializeComponent();
 #if !WINDOWS
@@ -48,6 +46,7 @@ public sealed partial class HackApp : Application
 		RequestedTheme = ResolveAppTheme( palette );
 		ThemeService.ApplyStartupResources(
 			Resources, palette, form, overrides: null, highContrastText: false, deferCompactRemoval: true );
+		AccessibilityService.ApplyStartupResources( Resources, new AccessibilitySettings() );
 	}
 
 	private static ApplicationTheme ResolveAppTheme( PaletteName palette )
@@ -180,7 +179,7 @@ public sealed partial class HackApp : Application
 		catch { }
 #endif
 		ThemeService.ApplyStartupResources( Resources, savedTheme, accessibility, deferCompactRemoval: false );
-		AccessibilityService.ApplyStartupTextScale( accessibility );
+		AccessibilityService.ApplyStartupResources( Resources, accessibility );
 	}
 
 	private static void EnsureTempDirectoryAsync()

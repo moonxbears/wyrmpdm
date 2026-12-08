@@ -22,6 +22,41 @@ internal static class ColumnRules
 	private const double DefaultFixedWidth = 100;
 	private const double DefaultDateWidth = 155;
 
+	public static bool MigrateLegacyColumns( Dictionary<string, OdooEntryColumnID?> savedColumns )
+	{
+		ArgumentNullException.ThrowIfNull( savedColumns );
+		if( !savedColumns.Remove( nameof( EntryRow.FullName ) ) )
+			return false;
+
+		bool anyAutoSize = false;
+		List<OdooEntryColumn> remaining = [];
+		foreach( OdooEntryColumnID? entry in savedColumns.Values )
+		{
+			if( entry?.Column is not { } col )
+				continue;
+			if( col.AutoSize )
+				anyAutoSize = true;
+			remaining.Add( col );
+		}
+
+		if( !anyAutoSize
+			&& savedColumns.TryGetValue( nameof( EntryRow.Name ), out OdooEntryColumnID? nameEntry )
+			&& nameEntry?.Column is { } nameCol )
+		{
+			nameCol.AutoSize = true;
+		}
+
+		remaining.Sort( static ( a, b ) => a.DisplayIndex.CompareTo( b.DisplayIndex ) );
+		int nextIndex = 0;
+		foreach( OdooEntryColumn col in remaining )
+		{
+			if( col.DisplayIndex >= 0 )
+				col.DisplayIndex = nextIndex++;
+		}
+
+		return true;
+	}
+
 	public static ResolvedColumnSpec ResolveColumn( string property, OdooEntryColumnID? savedEntry, OdooEntryColumnID? defaultEntry )
 	{
 		OdooEntryColumn? cfg = ( savedEntry ?? defaultEntry )?.Column;

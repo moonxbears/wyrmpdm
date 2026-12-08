@@ -11,6 +11,7 @@ using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.Dialogs;
+using HackPDM.Infrastructure;
 using HackPDM.Status;
 
 using CommunityToolkit.Mvvm.Input;
@@ -36,8 +37,8 @@ public sealed partial class HackFileManagerViewModel
 	private void NotifySelectionCommandsChanged() => NotifyAll(
 		GetLatestSelectedCommand, CheckoutSelectedCommand, UndoCheckoutSelectedCommand, LogicalDeleteSelectedCommand,
 		CommitSelectedCommand, OpenSelectedCommand, OpenSelectedLatestRemoteCommand, OpenSelectedLatestLocalCommand,
-		ShowSelectedInGraphCommand, OpenSelectedFoldersCommand, LocalDeleteSelectedCommand,
-		PermanentDeleteSelectedCommand, UploadPreviewImageCommand );
+		ShowSelectedInGraphCommand, CopySelectedRelativePathCommand, CopySelectedAbsolutePathCommand,
+		OpenSelectedFoldersCommand, LocalDeleteSelectedCommand, PermanentDeleteSelectedCommand, UploadPreviewImageCommand );
 
 	private void NotifyDownloadCommandsChanged() => NotifyAll( ResumeSavedDownloadCommand, ClearSavedDownloadCommand );
 
@@ -63,6 +64,15 @@ public sealed partial class HackFileManagerViewModel
 	private bool CanLogicalDeleteSelected() => ActionRules.CanLogicalDeleteSelected( SelectedEntries, IsOperationBusy );
 	private bool CanOpenSelected() => ActionRules.CanOpenSelected( SelectedEntries, IsOperationBusy );
 	private bool CanShowInGraph() => ActionRules.CanShowInGraph( SelectedEntries );
+	private bool CanCopySelectedRelativePath() => ActionRules.CanCopySelectedRelativePath( SelectedEntries, LastSelectedNodePath );
+	private bool CanCopySelectedAbsolutePath() => ActionRules.CanCopySelectedAbsolutePath( SelectedEntries, LastSelectedNodePath );
+	public bool CanCopySelectedPath => CanCopySelectedRelativePath() || CanCopySelectedAbsolutePath();
+
+	internal void RefreshCopyPathCommandState()
+	{
+		OnPropertyChanged( nameof( CanCopySelectedPath ) );
+		NotifyAll( CopySelectedRelativePathCommand, CopySelectedAbsolutePathCommand );
+	}
 	private bool CanLocalDeleteSelected() => ActionRules.CanLocalDeleteSelected( SelectedEntries, IsOperationBusy );
 	private bool CanUploadPreview() => ActionRules.CanUploadPreview( SelectedEntries, SelectedHistory?.Version, IsOperationBusy );
 	private bool CanUseSavedDownload() => ActionRules.CanResumeSavedDownload( HasResumableDownload, IsOperationBusy );
@@ -444,6 +454,19 @@ public sealed partial class HackFileManagerViewModel
 		_state.PendingGraphRoots = ids;
 		GraphRequested?.Invoke();
 	} );
+
+	[RelayCommand( CanExecute = nameof( CanCopySelectedRelativePath ) )]
+	private void CopySelectedRelativePath() => CopySelectedEntryPaths( absolute: false );
+
+	[RelayCommand( CanExecute = nameof( CanCopySelectedAbsolutePath ) )]
+	private void CopySelectedAbsolutePath() => CopySelectedEntryPaths( absolute: true );
+
+	private void CopySelectedEntryPaths( bool absolute )
+	{
+		string? text = PathCopyRules.FormatEntryPaths( SelectedEntries, absolute, LastSelectedNodePath );
+		if( !string.IsNullOrWhiteSpace( text ) )
+			ClipboardHelper.TrySetText( text, "FileManager" );
+	}
 
 	[RelayCommand( CanExecute = nameof( CanRunLocalSelectionOp ) )]
 	private Task OpenSelectedFoldersAsync()

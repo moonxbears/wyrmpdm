@@ -107,14 +107,16 @@ public sealed partial class HackFileManagerView
 			return;
 
 		OdooEntryColumns info = UIStorage.ColumnsInfo;
-		RowSizing.SetBaseFontSize( table, Math.Clamp( info.FontSize, 10, 14 ) );
-		RowSizing.SetBaseHeight( table, Math.Clamp( info.RowHeight, 24, 48 ) );
+		RowSizing.SetBaseFontSize( table, Math.Clamp( info.FontSize, AccessibilitySettings.MinListFont, AccessibilitySettings.MaxListFont ) );
+		RowSizing.SetBaseHeight( table, Math.Clamp( info.RowHeight, AccessibilitySettings.MinRowHeight, AccessibilitySettings.MaxRowHeight ) );
 		table.RowDetailsVisibilityMode = info.GroupCollapsed
 			? TableViewRowDetailsVisibilityMode.VisibleWhenSelected
 			: TableViewRowDetailsVisibilityMode.Collapsed;
 #if WINDOWS
 		table.DefaultGroupState = info.GroupCollapsed ? TableViewGroupState.Collapsed : TableViewGroupState.Expanded;
 #endif
+
+		bool migratedLegacyColumns = ColumnRules.MigrateLegacyColumns( UIStorage.Columns );
 
 		UiGuards.RunSuppressed( ref _applyingColumns, () =>
 		{
@@ -152,6 +154,9 @@ public sealed partial class HackFileManagerView
 				_columnTrackingAttached = true;
 			}
 		} );
+
+		if( migratedLegacyColumns )
+			ViewModel.ScheduleSettingsSave();
 	}
 
 	private void SaveColumnSettings()
@@ -204,7 +209,13 @@ public sealed partial class HackFileManagerView
 
 	private void OnGroupByFlyoutOpening( object? sender, object e )
 	{
-		IList<MenuFlyoutItemBase>? items = ReferenceEquals( sender, GroupByToolbarFlyout )
+		bool isToolbar = ReferenceEquals( sender, GroupByToolbarFlyout );
+		if( !isToolbar )
+		{
+			ViewModel.RefreshCopyPathCommandState();
+			UpdateEntryCopyPathTooltips();
+		}
+		IList<MenuFlyoutItemBase>? items = isToolbar
 			? GroupByToolbarFlyout?.Items
 			: EntryGroupBy?.Items;
 		if( items is { Count: 0 } )
@@ -212,6 +223,31 @@ public sealed partial class HackFileManagerView
 			foreach( string field in EntryRowKeys.Names )
 				items.Add( new MenuFlyoutItem { Text = field, Command = ViewModel.GroupByCommand, CommandParameter = field } );
 		}
+	}
+
+	private void UpdateEntryCopyPathTooltips()
+	{
+		if( EntryCopyRelativePath is null || EntryCopyAbsolutePath is null )
+			return;
+		IReadOnlyList<EntryRow> selected = ViewModel.SelectedEntries;
+		if( selected is [ EntryRow single ] )
+		{
+			IEnumerable<string?> breadcrumbNames = BreadcrumbPath.Select( static item => item.Name );
+			ToolTipService.SetToolTip(
+				EntryCopyRelativePath,
+				PathCopyRules.ResolveEntryRelativePath( single, ViewModel.LastSelectedNodePath, breadcrumbNames ) );
+			ToolTipService.SetToolTip(
+				EntryCopyAbsolutePath,
+				PathCopyRules.ResolveEntryAbsolutePath( single, ViewModel.LastSelectedNodePath, breadcrumbNames ) );
+			return;
+		}
+		int count = selected.Count;
+		ToolTipService.SetToolTip(
+			EntryCopyRelativePath,
+			count > 1 ? $"Copy relative paths for {count} selected entries" : null );
+		ToolTipService.SetToolTip(
+			EntryCopyAbsolutePath,
+			count > 1 ? $"Copy absolute paths for {count} selected entries" : null );
 	}
 
 	private void OnColumnWidthChanged( DependencyObject sender, DependencyProperty dp ) => PersistColumnChanges();

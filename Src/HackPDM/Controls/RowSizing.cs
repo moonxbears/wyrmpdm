@@ -2,13 +2,16 @@ using System;
 using System.Collections.Generic;
 
 using HackPDM.Core.Configuration;
+using HackPDM.Infrastructure;
 using HackPDM.Storage;
 
 using CommunityToolkit.Mvvm.ComponentModel;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Data;
+using Microsoft.UI.Xaml.Media;
 
 using WinUI.TableView;
 
@@ -18,7 +21,7 @@ namespace HackPDM.Controls;
 [Bindable]
 public sealed partial class GroupedEntryColumnWidths : ObservableObject
 {
-	private double _scale = AccessibilitySettings.RowScaleFor( UIStorage.GlobalData.Accessibility.TextSize );
+	private double _scale = UIStorage.GlobalData.Accessibility.ColumnScale;
 
 	public GroupedEntryColumnWidths() => RowSizing.RegisterGroupedColumns( this );
 
@@ -42,12 +45,14 @@ public sealed partial class GroupedEntryColumnWidths : ObservableObject
 }
 
 /// <summary>
-/// Scales row heights, font sizes, and fixed-width columns for Settings → Accessibility (Text size and Comfortable row spacing).
+/// Scales row heights, tree heights, font sizes, cell padding, tracking, icons, and fixed-width columns
+/// for Settings → Accessibility.
 /// </summary>
 public static class RowSizing
 {
 	private const double TableMinGap = 4;
 	private const double MinFontSize = 9;
+	private const double IconBaseRatio = 28.0 / 22.0;
 	private const int PruneInterval = 256;
 
 	private static readonly List<WeakReference<FrameworkElement>> Rows = [];
@@ -62,6 +67,9 @@ public static class RowSizing
 
 	public static readonly DependencyProperty ScalesColumnsProperty = DependencyProperty.RegisterAttached(
 		"ScalesColumns", typeof( bool ), typeof( RowSizing ), new PropertyMetadata( false, OnBaseChanged ) );
+
+	public static readonly DependencyProperty ScalesIconProperty = DependencyProperty.RegisterAttached(
+		"ScalesIcon", typeof( bool ), typeof( RowSizing ), new PropertyMetadata( false, OnBaseChanged ) );
 
 	private static readonly DependencyProperty BaseWidthProperty = DependencyProperty.RegisterAttached(
 		"BaseWidth", typeof( double ), typeof( RowSizing ), new PropertyMetadata( double.NaN ) );
@@ -81,8 +89,11 @@ public static class RowSizing
 	public static bool GetScalesColumns( DependencyObject element ) => (bool)element.GetValue( ScalesColumnsProperty );
 	public static void SetScalesColumns( DependencyObject element, bool value ) => element.SetValue( ScalesColumnsProperty, value );
 
+	public static bool GetScalesIcon( DependencyObject element ) => (bool)element.GetValue( ScalesIconProperty );
+	public static void SetScalesIcon( DependencyObject element, bool value ) => element.SetValue( ScalesIconProperty, value );
+
 	private static AccessibilitySettings Settings => UIStorage.GlobalData.Accessibility;
-	private static double ColumnScale => AccessibilitySettings.RowScaleFor( Settings.TextSize );
+	private static double ColumnScale => Settings.ColumnScale;
 
 	/// <summary>Sets a column to <paramref name="normalWidth"/> (its width at Medium text), scaled to the text size.</summary>
 	public static void SetColumnWidth( TableViewColumn column, double normalWidth )
@@ -120,7 +131,7 @@ public static class RowSizing
 		GroupedColumnSets.Add( new( widths ) );
 	}
 
-	/// <summary>Resizes every list, tree and table row on screen to the current settings.</summary>
+	/// <summary>Resizes every list, tree, icon, and table row on screen to the current settings.</summary>
 	public static void RefreshAll()
 	{
 		double scale = ColumnScale;
@@ -153,13 +164,18 @@ public static class RowSizing
 			}
 
 			if( element is TableView table )
-				table.Loaded += static ( sender, _ ) => ScaleColumns( (TableView)sender );
-			else if( element is Grid grid )
-				grid.Loaded += static ( sender, _ ) =>
+			{
+				table.Loaded += static ( sender, _ ) => { ScaleColumns( (TableView)sender ); ApplySubtreeVisuals( (TableView)sender, Settings, includeHeaders: true ); };
+				table.ContainerContentChanging += static ( _, args ) =>
 				{
-					if( GetScalesColumns( (Grid)sender ) )
-						ScaleGridColumns( (Grid)sender );
+					if( !args.InRecycleQueue && args.ItemContainer is FrameworkElement container )
+						ApplySubtreeVisuals( container, Settings, includeHeaders: false );
 				};
+			}
+			else if( element is TreeViewItem item )
+				item.Loaded += static ( sender, _ ) => ApplyTreeItemVisuals( (TreeViewItem)sender, Settings );
+			else if( element is Grid grid )
+				grid.Loaded += static ( sender, _ ) => { if( GetScalesColumns( (Grid)sender ) ) ScaleGridColumns( (Grid)sender ); };
 		}
 		Apply( element );
 	}
@@ -173,10 +189,7 @@ public static class RowSizing
 				continue;
 			double baseWidth = (double)column.GetValue( BaseWidthProperty );
 			if( double.IsNaN( baseWidth ) )
-			{
-				baseWidth = column.Width.Value;
-				column.SetValue( BaseWidthProperty, baseWidth );
-			}
+				column.SetValue( BaseWidthProperty, baseWidth = column.Width.Value );
 			column.Width = new GridLength( Math.Round( baseWidth * scale ) );
 		}
 	}
@@ -184,28 +197,131 @@ public static class RowSizing
 	private static void Apply( FrameworkElement element )
 	{
 		AccessibilitySettings settings = Settings;
+		if( GetScalesIcon( element ) )
+		{
+			ApplyIconScale( element, settings );
+			return;
+		}
 		if( element is Grid grid && GetScalesColumns( grid ) )
 			ScaleGridColumns( grid );
 
 		double baseFont = GetBaseFontSize( element );
 		if( !double.IsNaN( baseFont ) && element is Control control )
+		{
 			control.FontSize = Math.Max( MinFontSize, baseFont + settings.ListFontDelta );
+			control.FontFamily = AccessibilityService.CurrentFontFamily;
+#if WINDOWS
+			control.CharacterSpacing = settings.CharacterSpacing;
+#endif
+		}
 
 		double baseHeight = GetBaseHeight( element );
 		if( double.IsNaN( baseHeight ) )
 			return;
 
-		double height = settings.RowHeight( baseHeight );
 		if( element is TableView table )
 		{
+			double height = settings.RowHeight( baseHeight );
 			table.RowMinHeight = Math.Max( 0, height - TableMinGap );
 			table.RowHeight = height;
+			double headerH = Math.Clamp( Math.Round( settings.EffectiveChromeFontSize + 14 ), 22, 46 );
+			table.HeaderRowHeight = headerH;
+			table.HeaderRowMinHeight = Math.Max( 0, headerH - TableMinGap );
 			if( table.IsLoaded )
+			{
 				ScaleColumns( table );
+				ApplySubtreeVisuals( table, settings, includeHeaders: true );
+			}
+		}
+		else if( element is TreeViewItem treeItem )
+		{
+			treeItem.MinHeight = settings.EffectiveTreeHeight();
+			if( treeItem.IsLoaded )
+				ApplyTreeItemVisuals( treeItem, settings );
 		}
 		else
 		{
-			element.MinHeight = height;
+			element.MinHeight = Math.Max( AccessibilitySettings.MinRowHeight, settings.RowHeight( baseHeight ) );
+			if( element.IsLoaded )
+				ApplySubtreeVisuals( element, settings, includeHeaders: false );
 		}
+	}
+
+	private static void ApplyIconScale( FrameworkElement element, AccessibilitySettings settings )
+	{
+		double h = Math.Clamp( Math.Round( settings.RowHeight( AccessibilitySettings.DefaultRowHeight ) * 0.62 ), 12, 22 );
+		element.Height = h;
+		element.Width = Math.Round( h * IconBaseRatio );
+	}
+
+	private static void ApplySubtreeVisuals( DependencyObject root, AccessibilitySettings settings, bool includeHeaders )
+	{
+		FontFamily font = AccessibilityService.CurrentFontFamily;
+		int spacing = settings.CharacterSpacing;
+		double listFont = settings.EffectiveListFontSize;
+		double headerFont = Math.Max( MinFontSize, settings.EffectiveChromeFontSize - 1.5 );
+		Thickness cellPad = new( settings.EffectiveCellPadX, 0, settings.EffectiveCellPadX, 0 );
+
+		AccessibilityService.WalkVisualTree( root, node =>
+		{
+			switch( node )
+			{
+				case TableViewColumnHeader header when includeHeaders:
+					header.FontFamily = font;
+					header.FontSize = headerFont;
+#if WINDOWS
+					header.CharacterSpacing = spacing;
+#endif
+					header.Padding = cellPad;
+					return true;
+				case TableViewCell cell:
+					cell.Padding = cellPad;
+					return true;
+				case TextBlock tb when !AccessibilityService.IsIconFont( tb.FontFamily ):
+					tb.FontFamily = font;
+					tb.CharacterSpacing = spacing;
+					tb.FontSize = includeHeaders && tb.FindAncestor<TableViewColumnHeader>() is not null ? headerFont : listFont;
+					return true;
+				case FrameworkElement fe when GetScalesIcon( fe ):
+					ApplyIconScale( fe, settings );
+					return false;
+				default:
+					return true;
+			}
+		} );
+	}
+
+	private static void ApplyTreeItemVisuals( TreeViewItem item, AccessibilitySettings settings )
+	{
+		double treeH = settings.EffectiveTreeHeight();
+		double listFont = settings.EffectiveListFontSize;
+		double badgeFont = Math.Max( 8.5, listFont - 2.5 );
+		double iconSize = Math.Clamp( Math.Round( treeH * 0.56 ), 12, 20 );
+		FontFamily font = AccessibilityService.CurrentFontFamily;
+		int spacing = settings.CharacterSpacing;
+
+		AccessibilityService.WalkVisualTree( item, node =>
+		{
+			if( !ReferenceEquals( node, item ) && node is TreeViewItem )
+				return false;
+			switch( node )
+			{
+				case FrameworkElement fe when fe is ListViewItemPresenter || fe.Name is "ContentPresenterGrid" or "ContentPresenter":
+					fe.MinHeight = treeH;
+					return true;
+				case FolderIcon icon:
+					icon.IconSize = iconSize;
+					return false;
+				case TextBlock tb when !AccessibilityService.IsIconFont( tb.FontFamily ):
+					tb.FontFamily = font;
+					tb.CharacterSpacing = spacing;
+					tb.FontSize = tb.Parent is Border ? badgeFont : listFont;
+					return true;
+				default:
+					return true;
+			}
+		} );
+		if( item.FindAncestor<TreeView>() is { } tree )
+			TreeBranchGuides.RefreshTree( tree );
 	}
 }

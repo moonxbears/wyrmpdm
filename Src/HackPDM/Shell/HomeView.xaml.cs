@@ -113,7 +113,11 @@ public sealed partial class HomeView : Page
 		AppComposition.Navigation.Attach( this );
 		AppComposition.Theme.ThemeChanged += ApplyNavIconTints;
 		_layoutCaptureRegistration = WindowStateTracker.RegisterLayoutCapture( CaptureLayoutState );
-		NavFrame.Navigated += ( _, _ ) => RailBackButton.IsEnabled = NavFrame.CanGoBack;
+		NavFrame.Navigated += ( _, _ ) =>
+		{
+			RailBackButton.IsEnabled = NavFrame.CanGoBack;
+			AccessibilityService.ApplyToElement( NavFrame.Content as FrameworkElement );
+		};
 		Loaded += HomeView_Loaded;
 		Unloaded += HomeView_Unloaded;
 		ArrangeSearchDrawer();

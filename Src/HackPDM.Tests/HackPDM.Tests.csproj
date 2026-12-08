@@ -55,6 +55,7 @@
     <Compile Include="..\HackPDM\FileManager\TreeRules.cs" Link="LinkedClient\TreeRules.cs" />
     <Compile Include="..\HackPDM\FileManager\WatcherRules.cs" Link="LinkedClient\WatcherRules.cs" />
     <Compile Include="..\HackPDM\FileManager\EntryListRules.cs" Link="LinkedClient\EntryListRules.cs" />
+    <Compile Include="..\HackPDM\FileManager\PathCopyRules.cs" Link="LinkedClient\PathCopyRules.cs" />
     <Compile Include="..\HackPDM\FileManager\ActionRules.cs" Link="LinkedClient\ActionRules.cs" />
     <Compile Include="..\HackPDM\Status\LogDrainBuffer.cs" Link="LinkedClient\LogDrainBuffer.cs" />
     <Compile Include="..\HackPDM\Status\TransferProgressModel.cs" Link="LinkedClient\TransferProgressModel.cs" />

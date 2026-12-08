@@ -157,6 +157,7 @@ public sealed class ThemeService
 		_roots.Add( new( root ) );
 		EnsureOwnedBackground( root );
 		ApplyMode( root );
+		AccessibilityService.Attach( window );
 		if( !_bindingsPrewarmed && window.DispatcherQueue is { } dq )
 		{
 			_bindingsPrewarmed = true;

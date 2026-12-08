@@ -219,25 +219,83 @@ public sealed class UiSettingsTests
 	public void AccessibilitySettings_TextSizesScaleRowsAndText_MediumIsTheNormalSize()
 	{
 		AccessibilitySettings a = new();
+		Assert.Equal( UiFontFamily.Inter, a.FontFamily );
 		Assert.Equal( 36.0, a.RowHeight( 36 ) );
+		Assert.Equal( 32.0, a.EffectiveTreeHeight() );
 		Assert.Equal( 1.0, a.TextScale );
 		Assert.Equal( 0.0, a.ListFontDelta );
 
 		a.ComfortableRowSpacing = true;
 		Assert.Equal( 36 + AccessibilitySettings.ComfortableRowExtra, a.RowHeight( 36 ) );
 
-		double previous = 0;
-		foreach( TextSize size in new[] { TextSize.Small, TextSize.Medium, TextSize.Large, TextSize.ExtraLarge } )
+		double prevRow = 0, prevTree = 0, prevFont = 0, prevChrome = 0, prevPad = 0;
+		foreach( TextSize size in new[] { TextSize.ExtraSmall, TextSize.Small, TextSize.Medium, TextSize.Large, TextSize.ExtraLarge } )
 		{
-			a.TextSize = size;
-			double row = a.RowHeight( 36 );
-			Assert.True( row > previous, $"{size} rows should be taller than the size before" );
-			previous = row;
+			a.ApplyPreset( size );
+			Assert.True( a.RowHeight( 36 ) > prevRow, $"{size} rows should be taller than previous" );
+			Assert.True( a.EffectiveTreeHeight() > prevTree, $"{size} tree rows should be taller than previous" );
+			Assert.True( a.EffectiveListFontSize > prevFont, $"{size} list font should be larger than previous" );
+			Assert.True( a.EffectiveChromeFontSize > prevChrome, $"{size} chrome font should be larger than previous" );
+			Assert.True( a.EffectiveCellPadX > prevPad, $"{size} cell padding should be wider than previous" );
+			prevRow = a.RowHeight( 36 );
+			prevTree = a.EffectiveTreeHeight();
+			prevFont = a.EffectiveListFontSize;
+			prevChrome = a.EffectiveChromeFontSize;
+			prevPad = a.EffectiveCellPadX;
 		}
+
+		// ExtraSmall and ExtraLarge sit on the exact ends of the size/spacing constraints
+		TypographyPreset xs = AccessibilitySettings.PresetFor( TextSize.ExtraSmall );
+		TypographyPreset xl = AccessibilitySettings.PresetFor( TextSize.ExtraLarge );
+		Assert.Equal( ( AccessibilitySettings.MinListFont, AccessibilitySettings.MinChromeFont, AccessibilitySettings.MinRowHeight, AccessibilitySettings.MinTreeRowHeight, AccessibilitySettings.MinCellPadX ),
+			( xs.ListFont, xs.ChromeFont, xs.RowHeight, xs.TreeRowHeight, xs.CellPadX ) );
+		Assert.Equal( ( AccessibilitySettings.MaxListFont, AccessibilitySettings.MaxChromeFont, AccessibilitySettings.MaxRowHeight, AccessibilitySettings.MaxTreeRowHeight, AccessibilitySettings.MaxCellPadX ),
+			( xl.ListFont, xl.ChromeFont, xl.RowHeight, xl.TreeRowHeight, xl.CellPadX ) );
+
 		Assert.True( AccessibilitySettings.TextScaleFor( TextSize.ExtraLarge ) > AccessibilitySettings.TextScaleFor( TextSize.Large ) );
 		Assert.True( AccessibilitySettings.ListFontDeltaFor( TextSize.Small ) < 0 );
+		Assert.True( AccessibilitySettings.ListFontDeltaFor( TextSize.ExtraSmall ) < AccessibilitySettings.ListFontDeltaFor( TextSize.Small ) );
 
 		a.TextSize = (TextSize)99;
 		Assert.Equal( TextSize.Medium, a.TextSize );
+		a.FontFamily = (UiFontFamily)99;
+		Assert.Equal( UiFontFamily.Inter, a.FontFamily );
+	}
+
+	[Fact]
+	public void AccessibilitySettings_FontAndSliderOverrides_ClampRoundTripAndResetOnPreset()
+	{
+		AppUiConfig cfg = new();
+		AccessibilitySettings a = cfg.Accessibility;
+		a.FontFamily = UiFontFamily.IbmPlexSans;
+		a.ListFontSize = 100;
+		a.ChromeFontSize = 1;
+		a.RowHeightOverride = 22;
+		a.TreeRowHeight = 20;
+		a.CellPadX = 99;
+		a.Tracking = -0.5;
+
+		Assert.Equal( AccessibilitySettings.MaxListFont, a.EffectiveListFontSize );
+		Assert.Equal( AccessibilitySettings.MinChromeFont, a.EffectiveChromeFontSize );
+		Assert.Equal( 22, a.EffectiveRowHeight );
+		Assert.Equal( 20, a.EffectiveTreeRowHeight );
+		Assert.Equal( AccessibilitySettings.MaxCellPadX, a.EffectiveCellPadX );
+		Assert.Equal( AccessibilitySettings.MinTracking, a.EffectiveTracking );
+		Assert.Equal( -20, a.CharacterSpacing );
+		Assert.True( a.HasCustomOverrides );
+
+		AccessibilitySettings parsed = RoundTrip( cfg ).Accessibility;
+		Assert.Equal( UiFontFamily.IbmPlexSans, parsed.FontFamily );
+		Assert.Equal( AccessibilitySettings.MaxListFont, parsed.EffectiveListFontSize );
+		Assert.Equal( AccessibilitySettings.MinChromeFont, parsed.EffectiveChromeFontSize );
+		Assert.Equal( 22, parsed.EffectiveRowHeight );
+		Assert.Equal( 20, parsed.EffectiveTreeRowHeight );
+		Assert.Equal( AccessibilitySettings.MaxCellPadX, parsed.EffectiveCellPadX );
+		Assert.Equal( AccessibilitySettings.MinTracking, parsed.EffectiveTracking );
+
+		parsed.ApplyPreset( TextSize.Small );
+		Assert.False( parsed.HasCustomOverrides );
+		Assert.Equal( 11.0, parsed.EffectiveListFontSize );
+		Assert.Equal( 24, parsed.EffectiveRowHeight );
 	}
 }
