@@ -88,25 +88,19 @@ public sealed class QueryEntryDetails( IPdmOperationLock? operationLock = null )
 
 	public async ValueTask<byte[]?> GetPreviewImageAsync( int? versionId, CancellationToken token = default )
 	{
-		token.ThrowIfCancellationRequested();
-		if( versionId is not int id || id == 0 )
+		if( token.IsCancellationRequested || versionId is not int id || id == 0 )
 			return null;
 		HpVersion? version = ( await HpVersion.GetRecordsByIdsAsync(
 			[ id ], includedFields: [ nameof( HpVersion.preview_image ) ], token: token )
 			.ConfigureAwait( false ) )?.FirstOrDefault();
-		return version?.preview_image is { Length: > 0 } bytes ? bytes : null;
+		return !token.IsCancellationRequested && version?.preview_image is { Length: > 0 } bytes ? bytes : null;
 	}
 
 	public async ValueTask<byte[]?> GetLocalPreviewImageAsync( string? filePath, CancellationToken token = default )
 	{
-		token.ThrowIfCancellationRequested();
-		if( filePath is null || !SwDocumentTypes.IsSolidWorks( filePath ) || SolidWorksUtil.DocMgr is not { } reader )
+		if( token.IsCancellationRequested || filePath is null || !SwDocumentTypes.IsSolidWorks( filePath ) || SolidWorksUtil.DocMgr is not { } reader )
 			return null;
-		return await Task.Run( () =>
-		{
-			token.ThrowIfCancellationRequested();
-			return reader.GetPreviewPng( filePath );
-		}, token ).ConfigureAwait( false );
+		return await Task.Run( () => token.IsCancellationRequested ? null : reader.GetPreviewPng( filePath ) ).ConfigureAwait( false );
 	}
 
 	public async Task<Result<bool>> UploadPreviewImageAsync( int versionId, byte[] imageBytes, CancellationToken token = default )

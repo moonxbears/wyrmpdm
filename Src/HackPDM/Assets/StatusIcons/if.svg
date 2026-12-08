@@ -1,11 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
-<!-- Outer white sticker halo around circle -->
-  <circle cx="8" cy="8" r="7.4" fill="#FFFFFF"/>
-  <!-- Outer dark rim + vibrant red prohibition circle -->
-  <circle cx="8" cy="8" r="6.3" fill="#FF2636" stroke="#5E0710" stroke-width="1.0"/>
-  <!-- Clean high-contrast white inner cutout -->
-  <circle cx="8" cy="8" r="3.6" fill="#FFFFFF" stroke="#5E0710" stroke-width="0.75"/>
-  <!-- Bold diagonal red prohibition bar -->
-  <path d="M 4.8,11.2 L 11.2,4.8" stroke="#5E0710" stroke-width="3.0" stroke-linecap="butt"/>
-  <path d="M 4.4,11.6 L 11.6,4.4" stroke="#FF2636" stroke-width="2.0" stroke-linecap="butt"/>
+  <defs><linearGradient id="st_if" x1="0" y1="0" x2="0.2" y2="1"><stop offset="0%" stop-color="#F73946"/><stop offset="100%" stop-color="#C41622"/></linearGradient></defs>
+  <circle cx="8" cy="8" r="7.25" fill="url(#st_if)" stroke="#0B0E14" stroke-width="1.3"/>
+  <circle cx="8" cy="8" r="3.75" fill="none" stroke="#FFFFFF" stroke-width="1.95"/>
+  <line x1="5.4" y1="5.4" x2="10.6" y2="10.6" stroke="#FFFFFF" stroke-width="1.95" stroke-linecap="round"/>
 </svg>

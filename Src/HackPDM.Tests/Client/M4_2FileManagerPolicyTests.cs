@@ -33,7 +33,9 @@ public sealed class M4_2FileManagerPolicyTests
 	{
 		var dateSpec = ColumnRules.ResolveColumn( nameof( EntryRow.RemoteDate ), savedEntry: null, defaultEntry: null );
 		Assert.False( dateSpec.AutoSize );
-		Assert.Equal( 155, dateSpec.Width );
+		Assert.Equal( 180, dateSpec.Width );
+		Assert.Equal( 180, ColumnRules.ResolveColumn( nameof( EntryRow.LocalDate ),
+			new() { BindingPath = nameof( EntryRow.LocalDate ), Column = new() { Header = "Local Date", Width = 150 } }, null ).Width );
 
 		OdooEntryColumnID starSaved = new()
 		{

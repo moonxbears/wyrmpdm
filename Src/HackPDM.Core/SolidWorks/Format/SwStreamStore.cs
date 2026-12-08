@@ -59,7 +59,9 @@ public sealed class SwStreamStore
 		byte[]? result = null;
 		if( _sources.TryGetValue( name, out List<StreamSource>? candidates ) )
 		{
-			for( int i = 0; i < candidates.Count; i++ )
+			// Modern SolidWorks files append updated copies later in the file, leaving stale/damaged
+			// copies earlier; scan newest-to-oldest so intact streams resolve first without errors.
+			for( int i = candidates.Count - 1; i >= 0; i-- )
 			{
 				try
 				{
@@ -163,8 +165,16 @@ public sealed class SwStreamStore
 	{
 		if( expectedSize > 512 * 1024 * 1024 )
 			return null;
+		if( expectedSize == 0 )
+			return expectedCrc == 0 ? [] : null;
+		if( length <= 0 || start < 0 || start + length > _data.Length )
+			return null;
+		if( (uint)length == expectedSize && Crc32.HashToUInt32( _data.AsSpan( start, length ) ) == expectedCrc )
+			return _data.AsSpan( start, length ).ToArray();
 		// DEFLATE max theoretical expansion ratio is ~1032:1
-		if( expectedSize > 1024 * 1024 && (ulong)expectedSize > (ulong)Math.Max( length, 1 ) * 1032 + 1024 )
+		if( expectedSize > 1024 * 1024 && (ulong)expectedSize > (ulong)length * 1032 + 1024 )
+			return null;
+		if( !HasValidDeflateHeader( _data.AsSpan( start, length ) ) )
 			return null;
 
 		int expected = (int)expectedSize;
@@ -185,6 +195,25 @@ public sealed class SwStreamStore
 			return null;
 		byte[] result = ms.ToByteArrayZeroCopy();
 		return Crc32.HashToUInt32( result ) == expectedCrc ? result : null;
+	}
+
+	private static bool HasValidDeflateHeader( ReadOnlySpan<byte> payload )
+	{
+		if( payload.Length == 0 )
+			return false;
+		// RFC 1951: bits 1..2 encode BTYPE (00=stored, 01=fixed Huffman, 10=dynamic Huffman, 11=reserved/invalid)
+		int btype = ( payload[ 0 ] >> 1 ) & 0x03;
+		if( btype == 3 )
+			return false;
+		if( btype == 0 )
+		{
+			if( payload.Length < 5 )
+				return false;
+			ushort len = U16( payload, 1 );
+			ushort nlen = U16( payload, 3 );
+			return (ushort)~len == nlen && 5 + len <= payload.Length;
+		}
+		return true;
 	}
 
 	#endregion
@@ -323,9 +352,15 @@ public sealed class SwStreamStore
 			? ReadChainExact( _miniStream, _miniFat, _miniSectorSize, sectorBase: 0, start, size, requireFullSector: false )
 			: ReadChainExact( _data, _fat, _sectorSize, sectorBase: 1, start, size, requireFullSector: true );
 
-	private static byte[] InflateZlb( byte[] raw )
+	private static byte[]? InflateZlb( byte[] raw )
 	{
-		// 24-byte header (uncompressed size at 16, compressed size at 20), then a zlib stream
+		// 24-byte header (uncompressed size at 16, compressed size at 20), then an RFC 1950 zlib stream
+		if( raw.Length < 26 )
+			return null;
+		byte cmf = raw[ 24 ];
+		byte flg = raw[ 25 ];
+		if( ( cmf & 0x0F ) != 8 || ( cmf >> 4 ) > 7 || ( ( ( cmf << 8 ) | flg ) % 31 ) != 0 )
+			return null;
 		uint hinted = U32( raw, 16 );
 		int capacity = hinted is > 0 and <= 64 * 1024 * 1024 ? (int)hinted : Math.Min( raw.Length * 2, 64 * 1024 );
 		using MemoryStream input = new( raw, 24, raw.Length - 24, writable: false );

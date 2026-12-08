@@ -30,26 +30,24 @@ public sealed class PreviewImageLoader : IPreviewImageLoader
 
 	public ValueTask<ImageSource?> FromBytesAsync( byte[]? bytes, CancellationToken token = default )
 	{
-		if( token.IsCancellationRequested )
-			return ValueTask.FromCanceled<ImageSource?>( token );
-		return bytes is { Length: > 0 }
-			? LoadFromBytesCoreAsync( bytes, token )
-			: ValueTask.FromResult<ImageSource?>( null );
+		if( token.IsCancellationRequested || bytes is not { Length: > 0 } )
+			return ValueTask.FromResult<ImageSource?>( null );
+		return LoadFromBytesCoreAsync( bytes, token );
 	}
 
 	private static async ValueTask<ImageSource?> LoadFromBytesCoreAsync( byte[] bytes, CancellationToken token )
 	{
-		token.ThrowIfCancellationRequested();
+		if( token.IsCancellationRequested )
+			return null;
 		BitmapImage image = new() { DecodePixelWidth = MaxPreviewDecodePixels };
 		await BitmapImageLoader.LoadFromBytesAsync( image, bytes );
-		token.ThrowIfCancellationRequested();
-		return image;
+		return token.IsCancellationRequested ? null : image;
 	}
 
 	public ValueTask<ImageSource?> FromFileIconAsync( string? filePath, uint size = 512, CancellationToken token = default )
 	{
 		if( token.IsCancellationRequested )
-			return ValueTask.FromCanceled<ImageSource?>( token );
+			return ValueTask.FromResult<ImageSource?>( null );
 #if WINDOWS
 		return string.IsNullOrEmpty( filePath )
 			? ValueTask.FromResult<ImageSource?>( null )
@@ -65,26 +63,26 @@ public sealed class PreviewImageLoader : IPreviewImageLoader
 	{
 		try
 		{
-			token.ThrowIfCancellationRequested();
-			if( !await Task.Run( () => File.Exists( filePath ), token ) )
+			if( token.IsCancellationRequested )
+				return null;
+			if( !await Task.Run( () => !token.IsCancellationRequested && File.Exists( filePath ) ) )
 				return null;
 
 			StorageFile file = await StorageFile.GetFileFromPathAsync( filePath );
-			token.ThrowIfCancellationRequested();
+			if( token.IsCancellationRequested )
+				return null;
 			using StorageItemThumbnail? thumbnail = await file.GetThumbnailAsync(
 				ThumbnailMode.SingleItem, size, ThumbnailOptions.ResizeThumbnail );
-			if( thumbnail is null )
+			if( thumbnail is null || token.IsCancellationRequested )
 				return null;
 
-			token.ThrowIfCancellationRequested();
 			BitmapImage image = new() { DecodePixelWidth = (int)Math.Clamp( size, 1, MaxPreviewDecodePixels ) };
 			await image.SetSourceAsync( thumbnail );
-			token.ThrowIfCancellationRequested();
-			return image;
+			return token.IsCancellationRequested ? null : image;
 		}
 		catch( OperationCanceledException ) when( token.IsCancellationRequested )
 		{
-			throw;
+			return null;
 		}
 		catch( Exception ex )
 		{

@@ -294,6 +294,24 @@ public class SwStreamStoreChunkTests
 		=> Assert.Null( StoreFrom( Chunk( "Header2", [ 1, 2, 3, 4, 5, 6, 7, 8 ], corrupt: true ) ).Get( "Header2" ) );
 
 	[Fact]
+	public void InvalidDeflateBlockType_AndStaleEarlierCopies_ResolveNewestWithoutThrowing()
+	{
+		byte[] good = [ 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A ];
+		// Build a stale chunk whose payload begins with reserved DEFLATE BTYPE=11 (0x06),
+		// which would otherwise trigger InvalidDataException in System.IO.Compression.
+		byte[] badChunk = Chunk( "PreviewPNG", "stale bad payload"u8.ToArray() );
+		int badPayloadOffset = 26 + "PreviewPNG".Length;
+		badChunk[ badPayloadOffset ] = 0x06;
+
+		var store = StoreFrom( badChunk, badChunk, Chunk( "PreviewPNG", good ) );
+		Assert.Equal( good, store.Get( "PreviewPNG" ) );
+
+		// Even when only invalid-BTYPE chunks exist, Get returns null cleanly.
+		var onlyBad = StoreFrom( badChunk );
+		Assert.Null( onlyBad.Get( "PreviewPNG" ) );
+	}
+
+	[Fact]
 	public void UnknownBytes_AreNotAContainer()
 		=> Assert.Equal( SwStreamStore.ContainerFormat.Unknown,
 			SwStreamStore.FromBytes( "not a solidworks file at all"u8.ToArray() ).Format );

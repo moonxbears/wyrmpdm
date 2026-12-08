@@ -33,23 +33,23 @@
 	<!--  Entry icon (File Manager table & grouped list)  -->
 	<DataTemplate x:Key="IconCellTemplate" x:DataType="rep:EntryRow">
 		<Viewbox
-			Width="28"
-			Height="22"
-			Margin="0,0,2,0"
+			Width="39"
+			Height="32"
+			Margin="0,2,2,2"
 			VerticalAlignment="Center"
 			controls:RowSizing.ScalesIcon="True"
 			Stretch="Uniform"
 			ToolTipService.ToolTip="{x:Bind Status, Converter={StaticResource StatusDescription}}">
-			<Canvas Width="28" Height="22">
+			<Canvas Width="29" Height="24">
 				<Image
 					Canvas.Left="0"
-					Canvas.Top="1"
-					Width="20"
-					Height="20"
+					Canvas.Top="0"
+					Width="24"
+					Height="24"
 					Source="{x:Bind Type, Converter={StaticResource TypeIcon}}"
 					Stretch="Uniform" />
 				<Image
-					Canvas.Left="14"
+					Canvas.Left="15"
 					Canvas.Top="0"
 					Width="14"
 					Height="14"

@@ -35,6 +35,8 @@
 		BasedOn="{StaticResource TitleMedium}"
 		TargetType="TextBlock">
 		<Setter Property="VerticalAlignment" Value="Center" />
+		<Setter Property="TextWrapping" Value="NoWrap" />
+		<Setter Property="TextTrimming" Value="CharacterEllipsis" />
 	</Style>
 	<Style
 		x:Key="HackCaptionStyle"
@@ -53,10 +55,7 @@
 		<Setter Property="FontSize" Value="14" />
 		<Setter Property="FontWeight" Value="Medium" />
 	</Style>
-	<Style
-		x:Key="DetailCellTextBlockStyle"
-		BasedOn="{StaticResource BodyMedium}"
-		TargetType="TextBlock">
+	<Style x:Key="DetailCellTextBlockStyle" TargetType="TextBlock">
 		<Setter Property="VerticalAlignment" Value="Center" />
 	</Style>
 	<Style

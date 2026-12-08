@@ -108,16 +108,20 @@ public sealed partial class HackFileManagerViewModel
 		Func<string?> resolveLocalPath,
 		CancellationToken token )
 	{
+		if( token.IsCancellationRequested )
+			return (null, null);
 		byte[]? bytes = versionId is > 0 ? await _details.GetPreviewImageAsync( versionId.Value, token ) : null;
-		token.ThrowIfCancellationRequested();
+		if( token.IsCancellationRequested )
+			return (null, null);
 		if( bytes is { Length: > 0 } )
 			return (bytes, null);
 
-		string? localPath = await Task.Run( resolveLocalPath, token );
-		token.ThrowIfCancellationRequested();
+		string? localPath = await Task.Run( () => token.IsCancellationRequested ? null : resolveLocalPath() );
+		if( token.IsCancellationRequested )
+			return (null, null);
 		if( localPath is not null )
 			bytes = await _details.GetLocalPreviewImageAsync( localPath, token );
-		return (bytes, localPath);
+		return token.IsCancellationRequested ? (null, null) : (bytes, localPath);
 	}
 
 	private async Task LoadDetailsAsync( EntryRow? entry, string actionLabel )
@@ -167,7 +171,8 @@ public sealed partial class HackFileManagerViewModel
 			IsPreviewLoading = true;
 			try
 			{
-				token.ThrowIfCancellationRequested();
+				if( token.IsCancellationRequested )
+					return;
 				EntryPreview? preview = await fetchPreview( token );
 				if( !token.IsCancellationRequested
 					&& !IsDisposed

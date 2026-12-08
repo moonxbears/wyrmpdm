@@ -10,6 +10,7 @@ using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Pdm;
+using HackPDM.Storage;
 using HackPDM.Windowing;
 
 using Microsoft.UI.Xaml.Media;
@@ -136,25 +137,34 @@ public static class EntryIcons
 {
 	private const string GenericFile = "def_fi";
 	private const string ServerKeyPrefix = "type:";
+	private const string StatusKeyPrefix = "status:";
 	private const int StatusCount = (int)FileStatus.Unknown + 1;
-	private const int TypeIconDipSize = 20;
-	private const int StatusIconDipSize = 14;
-	private const int MinRasterPixels = 28;
-	private const int MaxRasterPixels = 128;
+	private const double IconVerticalPadTotal = 4.0;
+	private const double StatusToTypeRatio = 14.0 / 24.0;
+	private const int DefaultTypeIconDipSize = 32;
+	private const int MinIconDipSize = 12;
+	private const int MaxIconDipSize = 64;
+	private const int MinRasterPixels = 16;
+	private const int MaxRasterPixels = 256;
 
 	private static readonly Dictionary<string, ImageSource?> Cache = new( StringComparer.OrdinalIgnoreCase );
 	private static readonly Dictionary<string, ImageSource?> TypeCache = new( StringComparer.OrdinalIgnoreCase );
 	private static readonly ImageSource?[] StatusCache = new ImageSource?[ StatusCount ];
 	private static readonly bool[] StatusCached = new bool[ StatusCount ];
 
-	public static ImageSource? Asset( string key ) => Asset( key, TypeIconDipSize );
+	private static int _targetTypeDipSize = ResolveInitialTypeDipSize();
 
-	private static ImageSource? Asset( string key, int dipSize )
+	private static int TargetStatusDipSize => Math.Max( MinIconDipSize, (int)Math.Ceiling( _targetTypeDipSize * StatusToTypeRatio ) );
+
+	public static ImageSource? Asset( string key ) => Asset( key, isStatus: false );
+
+	private static ImageSource? Asset( string key, bool isStatus )
 	{
-		string cacheKey = dipSize == TypeIconDipSize ? key : $"{key}@{dipSize}";
+		string cacheKey = isStatus ? $"{StatusKeyPrefix}{key}" : key;
 		if( Cache.TryGetValue( cacheKey, out ImageSource? cached ) )
 			return cached;
 
+		int dipSize = isStatus ? TargetStatusDipSize : _targetTypeDipSize;
 		double scale = GetDisplayScale();
 		ImageSource? image = Assets.TryGetUri( key, out string? uri )
 			? uri.EndsWith( ".svg", StringComparison.OrdinalIgnoreCase )
@@ -169,6 +179,41 @@ public static class EntryIcons
 		RasterizePixelWidth = rasterPixels,
 		RasterizePixelHeight = rasterPixels,
 	};
+
+	private static int ResolveInitialTypeDipSize()
+	{
+		try
+		{
+			double rowH = UIStorage.GlobalData.Accessibility.RowHeight(
+				Math.Clamp( UIStorage.ColumnsInfo.RowHeight, AccessibilitySettings.MinRowHeight, AccessibilitySettings.MaxRowHeight ) );
+			return Math.Clamp( (int)Math.Round( rowH - IconVerticalPadTotal ), MinIconDipSize, MaxIconDipSize );
+		}
+		catch
+		{
+			return DefaultTypeIconDipSize;
+		}
+	}
+
+	/// <summary>Updates cached SVG rasterization sizes to match the current entry icon container height.</summary>
+	internal static void UpdateTargetDipSize( double typeDipSize )
+	{
+		int clamped = Math.Clamp( (int)Math.Round( typeDipSize ), MinIconDipSize, MaxIconDipSize );
+		if( clamped == _targetTypeDipSize )
+			return;
+		_targetTypeDipSize = clamped;
+
+		double scale = GetDisplayScale();
+		int typePixels = ComputeRasterPixels( _targetTypeDipSize, scale );
+		int statusPixels = ComputeRasterPixels( TargetStatusDipSize, scale );
+		foreach( KeyValuePair<string, ImageSource?> kv in Cache )
+		{
+			if( kv.Value is not SvgImageSource svg )
+				continue;
+			int px = kv.Key.StartsWith( StatusKeyPrefix, StringComparison.Ordinal ) ? statusPixels : typePixels;
+			svg.RasterizePixelWidth = px;
+			svg.RasterizePixelHeight = px;
+		}
+	}
 
 	private static double GetDisplayScale()
 	{
@@ -216,7 +261,7 @@ public static class EntryIcons
 		if( (uint)idx < StatusCount && StatusCached[ idx ] )
 			return StatusCache[ idx ];
 
-		ImageSource? icon = Asset( status.ToString().ToLowerInvariant(), StatusIconDipSize );
+		ImageSource? icon = Asset( status.ToString().ToLowerInvariant(), isStatus: true );
 		if( (uint)idx < StatusCount )
 		{
 			StatusCache[ idx ] = icon;
@@ -253,7 +298,7 @@ public static class EntryIcons
 			|| type.icon is not { Length: > 0 } bytes )
 			return Cache[ key ] = null;
 
-		BitmapImage image = new() { DecodePixelWidth = ComputeDecodePixels( TypeIconDipSize, GetDisplayScale() ) };
+		BitmapImage image = new() { DecodePixelWidth = ComputeDecodePixels( _targetTypeDipSize, GetDisplayScale() ) };
 		_ = LoadBitmapBytesAsync( image, bytes );
 		return Cache[ key ] = image;
 	}

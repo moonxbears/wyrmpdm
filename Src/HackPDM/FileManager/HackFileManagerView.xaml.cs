@@ -446,13 +446,14 @@ public sealed partial class HackFileManagerView : Page
 
 	private async Task ShowPreviewAsync( EntryPreview? preview )
 	{
-		CancellationTokenSource decodeCts = CtsHelper.Replace( ref _previewDecodeCts );
 		int request = ++_previewRequest;
 		if( preview is null )
 		{
+			CtsHelper.CancelAndDispose( ref _previewDecodeCts );
 			ApplyPreviewImage( null );
 			return;
 		}
+		CancellationTokenSource decodeCts = CtsHelper.Replace( ref _previewDecodeCts );
 
 		ViewModel.HasPreviewImage = false;
 		ViewModel.IsPreviewDecoding = true;

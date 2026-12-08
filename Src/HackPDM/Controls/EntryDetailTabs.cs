@@ -47,7 +47,7 @@ public sealed partial class EntryDetailTabs : TabView
 		[
 			new( "Version", "HistoryVersionCellTemplate", 95, 80 ),
 			new( "Mod User", "HistoryModUserCellTemplate", 135, 96 ),
-			new( "Mod Date", "HistoryModDateCellTemplate", 155, 156 ),
+			new( "Mod Date", "HistoryModDateCellTemplate", 180, 172 ),
 			new( "Size", "HistorySizeCellTemplate", 105, 80 ),
 			new( "Rel Date", "HistoryRelDateCellTemplate", 0, 0, 115, 88 ),
 		] ),
@@ -79,7 +79,7 @@ public sealed partial class EntryDetailTabs : TabView
 			new( "Node Id", "VersionNodeIdCellTemplate", 95 ),
 			new( "Entry Id", "VersionEntryIdCellTemplate", 95 ),
 			new( "Attachment Id", "VersionAttachmentIdCellTemplate", 125 ),
-			new( "Modify Date", "VersionModifyDateCellTemplate", 155 ),
+			new( "Modify Date", "VersionModifyDateCellTemplate", 180 ),
 			new( "Checksum", "VersionChecksumCellTemplate", 180 ),
 			new( "Odoo Complete Path", "VersionOdooPathCellTemplate", 260 ),
 		], UseAlternatingRowColors: false ),

@@ -10,6 +10,7 @@ using HackPDM.Core.Services;
 using HackPDM.Infrastructure;
 using HackPDM.Storage;
 
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -26,6 +27,7 @@ public sealed partial class HackFileManagerView
 	private const int GroupedInitialSeedCount = 3;
 	private const int GroupedSliceSize = 3;
 	private const int GroupedSliceBudgetMs = 3;
+	private const int SelectionDetailsDebounceMs = 50;
 
 	private readonly RangeObservableCollection<object> _groupedItems = [];
 	private readonly HashSet<string> _collapsedGroupKeys = new( StringComparer.Ordinal );
@@ -43,6 +45,9 @@ public sealed partial class HackFileManagerView
 	private bool _groupByFlyoutHooksAttached;
 	private int _groupedUserSelectionVersion;
 	private CancellationTokenSource? _groupingCts;
+	private DispatcherQueueTimer? _selectionDetailsTimer;
+	private EntryRow? _pendingDetailEntry;
+	private bool _hasPendingDetailEntry;
 #if !WINDOWS
 	private bool _groupedListWired;
 	private Task? _groupingTask;
@@ -93,6 +98,51 @@ public sealed partial class HackFileManagerView
 		_realizedGroupedContainers.Clear();
 		_alternateGroupedRows.Clear();
 		CtsHelper.CancelAndDispose( ref _groupingCts );
+		CancelPendingSelectionDetails();
+	}
+
+	private void ScheduleSelectionDetails( EntryRow? entry )
+	{
+		if( _left )
+			return;
+		_pendingDetailEntry = entry;
+		_hasPendingDetailEntry = true;
+		if( DispatcherQueue is not { } queue )
+		{
+			_hasPendingDetailEntry = false;
+			_ = ViewModel.ShowEntryDetailsAsync( entry );
+			return;
+		}
+		if( _selectionDetailsTimer is null )
+		{
+			_selectionDetailsTimer = queue.CreateTimer();
+			_selectionDetailsTimer.Interval = TimeSpan.FromMilliseconds( SelectionDetailsDebounceMs );
+			_selectionDetailsTimer.IsRepeating = false;
+			_selectionDetailsTimer.Tick += OnSelectionDetailsTimerTick;
+		}
+		_selectionDetailsTimer.Start();
+	}
+
+	private void OnSelectionDetailsTimerTick( DispatcherQueueTimer sender, object args )
+	{
+		if( _left || !_hasPendingDetailEntry )
+			return;
+		_hasPendingDetailEntry = false;
+		EntryRow? entry = _pendingDetailEntry;
+		_pendingDetailEntry = null;
+		_ = ViewModel.ShowEntryDetailsAsync( entry );
+	}
+
+	private void CancelPendingSelectionDetails()
+	{
+		_hasPendingDetailEntry = false;
+		_pendingDetailEntry = null;
+		if( _selectionDetailsTimer is { } timer )
+		{
+			timer.Stop();
+			timer.Tick -= OnSelectionDetailsTimerTick;
+			_selectionDetailsTimer = null;
+		}
 	}
 
 	private void AttachColumns()
@@ -121,6 +171,7 @@ public sealed partial class HackFileManagerView
 		UiGuards.RunSuppressed( ref _applyingColumns, () =>
 		{
 			Dictionary<string, OdooEntryColumnID?> defaults = new OdooEntryColumns().Columns;
+			bool anyAuto = UIStorage.Columns.Values.Any( static c => c?.Column.AutoSize == true );
 			foreach( TableViewColumn column in table.Columns )
 			{
 				if( column.SortMemberPath is not { } property )
@@ -130,13 +181,14 @@ public sealed partial class HackFileManagerView
 					property,
 					UIStorage.Columns.GetValueOrDefault( property ),
 					defaults.GetValueOrDefault( property ) );
+				bool autoSize = spec.AutoSize || ( !anyAuto && property == nameof( EntryRow.Name ) );
 
 				column.Header = spec.Header;
 				if( spec.DisplayIndex >= 0 )
 					column.Order = spec.DisplayIndex;
-				if( spec.AutoSize )
+				if( autoSize )
 				{
-					column.MinWidth = spec.MinWidth;
+					column.MinWidth = Math.Max( 180, spec.MinWidth );
 					column.Width = new GridLength( 1, GridUnitType.Star );
 				}
 				else
@@ -439,7 +491,7 @@ public sealed partial class HackFileManagerView
 		} );
 
 		if( previousSelection.Count != restored.Count || !previousSelection.SetEquals( restored ) )
-			_ = ViewModel.ShowEntryDetailsAsync( SingleOrNull( restored ) );
+			ScheduleSelectionDetails( SingleOrNull( restored ) );
 	}
 
 	private void CommitGroupedSelection( IReadOnlyList<EntryRow> rows, bool showDetails = true )
@@ -447,7 +499,7 @@ public sealed partial class HackFileManagerView
 		_groupedUserSelectionVersion++;
 		ViewModel.SelectedEntries = rows;
 		if( showDetails )
-			_ = ViewModel.ShowEntryDetailsAsync( SingleOrNull( rows ) );
+			ScheduleSelectionDetails( SingleOrNull( rows ) );
 	}
 
 	private void WithSyncingGroupedSelection( Action action )
@@ -500,6 +552,7 @@ public sealed partial class HackFileManagerView
 
 	internal async Task SelectEntriesForAutomationAsync( IReadOnlyList<EntryRow> rows )
 	{
+		CancelPendingSelectionDetails();
 		if( OdooEntryList is null || ( IsUsingGroupedList && GroupedEntryList is null ) )
 		{
 			ViewModel.SelectedEntries = rows;
@@ -564,9 +617,9 @@ public sealed partial class HackFileManagerView
 			}
 
 			if( ViewModel.SelectedEntries is [ EntryRow single ] )
-				_ = ViewModel.ShowEntryDetailsAsync( single );
+				ScheduleSelectionDetails( single );
 			else if( toExpand.Count == 0 )
-				_ = ViewModel.ShowEntryDetailsAsync( null );
+				ScheduleSelectionDetails( null );
 			FocusAndScroll( GroupedEntryList, rows[ 0 ], focus, scroll );
 			return;
 		}
@@ -599,7 +652,7 @@ public sealed partial class HackFileManagerView
 		bool bothEmpty = selected.Count == 0 && previous.Count == 0;
 		ViewModel.SelectedEntries = selected;
 		if( !sameSingle && !bothEmpty )
-			_ = ViewModel.ShowEntryDetailsAsync( SingleOrNull( selected ) );
+			ScheduleSelectionDetails( SingleOrNull( selected ) );
 	}
 
 	private void HandleEntrySorting( TableViewSortingEventArgs e )
@@ -763,12 +816,12 @@ public sealed partial class HackFileManagerView
 		if( target.Count == 0 )
 		{
 			OdooEntryList.SetSelectionBatch( [] );
-			_ = ViewModel.ShowEntryDetailsAsync( null );
+			ScheduleSelectionDetails( null );
 			return;
 		}
 		SelectEntryRows( target, scroll: false );
 		if( changed )
-			_ = ViewModel.ShowEntryDetailsAsync( SingleOrNull( target ) );
+			ScheduleSelectionDetails( SingleOrNull( target ) );
 	}
 
 	private EntryRow? FindGroupedEntryRow( DependencyObject? source )

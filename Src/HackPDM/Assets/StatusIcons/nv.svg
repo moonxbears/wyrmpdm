@@ -1,7 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
-<!-- Crisp white outer knockout halo (pops on Dark, Navy, and overlapping file icons) -->
-  <path d="M 5.4,1.9 H 10.6 V 7.8 H 14.0 L 8.0,14.2 L 2.0,7.8 H 5.4 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
-  <!-- Bold dark inner contour (gives sharp definition on Light mode and bright yellow icons) -->
-  <path d="M 5.4,1.9 H 10.6 V 7.8 H 14.0 L 8.0,14.2 L 2.0,7.8 H 5.4 Z" fill="#FF2636" stroke="#5E0710" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round"/>
-  <path d="M 6.2,2.7 H 9.8" fill="none" stroke="#FF99A0" stroke-width="0.75" stroke-linecap="round"/>
+  <defs><linearGradient id="st_nv" x1="0" y1="0" x2="0.2" y2="1"><stop offset="0%" stop-color="#F73946"/><stop offset="100%" stop-color="#C41622"/></linearGradient></defs>
+  <circle cx="8" cy="8" r="7.25" fill="url(#st_nv)" stroke="#0B0E14" stroke-width="1.3"/>
+  <path d="M 8.0,4.0 V 10.7 M 4.8,7.9 L 8.0,11.4 L 11.2,7.9" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

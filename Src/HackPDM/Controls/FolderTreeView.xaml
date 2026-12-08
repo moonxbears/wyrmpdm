@@ -83,7 +83,7 @@
 									<controls:FolderIcon
 										Margin="0,0,6,0"
 										VerticalAlignment="Center"
-										IconSize="18"
+										IconSize="22"
 										IsOpen="{x:Bind IsExpanded, Mode=OneWay}"
 										IsRoot="{x:Bind IsRootNode, Mode=OneWay}"
 										Origin="{x:Bind Origin, Mode=OneWay}" />
