@@ -144,6 +144,7 @@ public interface IOdooModel<TSelf> where TSelf : HpRecord<TSelf>, IOdooModel<TSe
 	static abstract string ModelName { get; }
 	static abstract OdooFieldMap<TSelf> FieldMap { get; }
 	static virtual string[] AllFields => TSelf.FieldMap.AllFields;
+	static virtual string[]? UsualExcludedFields => null;
 }
 
 /// <summary>Common non-generic base for all Odoo model records.</summary>
@@ -169,7 +170,7 @@ public abstract class HpRecordBase
 /// <summary>Strongly-typed base for every Odoo model: reads, creates, stages, and writes without reflection.</summary>
 public abstract class HpRecord<T> : HpRecordBase where T : HpRecord<T>, IOdooModel<T>, new()
 {
-	public static string[]? UsualExcludedFields { get; set; }
+	public static string[]? UsualExcludedFields => T.UsualExcludedFields;
 	public static string[] AllFields => T.FieldMap.AllFields;
 
 	public override string HpModel => T.ModelName;

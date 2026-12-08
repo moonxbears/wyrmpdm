@@ -22,7 +22,7 @@ public sealed class HpVersion : HpRecord<HpVersion>, IOdooModel<HpVersion>
 		OdooField<HpVersion>.Bytes( nameof( preview_image ), static ( r, v ) => r.preview_image = v, static r => r.preview_image ),
 		OdooField<HpVersion>.Bytes( nameof( file_contents ), static ( r, v ) => r.file_contents = v, static r => r.file_contents ) );
 
-	static HpVersion() => UsualExcludedFields = [ nameof( preview_image ), nameof( file_contents ) ];
+	public new static string[] UsualExcludedFields { get; } = [ nameof( preview_image ), nameof( file_contents ) ];
 
 	public string? name { get; set; }
 	public string? file_ext { get; set; }

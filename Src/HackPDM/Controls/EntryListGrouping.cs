@@ -135,6 +135,19 @@ internal static class EntryListGrouping
 		return flat;
 	}
 
+	/// <summary>Collects the odd-indexed rows within each group so alternating stripes reset cleanly beneath every group header.</summary>
+	public static HashSet<EntryRow> CollectAlternateRows( IReadOnlyList<EntryGroupHeader> groups )
+	{
+		HashSet<EntryRow> alternate = new( ReferenceEqualityComparer.Instance );
+		for( int g = 0; g < groups.Count; g++ )
+		{
+			IReadOnlyList<EntryRow> items = groups[ g ].Items;
+			for( int i = 1; i < items.Count; i += 2 )
+				alternate.Add( items[ i ] );
+		}
+		return alternate;
+	}
+
 	public static string FormatGroupKey( object? value ) => value switch
 	{
 		null => EmptyGroupLabel,

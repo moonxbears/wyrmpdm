@@ -48,6 +48,30 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		public int ExcludedGetterCalls { get; set; }
 	}
 
+	private sealed class ColdExcludedModel : HpRecord<ColdExcludedModel>, IOdooModel<ColdExcludedModel>
+	{
+		public static string ModelName => "hp.cold.excluded";
+		public static OdooFieldMap<ColdExcludedModel> FieldMap { get; } = new(
+			OdooField<ColdExcludedModel>.String( "name", static ( r, v ) => r.Name = v, static r => r.Name ),
+			OdooField<ColdExcludedModel>.Bytes( "heavy_blob", static ( r, v ) => r.HeavyBlob = v, static r => r.HeavyBlob ) );
+		public new static string[] UsualExcludedFields { get; } = [ "heavy_blob" ];
+
+		public string? Name { get; set; }
+		public byte[]? HeavyBlob { get; set; }
+	}
+
+	[Fact]
+	public void HpRecord_UsualExcludedFields_ResolvesOnColdDerivedType_WithoutPriorInitialization()
+	{
+		string[] coldBase = Assert.IsType<string[]>( HpRecord<ColdExcludedModel>.UsualExcludedFields );
+		Assert.Equal( [ "heavy_blob" ], coldBase );
+		Assert.Equal( [ "heavy_blob" ], ColdExcludedModel.UsualExcludedFields );
+
+		string[] versionBase = Assert.IsType<string[]>( HpRecord<HpVersion>.UsualExcludedFields );
+		Assert.Equal( [ nameof( HpVersion.preview_image ), nameof( HpVersion.file_contents ) ], versionBase );
+		Assert.Equal( [ nameof( HpVersion.preview_image ), nameof( HpVersion.file_contents ) ], HpVersion.UsualExcludedFields );
+	}
+
 	[Fact]
 	public void OdooFieldMap_ToOdoo_SkipsExcludedFieldGettersBeforeEvaluation_AndHpVersionExcludesBlobs()
 	{

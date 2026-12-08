@@ -608,7 +608,8 @@
 									VerticalContentAlignment="Stretch"
 									CanSortColumns="True"
 									SelectionMode="Extended"
-									Style="{StaticResource HackReadOnlyEntryTableStyle}">
+									Style="{StaticResource HackReadOnlyEntryTableStyle}"
+									UseAlternatingRowColors="True">
 									<tv:TableView.Columns>
 										<tv:TableViewTemplateColumn
 											Width="38"

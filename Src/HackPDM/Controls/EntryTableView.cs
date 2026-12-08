@@ -12,6 +12,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 
+using Windows.Foundation.Collections;
 using Windows.System;
 using Windows.UI;
 
@@ -29,6 +30,14 @@ public sealed partial class EntryTableView : TableView
 {
 	private sealed class RowHighlightHost
 	{
+		public readonly Border AlternateStripe = new()
+		{
+			IsHitTestVisible = false,
+			HorizontalAlignment = HorizontalAlignment.Stretch,
+			VerticalAlignment = VerticalAlignment.Stretch,
+			Visibility = Visibility.Collapsed,
+		};
+
 		public readonly Border Indicator = new()
 		{
 			IsHitTestVisible = false,
@@ -49,6 +58,7 @@ public sealed partial class EntryTableView : TableView
 		public object? PendingItem;
 		public bool? AppliedSelected;
 		public bool? AppliedHovered;
+		public bool? AppliedAlternate;
 		public HighlightPalette? AppliedPalette;
 
 		public RowHighlightHost() => Overlay = new()
@@ -64,14 +74,22 @@ public sealed partial class EntryTableView : TableView
 	}
 
 	private sealed record HighlightPalette(
+		SolidColorBrush Alternate,
 		SolidColorBrush Hover,
 		SolidColorBrush Selected,
 		SolidColorBrush SelectedHover,
 		SolidColorBrush Indicator );
 
+	public static readonly DependencyProperty UseAlternatingRowColorsProperty = DependencyProperty.Register(
+		nameof( UseAlternatingRowColors ),
+		typeof( bool ),
+		typeof( EntryTableView ),
+		new PropertyMetadata( false, static ( d, _ ) => ( (EntryTableView)d ).RefreshAllRowHighlights() ) );
+
 	private static bool s_highlightCacheDirty = true;
 	private static bool s_cachedDark;
 	private static Color s_cachedAccent;
+	private static Color s_cachedAlternate;
 	private static HighlightPalette? s_cachedPalette;
 #if WINDOWS
 	private static SolidColorBrush? s_transparentBrush;
@@ -85,6 +103,7 @@ public sealed partial class EntryTableView : TableView
 	private int _anchorIndex = -1;
 	private bool _isUpdatingSelection;
 	private bool _clearJustAddedScheduled;
+	private bool _alternateRefreshScheduled;
 	private List<object>? _expectedSelectionAfterRelease;
 #if !WINDOWS
 	private const long CellRepairFrameBudgetMs = 4;
@@ -100,6 +119,13 @@ public sealed partial class EntryTableView : TableView
 	private bool _headerShadowsDropped;
 #endif
 
+	/// <summary>When true, odd rows receive a subtle theme-derived background tint.</summary>
+	public bool UseAlternatingRowColors
+	{
+		get => (bool)GetValue( UseAlternatingRowColorsProperty );
+		set => SetValue( UseAlternatingRowColorsProperty, value );
+	}
+
 	/// <summary>True while a batched programmatic or pointer selection change is mutating <see cref="ListViewBase.SelectedItems"/>.</summary>
 	public bool IsUpdatingSelection => _isUpdatingSelection;
 
@@ -114,6 +140,7 @@ public sealed partial class EntryTableView : TableView
 		AddHandler( PointerExitedEvent, new PointerEventHandler( OnTablePointerExited ), handledEventsToo: true );
 		SelectionChanged += OnTableSelectionChanged;
 		ContainerContentChanging += OnRowContainerContentChanging;
+		Items.VectorChanged += OnItemsVectorChanged;
 		Loaded += OnEntryTableLoaded;
 		Unloaded += OnEntryTableUnloaded;
 		ApplyLeanTemplates();
@@ -124,6 +151,10 @@ public sealed partial class EntryTableView : TableView
 
 	/// <summary>Clears cached row highlight brushes so they rebuild against the active theme palette on next render.</summary>
 	public static void InvalidateHighlightBrushes() => s_highlightCacheDirty = true;
+
+	/// <summary>Returns the cached subtle alternate-row tint brush matching the active theme.</summary>
+	internal static SolidColorBrush GetAlternateRowBrush( FrameworkElement? fallback = null )
+		=> EnsureHighlightPalette( fallback ).Alternate;
 
 	/// <summary>Wires selection sync across both single-item and batched selection events.</summary>
 	public void WireSelection( Action sync )
@@ -230,6 +261,28 @@ public sealed partial class EntryTableView : TableView
 	{
 		InvalidateHighlightBrushes();
 		RefreshAllRowHighlights();
+	}
+
+	private void OnItemsVectorChanged( IObservableVector<object> sender, IVectorChangedEventArgs e )
+	{
+		if( !UseAlternatingRowColors || _realizedRows.Count == 0 || e.CollectionChange == CollectionChange.ItemChanged )
+			return;
+		ScheduleAlternateRowRefresh();
+	}
+
+	private void ScheduleAlternateRowRefresh()
+	{
+		if( _alternateRefreshScheduled )
+			return;
+		_alternateRefreshScheduled = true;
+		void Refresh()
+		{
+			_alternateRefreshScheduled = false;
+			if( UseAlternatingRowColors && _realizedRows.Count > 0 )
+				RefreshAllRowHighlights();
+		}
+		if( DispatcherQueue is not { } queue || !queue.TryEnqueue( Refresh ) )
+			Refresh();
 	}
 
 	private void OnTableSelectionChanged( object sender, SelectionChangedEventArgs e )
@@ -360,7 +413,7 @@ public sealed partial class EntryTableView : TableView
 	{
 		base.PrepareContainerForItemOverride( element, item );
 		if( element is TableViewRow row )
-			AttachRealizedRow( row, item, applyStyle: true );
+			AttachRealizedRow( row, item, applyStyle: true, itemIndex: -1 );
 	}
 
 	protected override void ClearContainerForItemOverride( DependencyObject element, object item )
@@ -377,13 +430,15 @@ public sealed partial class EntryTableView : TableView
 		if( args.InRecycleQueue )
 			DetachRealizedRow( row );
 		else
-			AttachRealizedRow( row, args.Item, applyStyle: false );
+			AttachRealizedRow( row, args.Item, applyStyle: false, itemIndex: args.ItemIndex );
 	}
 
-	private void AttachRealizedRow( TableViewRow row, object? item, bool applyStyle )
+	private void AttachRealizedRow( TableViewRow row, object? item, bool applyStyle, int itemIndex )
 	{
 		_realizedRows.Add( row );
-		UpdateRowHighlight( row, item );
+		UpdateRowHighlight( row, item, itemIndex );
+		if( UseAlternatingRowColors && itemIndex < 0 && IndexFromContainer( row ) < 0 )
+			ScheduleAlternateRowRefresh();
 #if !WINDOWS
 		if( row.TableView is null )
 		{
@@ -516,14 +571,20 @@ public sealed partial class EntryTableView : TableView
 			UpdateRowHighlightCore( row, NormalizeItem( row.Content ), selectedSet, palette );
 	}
 
-	private void UpdateRowHighlight( TableViewRow row, object? item )
+	private void UpdateRowHighlight( TableViewRow row, object? item, int itemIndex = -1 )
 		=> UpdateRowHighlightCore(
 			row,
 			NormalizeItem( item ) ?? NormalizeItem( row.Content ),
 			selectedSet: null,
-			EnsureHighlightPalette( row ) );
+			EnsureHighlightPalette( row ),
+			itemIndex );
 
-	private void UpdateRowHighlightCore( TableViewRow row, object? item, HashSet<object>? selectedSet, HighlightPalette palette )
+	private void UpdateRowHighlightCore(
+		TableViewRow row,
+		object? item,
+		HashSet<object>? selectedSet,
+		HighlightPalette palette,
+		int itemIndex = -1 )
 	{
 		RowHighlightHost host = _rowHosts.GetOrCreateValue( row );
 		host.PendingItem = item;
@@ -534,7 +595,7 @@ public sealed partial class EntryTableView : TableView
 			ScheduleDeferredHighlightAttach( row, host );
 			return;
 		}
-		ApplyRowVisuals( row, host, item, selectedSet, palette );
+		ApplyRowVisuals( row, host, item, selectedSet, palette, itemIndex );
 	}
 
 	private void ApplyRowVisuals(
@@ -542,12 +603,19 @@ public sealed partial class EntryTableView : TableView
 		RowHighlightHost host,
 		object? item,
 		HashSet<object>? selectedSet,
-		HighlightPalette palette )
-		=> ApplyOverlayVisuals(
+		HighlightPalette palette,
+		int itemIndex = -1 )
+	{
+		int resolvedIndex = UseAlternatingRowColors
+			? ( itemIndex >= 0 ? itemIndex : IndexFromContainer( row ) )
+			: -1;
+		ApplyOverlayVisuals(
 			host,
 			IsRowSelected( row, item, selectedSet ),
 			ReferenceEquals( _hoveredRow, row ) && SelectionMode != ListViewSelectionMode.None,
+			resolvedIndex >= 0 && ( resolvedIndex & 1 ) == 1,
 			palette );
+	}
 
 	private void ResetRowHighlight( TableViewRow row )
 	{
@@ -561,16 +629,38 @@ public sealed partial class EntryTableView : TableView
 			row.Loaded -= handler;
 			host.LoadedHandler = null;
 		}
-		ApplyOverlayVisuals( host, selected: false, hovered: false, palette: null );
+		ApplyOverlayVisuals( host, selected: false, hovered: false, alternate: false, palette: null );
 	}
 
-	private static void ApplyOverlayVisuals( RowHighlightHost host, bool selected, bool hovered, HighlightPalette? palette )
+	private static void ApplyOverlayVisuals(
+		RowHighlightHost host,
+		bool selected,
+		bool hovered,
+		bool alternate,
+		HighlightPalette? palette )
 	{
-		if( host.AppliedSelected == selected && host.AppliedHovered == hovered && ReferenceEquals( host.AppliedPalette, palette ) )
+		if( host.AppliedSelected == selected
+			&& host.AppliedHovered == hovered
+			&& host.AppliedAlternate == alternate
+			&& ReferenceEquals( host.AppliedPalette, palette ) )
+		{
 			return;
+		}
 		host.AppliedSelected = selected;
 		host.AppliedHovered = hovered;
+		host.AppliedAlternate = alternate;
 		host.AppliedPalette = palette;
+
+		if( alternate && palette is not null )
+		{
+			host.AlternateStripe.Background = palette.Alternate;
+			host.AlternateStripe.Visibility = Visibility.Visible;
+		}
+		else
+		{
+			host.AlternateStripe.Background = null;
+			host.AlternateStripe.Visibility = Visibility.Collapsed;
+		}
 
 		if( ( selected || hovered ) && palette is not null )
 		{
@@ -632,10 +722,10 @@ public sealed partial class EntryTableView : TableView
 	{
 		if( host.IsAttached )
 		{
-			if( host.Overlay.Parent is not null )
+			if( host.Overlay.Parent is not null && host.AlternateStripe.Parent is not null )
 				return true;
 			host.IsAttached = false;
-			host.AppliedSelected = host.AppliedHovered = null;
+			host.AppliedSelected = host.AppliedHovered = host.AppliedAlternate = null;
 			host.AppliedPalette = null;
 		}
 
@@ -651,12 +741,19 @@ public sealed partial class EntryTableView : TableView
 		if( VisualTreeHelper.GetChildrenCount( rowPresenter ) == 0 || VisualTreeHelper.GetChild( rowPresenter, 0 ) is not Grid rootGrid )
 			return false;
 
+		if( host.AlternateStripe.Parent is Panel oldStripeParent && !ReferenceEquals( oldStripeParent, rootGrid ) )
+			oldStripeParent.Children.Remove( host.AlternateStripe );
 		if( host.Overlay.Parent is Panel oldParent && !ReferenceEquals( oldParent, rootGrid ) )
 			oldParent.Children.Remove( host.Overlay );
+		if( !rootGrid.Children.Contains( host.AlternateStripe ) )
+		{
+			Grid.SetRow( host.AlternateStripe, 0 );
+			rootGrid.Children.Insert( 0, host.AlternateStripe );
+		}
 		if( !rootGrid.Children.Contains( host.Overlay ) )
 		{
 			Grid.SetRow( host.Overlay, 0 );
-			rootGrid.Children.Insert( 0, host.Overlay );
+			rootGrid.Children.Insert( rootGrid.Children.IndexOf( host.AlternateStripe ) + 1, host.Overlay );
 		}
 		return host.IsAttached = true;
 	}
@@ -728,16 +825,23 @@ public sealed partial class EntryTableView : TableView
 			: null;
 		Color accent = accentBrush?.Color
 			?? ( isDark ? Color.FromArgb( 0xFF, 0x60, 0xCD, 0xFF ) : Color.FromArgb( 0xFF, 0x00, 0x5F, 0xB8 ) );
+		Color alternate = Application.Current is not null
+			? AppComposition.Theme.AlternateRowColor.ToUiColor()
+			: isDark
+				? Color.FromArgb( 0x0B, 0xE2, 0xE2, 0xE9 )
+				: Color.FromArgb( 0x09, 0x1A, 0x1B, 0x21 );
 
-		if( s_highlightCacheDirty || s_cachedDark != isDark || s_cachedAccent != accent || s_cachedPalette is null )
+		if( s_highlightCacheDirty || s_cachedDark != isDark || s_cachedAccent != accent || s_cachedAlternate != alternate || s_cachedPalette is null )
 		{
 			s_cachedDark = isDark;
 			s_cachedAccent = accent;
+			s_cachedAlternate = alternate;
 			s_highlightCacheDirty = false;
 			Color hoverColor = isDark
 				? Color.FromArgb( 0x24, 0xFF, 0xFF, 0xFF )
 				: Color.FromArgb( 0x16, 0x00, 0x00, 0x00 );
 			s_cachedPalette = new HighlightPalette(
+				Alternate: new SolidColorBrush( alternate ),
 				Hover: new SolidColorBrush( hoverColor ),
 				Selected: new SolidColorBrush( Color.FromArgb( isDark ? (byte)0x3D : (byte)0x2E, accent.R, accent.G, accent.B ) ),
 				SelectedHover: new SolidColorBrush( Color.FromArgb( isDark ? (byte)0x54 : (byte)0x40, accent.R, accent.G, accent.B ) ),

@@ -273,7 +273,11 @@ public sealed partial class HackFileManagerView
 			RecordExpandedRecursive( child );
 	}
 
-	private void OnThemeChanged() => FoldersPaneCard.SyncThemeBranchLines();
+	private void OnThemeChanged()
+	{
+		FoldersPaneCard.SyncThemeBranchLines();
+		RefreshGroupedAlternateRows();
+	}
 
 	private void NavigateUp_Click( object sender, RoutedEventArgs e )
 	{

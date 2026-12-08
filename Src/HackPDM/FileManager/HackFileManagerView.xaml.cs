@@ -190,8 +190,9 @@ public sealed partial class HackFileManagerView : Page
 			return;
 		if( !versionTabs.SelectTabByName( ViewModel.SelectedDetailTab ) )
 		{
-			versionTabs.EnsureTabLoaded( versionTabs.SelectedTabName ?? PdmConstants.HistoryTab );
-			ViewModel.SelectedDetailTab = versionTabs.SelectedTabName;
+			string initialTab = versionTabs.SelectedTabName ?? PdmConstants.HistoryTab;
+			versionTabs.SelectTabByName( initialTab );
+			ViewModel.SelectedDetailTab = initialTab;
 		}
 		versionTabs.TabSelectionChanged += OnDetailTabSelectionChanged;
 		versionTabs.TableRealized += OnDetailTableRealized;
@@ -271,6 +272,7 @@ public sealed partial class HackFileManagerView : Page
 		GroupedEntryList.ItemClick += ( _, e ) => HandleGroupedItemClick( e );
 		GroupedEntryList.DoubleTapped += ( _, e ) => HandleGroupedDoubleTapped( e );
 		GroupedEntryList.RightTapped += ( _, e ) => HandleGroupedRightTapped( e );
+		GroupedEntryList.ContainerContentChanging += GroupedEntryList_ContainerContentChanging;
 
 		WireRealizedDetailTables();
 		KeyDown += HackFileManagerView_KeyDown;
@@ -437,6 +439,8 @@ public sealed partial class HackFileManagerView : Page
 
 	private void OnDetailTabSelectionChanged( string? tabName, bool hasAdded )
 	{
+		if( tabName is null )
+			return;
 		ViewModel.SelectedDetailTab = tabName;
 		if( hasAdded && ViewModel.SelectedEntries is [ { } single ] )
 			_ = ViewModel.LoadSelectedDetailTabAsync( single );

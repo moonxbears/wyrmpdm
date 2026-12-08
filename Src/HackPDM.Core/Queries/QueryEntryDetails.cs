@@ -21,6 +21,12 @@ public interface IQueryEntryDetails
 
 public sealed class QueryEntryDetails( IPdmOperationLock? operationLock = null ) : IQueryEntryDetails
 {
+	private static readonly string[] HistoryIncludedFields =
+	[
+		nameof( HpVersion.file_modify_stamp ),
+		nameof( HpVersion.file_size ),
+	];
+	private static readonly string[] HistoryInsertFields = [ "create_uid" ];
 	private static readonly string[] RelationIncludedFields = [ nameof( HpVersion.name ) ];
 	private static readonly string[] RelationInsertFields = [ "directory_complete_name" ];
 
@@ -29,7 +35,7 @@ public sealed class QueryEntryDetails( IPdmOperationLock? operationLock = null )
 		if( entry.Id is not int id )
 			return [];
 		HpVersion[] versions = await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
-			[ id ], "version_ids", excludedFields: HpVersion.UsualExcludedFields, insertFields: [ "create_uid" ],
+			[ id ], "version_ids", includedFields: HistoryIncludedFields, insertFields: HistoryInsertFields,
 			token: token ).ConfigureAwait( false ) ?? [];
 		return ShapeHistory( versions, OdooDefaults.Instance.Lookups.IdToUser );
 	}

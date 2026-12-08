@@ -804,4 +804,58 @@ public sealed class RpcAndWorkflowProductionTests
 		await Assert.ThrowsAnyAsync<OperationCanceledException>( () =>
 			new QuerySearch().SearchAsync( SearchQ( "a", "=" ), TestKit.Canceled ) );
 	}
+
+	[Fact]
+	public async Task QueryEntryDetails_NeverRequestsHeavyBlobs_AcrossDetailTabs()
+	{
+		List<string[]> requestedFieldLists = [];
+		string[] ExtractFields( RpcCall call )
+		{
+			JsonElement fieldsArg = call.ModelMethod == "related_browse" ? call.Args[ 7 ] : call.Args[ 6 ];
+			string[] fields = fieldsArg.ValueKind == JsonValueKind.Array
+				? [ .. fieldsArg.EnumerateArray().Select( static e => e.GetString() ?? "" ) ]
+				: [];
+			requestedFieldLists.Add( fields );
+			return fields;
+		}
+
+		await using OdooTestHost host = OdooMock.Create()
+			.On( HpEntry.ModelName, "related_browse", call =>
+			{
+				ExtractFields( call );
+				return call.Args[ 6 ].GetString() == "version_ids"
+					? (object[])[ new { id = 200, create_uid = OdooRows.M2O( 10, "Alice" ), file_size = 178_000_000, version_property_ids = Array.Empty<int>() } ]
+					: [ new { id = 200, name = "big.sldasm", file_size = 178_000_000 } ];
+			} )
+			.On( HpVersion.ModelName, "related_browse", call =>
+			{
+				ExtractFields( call );
+				return Array.Empty<object>();
+			} )
+			.On( HpVersion.ModelName, "read", call =>
+			{
+				ExtractFields( call );
+				return (object[])[ new { id = 200, name = "big.sldasm", file_size = 178_000_000 } ];
+			} )
+			.Host();
+
+		QueryEntryDetails details = new();
+		EntryRow withLatest = new() { Id = 10, LatestId = 200 };
+		EntryRow withoutLatest = new() { Id = 10, LatestId = null };
+
+		Assert.Single( await details.GetHistoryAsync( withLatest ) );
+		Assert.Empty( await details.GetParentsAsync( withLatest ) );
+		Assert.Empty( await details.GetChildrenAsync( withLatest ) );
+		Assert.Empty( await details.GetPropertiesAsync( withLatest ) );
+		Assert.Single( await details.GetVersionInfoAsync( withLatest ) );
+		Assert.Single( await details.GetVersionInfoAsync( withoutLatest ) );
+
+		Assert.Equal( 6, requestedFieldLists.Count );
+		foreach( string[] fields in requestedFieldLists )
+		{
+			Assert.NotEmpty( fields );
+			Assert.DoesNotContain( nameof( HpVersion.file_contents ), fields );
+			Assert.DoesNotContain( nameof( HpVersion.preview_image ), fields );
+		}
+	}
 }

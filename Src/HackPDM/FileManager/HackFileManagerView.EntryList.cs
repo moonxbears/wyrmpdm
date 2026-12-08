@@ -31,6 +31,8 @@ public sealed partial class HackFileManagerView
 	private readonly HashSet<string> _collapsedGroupKeys = new( StringComparer.Ordinal );
 	private readonly HashSet<string> _expandedGroupKeys = new( StringComparer.Ordinal );
 	private readonly List<(TableViewColumn Column, long Token)> _columnWidthCallbacks = [];
+	private readonly HashSet<Control> _realizedGroupedContainers = [];
+	private HashSet<EntryRow> _alternateGroupedRows = new( ReferenceEqualityComparer.Instance );
 	private List<EntryGroupHeader> _groups = [];
 	private bool? _groupDefaultCollapsed;
 	private bool _syncingGroupedSelection;
@@ -74,6 +76,8 @@ public sealed partial class HackFileManagerView
 	private void DisposeEntryList()
 	{
 		DetachColumns();
+		_realizedGroupedContainers.Clear();
+		_alternateGroupedRows.Clear();
 		CtsHelper.CancelAndDispose( ref _groupingCts );
 	}
 
@@ -222,6 +226,37 @@ public sealed partial class HackFileManagerView
 			container.ClearValue( Control.BackgroundProperty );
 	}
 
+	private void GroupedEntryList_ContainerContentChanging( ListViewBase sender, ContainerContentChangingEventArgs args )
+	{
+		if( args.ItemContainer is not Control container )
+			return;
+		if( args.InRecycleQueue )
+		{
+			_realizedGroupedContainers.Remove( container );
+			container.ClearValue( Control.BackgroundProperty );
+			return;
+		}
+		_realizedGroupedContainers.Add( container );
+		ApplyGroupedRowBackground( container, args.Item as EntryRow, EntryTableView.GetAlternateRowBrush( container ) );
+	}
+
+	private void RefreshGroupedAlternateRows()
+	{
+		if( GroupedEntryList is null || _realizedGroupedContainers.Count == 0 )
+			return;
+		SolidColorBrush alternateBrush = EntryTableView.GetAlternateRowBrush( GroupedEntryList );
+		foreach( Control container in _realizedGroupedContainers )
+			ApplyGroupedRowBackground( container, GroupedEntryList.ItemFromContainer( container ) as EntryRow, alternateBrush );
+	}
+
+	private void ApplyGroupedRowBackground( Control container, EntryRow? row, SolidColorBrush alternateBrush )
+	{
+		if( row is not null && _alternateGroupedRows.Contains( row ) )
+			container.Background = alternateBrush;
+		else
+			container.ClearValue( Control.BackgroundProperty );
+	}
+
 	private void OnLiveBatchApplying( bool applying ) => _suppressEntrySelectionSync = applying;
 
 	private void OnGroupingChanged()
@@ -242,6 +277,8 @@ public sealed partial class HackFileManagerView
 		{
 			CtsHelper.CancelAndDispose( ref _groupingCts );
 			_groups.Clear();
+			_alternateGroupedRows.Clear();
+			_realizedGroupedContainers.Clear();
 			_groupedItems.ClearIfNonEmpty();
 			RestoreSortArrow();
 			if( ViewModel.FlatEntries.Count != ViewModel.Entries.Count )
@@ -281,6 +318,8 @@ public sealed partial class HackFileManagerView
 		{
 			CtsHelper.CancelAndDispose( ref _groupingCts );
 			_groups.Clear();
+			_alternateGroupedRows.Clear();
+			_realizedGroupedContainers.Clear();
 			_groupedItems.ClearIfNonEmpty();
 			return;
 		}
@@ -297,19 +336,20 @@ public sealed partial class HackFileManagerView
 
 		try
 		{
-			(List<EntryGroupHeader> groups, List<object> flat) = await Task.Run( () =>
+			(List<EntryGroupHeader> groups, List<object> flat, HashSet<EntryRow> alternateRows) = await Task.Run( () =>
 			{
 				token.ThrowIfCancellationRequested();
 				List<EntryGroupHeader> built = EntryListGrouping.BuildGroups(
 					entriesSnapshot, groupKey, collapsedSnapshot, defaultCollapsed, expandedSnapshot );
 				token.ThrowIfCancellationRequested();
-				return (built, EntryListGrouping.FlattenVisible( built ));
+				return (built, EntryListGrouping.FlattenVisible( built ), EntryListGrouping.CollectAlternateRows( built ));
 			}, token );
 
 			if( _left || token.IsCancellationRequested || !ReferenceEquals( ViewModel.ActiveGroupKey, groupKey ) )
 				return;
 
 			_groups = groups;
+			_alternateGroupedRows = alternateRows;
 			int selectionVersionAtStart = _groupedUserSelectionVersion;
 			HashSet<EntryRow> previousSelection = [ .. ViewModel.SelectedEntries ];
 

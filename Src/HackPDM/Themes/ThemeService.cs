@@ -29,6 +29,7 @@ public sealed class ThemeService
 	public const string PanelStrokeKey = "HackPanelStrokeBrush";
 	public const string PanelCornerKey = "HackPanelCornerRadius";
 	public const string PanelThicknessKey = "HackPanelBorderThickness";
+	public const string TableViewRowAlternateKey = "TableViewRowBackgroundAlternate";
 	public const string SmokeThemeVariable = "HACKPDM_SMOKE_THEME";
 
 	private sealed record ThemeDictionaryBinding(
@@ -91,6 +92,7 @@ public sealed class ThemeService
 	public bool ShowTreeBranchLines => _settings.ShowTreeBranchLines;
 	public bool HighContrastText => UIStorage.GlobalData.Accessibility.HighContrastText;
 	public bool IsDarkActive => ThemePresets.Palette( Palette ).IsDark;
+	public ArgbColor AlternateRowColor => ArgbColor.FromPacked( ThemePresets.AlternateRowTint( _applied, IsDarkActive ) );
 	public bool NeedsRestart => ThemeRules.NeedsRestart( Palette, _startupDark );
 	public bool HasUnsavedChanges => !ThemeRules.SettingsEqual( _settings, _savedSettings );
 	public string SavePath => AppSettingsStore.FilePath;
@@ -286,7 +288,7 @@ public sealed class ThemeService
 			: ThemeRules.DisplayScheme( ThemePresets.Palette( PaletteName.Dark ), darkOverrides, highContrastText );
 
 		StartupIsDark = resolved.IsDark;
-		ApplySchemeResources( resources, active, light, dark );
+		ApplySchemeResources( resources, active, light, dark, resolved.IsDark );
 		AppForm f = ThemePresets.Form( form );
 		resources[ "ControlCornerRadius" ] = new CornerRadius( f.ControlCornerRadius );
 		resources[ "OverlayCornerRadius" ] = new CornerRadius( f.OverlayCornerRadius );
@@ -311,7 +313,8 @@ public sealed class ThemeService
 		ResourceDictionary resources,
 		IReadOnlyDictionary<string, uint> activeScheme,
 		IReadOnlyDictionary<string, uint> lightScheme,
-		IReadOnlyDictionary<string, uint> darkScheme )
+		IReadOnlyDictionary<string, uint> darkScheme,
+		bool activeIsDark )
 	{
 		ResourceDictionary colorOverride = new();
 		colorOverride.ThemeDictionaries[ "Light" ] = BuildThemeColors( lightScheme );
@@ -327,7 +330,7 @@ public sealed class ThemeService
 		if( themes == 0 )
 			HackLogger.Warn( nameof( ThemeService ), "No Material theme found in the app resources; the color preset only recolors brushes." );
 
-		foreach( var (key, scheme) in new[] { ("Default", activeScheme), ("Light", lightScheme), ("Dark", darkScheme) } )
+		foreach( var (key, scheme, isDark) in new[] { ("Default", activeScheme, activeIsDark), ("Light", lightScheme, false), ("Dark", darkScheme, true) } )
 		{
 			if( TryGetThemeDict( resources, key ) is not { } td )
 				continue;
@@ -336,6 +339,7 @@ public sealed class ThemeService
 				td[ MaterialRoles.ColorKey( role ) ] = UiColors.ToUiColor( scheme[ role ] );
 				RecolorIn( td, MaterialRoles.BrushKey( role ), scheme[ role ] );
 			}
+			RecolorIn( td, TableViewRowAlternateKey, ThemePresets.AlternateRowTint( scheme, isDark ) );
 		}
 
 		static ResourceDictionary BuildThemeColors( IReadOnlyDictionary<string, uint> scheme )
@@ -550,6 +554,7 @@ public sealed class ThemeService
 		if( updatePanel )
 			RecolorIn( resources, PanelStrokeKey, ThemePresets.PanelStroke( ThemePresets.Palette( Palette ), ThemePresets.Form( Form ) ) );
 
+		uint alternate = ThemePresets.AlternateRowTint( _applied, IsDarkActive );
 		uint selected = _applied[ MaterialRoles.SecondaryContainer ];
 		uint layer = _applied[ MaterialRoles.OnSecondaryContainer ] & 0x00FFFFFF;
 		uint selectedHover = ThemePresets.Blend( 0x14000000 | layer, selected );
@@ -559,6 +564,7 @@ public sealed class ThemeService
 		{
 			if( TryGetThemeDict( resources, dictKey ) is not { } td )
 				continue;
+			RecolorIn( td, TableViewRowAlternateKey, alternate );
 			RecolorIn( td, "TableViewRowBackgroundSelected", selected );
 			RecolorIn( td, "TableViewRowBackgroundSelectedPointerOver", selectedHover );
 			RecolorIn( td, "TableViewRowBackgroundSelectedPressed", selectedPressed );

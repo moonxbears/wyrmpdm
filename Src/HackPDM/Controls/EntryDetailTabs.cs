@@ -38,7 +38,8 @@ public sealed partial class EntryDetailTabs : TabView
 		string TableName,
 		Func<EntryDetailStore, object> Items,
 		DetailCol[] Columns,
-		bool CanSort = true );
+		bool CanSort = true,
+		bool UseAlternatingRowColors = true );
 
 	private static readonly TabSpec[] Specs =
 	[
@@ -81,7 +82,7 @@ public sealed partial class EntryDetailTabs : TabView
 			new( "Modify Date", "VersionModifyDateCellTemplate", 155 ),
 			new( "Checksum", "VersionChecksumCellTemplate", 180 ),
 			new( "Odoo Complete Path", "VersionOdooPathCellTemplate", 260 ),
-		] ),
+		], UseAlternatingRowColors: false ),
 	];
 
 	private readonly Dictionary<string, EntryTableView> _tables = new( StringComparer.Ordinal );
@@ -95,7 +96,15 @@ public sealed partial class EntryDetailTabs : TabView
 		if( Application.Current.Resources.TryGetValue( "HackSecondaryTabForegroundSelectedBrush", out object? brush ) )
 			Resources[ "TabViewItemHeaderForegroundSelected" ] = brush;
 		foreach( TabSpec spec in Specs )
-			TabItems.Add( new TabViewItem { Name = spec.Name, Header = spec.Header, IsClosable = false } );
+		{
+			TabItems.Add( new TabViewItem
+			{
+				Name = spec.Name,
+				Header = spec.Header,
+				IsClosable = false,
+				Content = new Grid(),
+			} );
+		}
 		SelectionChanged += OnSelectionChanged;
 	}
 
@@ -172,6 +181,7 @@ public sealed partial class EntryDetailTabs : TabView
 		{
 			Name = spec.TableName,
 			CanSortColumns = spec.CanSort,
+			UseAlternatingRowColors = spec.UseAlternatingRowColors,
 			SelectionMode = spec.Name == PdmConstants.ChildTab && AllowMultiSelectChildren
 				? ListViewSelectionMode.Extended
 				: ListViewSelectionMode.Single,
@@ -185,7 +195,10 @@ public sealed partial class EntryDetailTabs : TabView
 			table.ItemsSource = spec.Items( store );
 
 		_tables[ tabName! ] = table;
-		( (TabViewItem)TabItems[ idx ] ).Content = table;
+		if( TabItems[ idx ] is TabViewItem { Content: Grid host } )
+			host.Children.Add( table );
+		else
+			( (TabViewItem)TabItems[ idx ] ).Content = table;
 		TableRealized?.Invoke( tabName!, table );
 		return table;
 	}

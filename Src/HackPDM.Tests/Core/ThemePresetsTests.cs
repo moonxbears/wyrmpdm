@@ -165,4 +165,35 @@ public class ThemePresetsTests
 				Assert.Equal( normal[ role ], strong[ role ] );
 		}
 	}
+
+	[Theory]
+	[MemberData( nameof( GraphTestKit.PaletteNames ), MemberType = typeof( GraphTestKit ) )]
+	public void AlternateRowTint_IsSubtleAndReadableOverTableSurfaces( PaletteName name )
+	{
+		AppPalette palette = ThemePresets.Palette( name );
+		foreach( bool highContrast in new[] { false, true } )
+		{
+			IReadOnlyDictionary<string, uint> scheme = highContrast
+				? ThemePresets.HighContrastText( palette.Scheme, palette.IsDark )
+				: palette.Scheme;
+			uint tint = ThemePresets.AlternateRowTint( scheme, palette.IsDark );
+
+			Assert.Equal( palette.IsDark ? 0x0Bu : 0x09u, tint >> 24 );
+			Assert.Equal( scheme[ MaterialRoles.OnSurface ] & 0x00FFFFFFu, tint & 0x00FFFFFFu );
+
+			foreach( string surfaceRole in new[] { MaterialRoles.Surface, MaterialRoles.SurfaceContainerHigh } )
+			{
+				uint baseSurface = scheme[ surfaceRole ];
+				uint oddRow = ThemePresets.Blend( tint, baseSurface );
+				double stripeContrast = ThemePresets.Contrast( oddRow, baseSurface );
+				Assert.InRange( stripeContrast, 1.04, 1.25 );
+				Assert.True(
+					ThemePresets.Contrast( scheme[ MaterialRoles.OnSurface ], oddRow ) >= 7.0,
+					$"{name} (hc={highContrast}) primary text on alternate {surfaceRole}" );
+				Assert.True(
+					ThemePresets.Contrast( scheme[ MaterialRoles.OnSurfaceVariant ], oddRow ) >= 4.5,
+					$"{name} (hc={highContrast}) secondary text on alternate {surfaceRole}" );
+			}
+		}
+	}
 }
