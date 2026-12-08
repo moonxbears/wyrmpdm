@@ -29,9 +29,9 @@ public sealed partial class HackFileManagerView
 	private const int TreeSelectionDebounceMs = 75;
 	private const string ChangeBadgeTag = "change-badge";
 
-	private static readonly SolidColorBrush SyncedDotBrush = new( UiColors.ToUiColor( 0xFF_C69749 ) );
-	private static readonly SolidColorBrush LocalDotBrush = new( UiColors.ToUiColor( 0xFF_3FB950 ) );
-	private static readonly SolidColorBrush RemoteDotBrush = new( UiColors.ToUiColor( 0xFF_58B4FF ) );
+	private static readonly SolidColorBrush SyncedDotBrush = new( UiColors.ToUiColor( 0xFF_F0AD32 ) );
+	private static readonly SolidColorBrush LocalDotBrush = new( UiColors.ToUiColor( 0xFF_28BD60 ) );
+	private static readonly SolidColorBrush RemoteDotBrush = new( UiColors.ToUiColor( 0xFF_2998E6 ) );
 	private static readonly SolidColorBrush CreatedBadgeBrush = new( UiColors.ToUiColor( 0xFF_2E9E44 ) );
 	private static readonly SolidColorBrush DeletedBadgeBrush = new( UiColors.ToUiColor( 0xFF_D13438 ) );
 	private static readonly SolidColorBrush UpdatedBadgeBrush = new( UiColors.ToUiColor( 0xFF_C78400 ) );
@@ -375,10 +375,16 @@ public sealed partial class HackFileManagerView
 		{
 			TreeData data = child.LinkedData;
 			string suffix = data.Origin == FolderOriginKind.Synced ? string.Empty : $"  [{data.OriginLabel}]";
+			SolidColorBrush folderTint = data.Origin switch
+			{
+				FolderOriginKind.LocalOnly => LocalDotBrush,
+				FolderOriginKind.RemoteOnly => RemoteDotBrush,
+				_ => SyncedDotBrush,
+			};
 			MenuFlyoutItem item = new()
 			{
 				Text = $"{data.Name}{suffix}",
-				Icon = new FontIcon { Glyph = "\uE8B7" },
+				Icon = new FontIcon { Glyph = "\uE8B7", Foreground = folderTint },
 			};
 			TreeViewNode captured = child;
 			item.Click += ( _, _ ) => JumpToTreeNode( captured );

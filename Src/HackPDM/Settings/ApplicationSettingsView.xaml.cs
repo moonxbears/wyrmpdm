@@ -9,6 +9,7 @@ using HackPDM.Themes;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 
 namespace HackPDM.Settings;
@@ -20,6 +21,15 @@ public sealed partial class ApplicationSettingsView : Page
 	public const string StatusSectionKey = "Status";
 	public const string AccessibilitySectionKey = "Accessibility";
 	public const string AboutSectionKey = "About";
+
+	private static readonly SolidColorBrush ThemeDarkBrush = new( UiColors.ToUiColor( 0xFF_CA94E8 ) );
+	private static readonly SolidColorBrush ThemeLightBrush = new( UiColors.ToUiColor( 0xFF_7E48A8 ) );
+	private static readonly SolidColorBrush StatusDarkBrush = new( UiColors.ToUiColor( 0xFF_6DCA8D ) );
+	private static readonly SolidColorBrush StatusLightBrush = new( UiColors.ToUiColor( 0xFF_1F7C45 ) );
+	private static readonly SolidColorBrush AccessDarkBrush = new( UiColors.ToUiColor( 0xFF_7AB6F2 ) );
+	private static readonly SolidColorBrush AccessLightBrush = new( UiColors.ToUiColor( 0xFF_2165AA ) );
+	private static readonly SolidColorBrush AboutDarkBrush = new( UiColors.ToUiColor( 0xFF_66C4C8 ) );
+	private static readonly SolidColorBrush AboutLightBrush = new( UiColors.ToUiColor( 0xFF_157880 ) );
 
 	private readonly (string Key, TabViewItem Tab, Type Page)[] _sections;
 	private CancellationTokenSource? _loadCts;
@@ -35,6 +45,8 @@ public sealed partial class ApplicationSettingsView : Page
 			(AccessibilitySectionKey, AccessibilitySection, typeof( AccessibilitySettingsView )),
 			(AboutSectionKey, AboutSection, typeof( AboutUpdatesView )),
 		];
+		ApplyTabIconTints();
+		AppComposition.Theme.ThemeChanged += ApplyTabIconTints;
 		Loaded += OnLoaded;
 		Unloaded += OnUnloaded;
 	}
@@ -53,7 +65,20 @@ public sealed partial class ApplicationSettingsView : Page
 			} );
 	}
 
-	private void OnUnloaded( object sender, RoutedEventArgs e ) => CtsHelper.CancelAndDispose( ref _loadCts );
+	private void OnUnloaded( object sender, RoutedEventArgs e )
+	{
+		AppComposition.Theme.ThemeChanged -= ApplyTabIconTints;
+		CtsHelper.CancelAndDispose( ref _loadCts );
+	}
+
+	private void ApplyTabIconTints()
+	{
+		bool isDark = AppComposition.Theme.IsDarkActive;
+		ThemeTabIcon.Foreground = isDark ? ThemeDarkBrush : ThemeLightBrush;
+		StatusTabIcon.Foreground = isDark ? StatusDarkBrush : StatusLightBrush;
+		AccessibilityTabIcon.Foreground = isDark ? AccessDarkBrush : AccessLightBrush;
+		AboutTabIcon.Foreground = isDark ? AboutDarkBrush : AboutLightBrush;
+	}
 
 	private void SettingsSections_SelectionChanged( object sender, SelectionChangedEventArgs args )
 	{

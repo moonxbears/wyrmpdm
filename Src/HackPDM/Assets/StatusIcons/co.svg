@@ -1,4 +1,7 @@
-<?xml version="1.0" encoding="utf-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500">
-  <path style="stroke: rgb(0, 0, 0); stroke-linecap: round; stroke-linejoin: round; fill-opacity: 0.75; fill: rgb(255, 0, 0); stroke-width: 8px;" d="M 8.345 242.458 L 169.395 461.283 C 190.303 489.019 236.935 479.869 254.579 447.896 L 492.941 76.711 L 402.971 20.298 L 205.543 334.099 L 88.849 177.769 L 8.345 242.458 Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+<!-- Crisp white outer knockout halo (pops on Dark, Navy, and overlapping file icons) -->
+  <path d="M 1.9,8.4 L 4.3,6.1 L 6.7,8.7 L 11.7,2.5 L 14.3,4.5 L 7.0,13.6 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+  <!-- Bold dark inner contour (gives sharp definition on Light mode and bright yellow icons) -->
+  <path d="M 1.9,8.4 L 4.3,6.1 L 6.7,8.7 L 11.7,2.5 L 14.3,4.5 L 7.0,13.6 Z" fill="#FF2636" stroke="#5E0710" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M 3.0,7.8 L 4.3,6.7 L 6.7,9.3 L 11.8,3.2" fill="none" stroke="#FF99A0" stroke-width="0.7" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

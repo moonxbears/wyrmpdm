@@ -10,6 +10,7 @@ using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Pdm;
+using HackPDM.Windowing;
 
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -23,14 +24,61 @@ public static partial class Assets
 
 	private static readonly (string Key, string Path)[] ExtraImages =
 	[
-		( "jpg", "Icons/gen.svg" ),
-		( "jpeg", "Icons/gen.svg" ),
-		( "bmp", "Icons/gen.svg" ),
-		( "png", "Icons/gen.svg" ),
-		( "3mf", "ExtensionIcons/3mf.png" ),
-		( "asmdot", "ExtensionIcons/asmdot.png" ),
-		( "asmprp", "ExtensionIcons/asmprp.png" ),
-		( "settings", "ExtensionIcons/settings.png" ),
+		// Multi-CAD & CAM aliases
+		( "catpart", "Icons/prt.svg" ),
+		( "catproduct", "Icons/asm.svg" ),
+		( "catdrawing", "Icons/drw.svg" ),
+		( "fcstd", "Icons/prt.svg" ),
+		( "3dm", "Icons/obj.svg" ),
+		( "skp", "Icons/obj.svg" ),
+		( "amf", "Icons/3mf.svg" ),
+		( "mtl", "Icons/obj.svg" ),
+		( "dae", "Icons/fbx.svg" ),
+		( "usd", "Icons/fbx.svg" ),
+		( "usdz", "Icons/fbx.svg" ),
+		( "tap", "Icons/gcode.svg" ),
+		( "ctb", "Icons/sla.svg" ),
+		( "gbr", "Icons/cnc.svg" ),
+		( "slx", "Icons/m.svg" ),
+		// Odoo, Salesforce & HubSpot aliases
+		( "qweb", "Icons/xml.svg" ),
+		( "vf", "Icons/page.svg" ),
+		( "app", "Icons/page.svg" ),
+		( "meta", "Icons/xml.svg" ),
+		// Office & document aliases
+		( "dotx", "Icons/dot.svg" ),
+		( "xlsm", "Icons/xlsx.svg" ),
+		( "xlsb", "Icons/xlsx.svg" ),
+		( "xlt", "Icons/xls.svg" ),
+		( "xltx", "Icons/xlsx.svg" ),
+		( "pps", "Icons/ppt.svg" ),
+		( "ppsx", "Icons/pptx.svg" ),
+		( "vsdx", "Icons/vsd.svg" ),
+		( "tsv", "Icons/csv.svg" ),
+		// General dev, data, media, archive & system aliases
+		( "slnx", "Icons/sln.svg" ),
+		( "xslt", "Icons/xsl.svg" ),
+		( "sqlite3", "Icons/sqlite.svg" ),
+		( "psm1", "Icons/ps1.svg" ),
+		( "psd1", "Icons/ps1.svg" ),
+		( "bash", "Icons/sh.svg" ),
+		( "mjs", "Icons/js.svg" ),
+		( "cjs", "Icons/js.svg" ),
+		( "m4v", "Icons/mp4.svg" ),
+		( "webm", "Icons/mp4.svg" ),
+		( "ogg", "Icons/mp3.svg" ),
+		( "aac", "Icons/mp3.svg" ),
+		( "m4a", "Icons/mp3.svg" ),
+		( "tgz", "Icons/gz.svg" ),
+		( "bz2", "Icons/gz.svg" ),
+		( "xz", "Icons/gz.svg" ),
+		( "cer", "Icons/crt.svg" ),
+		( "pem", "Icons/crt.svg" ),
+		( "pfx", "Icons/crt.svg" ),
+		( "key", "Icons/env.svg" ),
+		( "msix", "Icons/msi.svg" ),
+		( "appx", "Icons/msi.svg" ),
+		( "url", "Icons/lnk.svg" ),
 	];
 
 	private static readonly Dictionary<string, string> BundledAssetMap;
@@ -89,27 +137,57 @@ public static class EntryIcons
 	private const string GenericFile = "def_fi";
 	private const string ServerKeyPrefix = "type:";
 	private const int StatusCount = (int)FileStatus.Unknown + 1;
-	private const int IconDecodePixels = 48;
+	private const int TypeIconDipSize = 20;
+	private const int StatusIconDipSize = 14;
+	private const int MinRasterPixels = 28;
+	private const int MaxRasterPixels = 128;
 
 	private static readonly Dictionary<string, ImageSource?> Cache = new( StringComparer.OrdinalIgnoreCase );
 	private static readonly Dictionary<string, ImageSource?> TypeCache = new( StringComparer.OrdinalIgnoreCase );
 	private static readonly ImageSource?[] StatusCache = new ImageSource?[ StatusCount ];
 	private static readonly bool[] StatusCached = new bool[ StatusCount ];
 
-	public static ImageSource? Asset( string key )
+	public static ImageSource? Asset( string key ) => Asset( key, TypeIconDipSize );
+
+	private static ImageSource? Asset( string key, int dipSize )
 	{
-		if( Cache.TryGetValue( key, out ImageSource? cached ) )
+		string cacheKey = dipSize == TypeIconDipSize ? key : $"{key}@{dipSize}";
+		if( Cache.TryGetValue( cacheKey, out ImageSource? cached ) )
 			return cached;
+
+		double scale = GetDisplayScale();
 		ImageSource? image = Assets.TryGetUri( key, out string? uri )
 			? uri.EndsWith( ".svg", StringComparison.OrdinalIgnoreCase )
-				? new SvgImageSource( new Uri( uri ) )
-				{
-					RasterizePixelWidth = IconDecodePixels,
-					RasterizePixelHeight = IconDecodePixels,
-				}
-				: new BitmapImage( new Uri( uri ) ) { DecodePixelWidth = IconDecodePixels }
+				? CreateSvgSource( uri, ComputeRasterPixels( dipSize, scale ) )
+				: new BitmapImage( new Uri( uri ) ) { DecodePixelWidth = ComputeDecodePixels( dipSize, scale ) }
 			: null;
-		return Cache[ key ] = image;
+		return Cache[ cacheKey ] = image;
+	}
+
+	private static SvgImageSource CreateSvgSource( string uri, int rasterPixels ) => new( new Uri( uri ) )
+	{
+		RasterizePixelWidth = rasterPixels,
+		RasterizePixelHeight = rasterPixels,
+	};
+
+	private static double GetDisplayScale()
+	{
+		if( HackApp.Window?.Content?.XamlRoot?.RasterizationScale is double scale and > 0 )
+			return Math.Clamp( scale, 1.0, 4.0 );
+		return WindowHelper.GetCurrentDpiScale();
+	}
+
+	/// <summary>Exact 2x integer supersampling of target physical pixels for crisp bilinear downscaling at any DPI.</summary>
+	internal static int ComputeRasterPixels( int dipSize, double scale )
+	{
+		int physical = Math.Max( dipSize, (int)Math.Round( dipSize * Math.Clamp( scale, 1.0, 4.0 ) ) );
+		return Math.Clamp( physical * 2, MinRasterPixels, MaxRasterPixels );
+	}
+
+	internal static int ComputeDecodePixels( int dipSize, double scale )
+	{
+		int physical = Math.Max( dipSize, (int)Math.Round( dipSize * Math.Clamp( scale, 1.0, 4.0 ) ) );
+		return Math.Clamp( physical, dipSize, MaxRasterPixels );
 	}
 
 	public static ImageSource? ForType( string? extension )
@@ -138,7 +216,7 @@ public static class EntryIcons
 		if( (uint)idx < StatusCount && StatusCached[ idx ] )
 			return StatusCache[ idx ];
 
-		ImageSource? icon = Asset( status.ToString().ToLowerInvariant() );
+		ImageSource? icon = Asset( status.ToString().ToLowerInvariant(), StatusIconDipSize );
 		if( (uint)idx < StatusCount )
 		{
 			StatusCache[ idx ] = icon;
@@ -175,7 +253,7 @@ public static class EntryIcons
 			|| type.icon is not { Length: > 0 } bytes )
 			return Cache[ key ] = null;
 
-		BitmapImage image = new() { DecodePixelWidth = IconDecodePixels };
+		BitmapImage image = new() { DecodePixelWidth = ComputeDecodePixels( TypeIconDipSize, GetDisplayScale() ) };
 		_ = LoadBitmapBytesAsync( image, bytes );
 		return Cache[ key ] = image;
 	}

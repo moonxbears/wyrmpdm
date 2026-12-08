@@ -35,6 +35,12 @@ public sealed partial class NavRailItem : Button
 	public static readonly DependencyProperty LabelProperty = Register<string>( nameof( Label ), string.Empty );
 	public static readonly DependencyProperty IsSelectedProperty = Register(
 		nameof( IsSelected ), false, ( d, _ ) => ( (NavRailItem)d ).UpdateSelectionState( true ) );
+	public static readonly DependencyProperty IconForegroundProperty = Register<Brush?>(
+		nameof( IconForeground ), null, ( d, _ ) => ( (NavRailItem)d ).ApplyIconForeground() );
+	public static readonly DependencyProperty SelectedIconForegroundProperty = Register<Brush?>(
+		nameof( SelectedIconForeground ), null, ( d, _ ) => ( (NavRailItem)d ).ApplyIconForeground() );
+
+	private FontIcon? _icon;
 
 	public string Glyph
 	{
@@ -54,14 +60,50 @@ public sealed partial class NavRailItem : Button
 		set => SetValue( IsSelectedProperty, value );
 	}
 
+	public Brush? IconForeground
+	{
+		get => (Brush?)GetValue( IconForegroundProperty );
+		set => SetValue( IconForegroundProperty, value );
+	}
+
+	public Brush? SelectedIconForeground
+	{
+		get => (Brush?)GetValue( SelectedIconForegroundProperty );
+		set => SetValue( SelectedIconForegroundProperty, value );
+	}
+
 	protected override void OnApplyTemplate()
 	{
 		base.OnApplyTemplate();
+		_icon = GetTemplateChild( "Icon" ) as FontIcon;
 		UpdateSelectionState( false );
 	}
 
 	private void UpdateSelectionState( bool useTransitions )
-		=> VisualStateManager.GoToState( this, IsSelected ? "Selected" : "Unselected", useTransitions );
+	{
+		VisualStateManager.GoToState( this, IsSelected ? "Selected" : "Unselected", useTransitions );
+		ApplyIconForeground();
+	}
+
+	private void ApplyIconForeground()
+	{
+		if( _icon is null )
+			return;
+		Brush? target = IsSelected ? ( SelectedIconForeground ?? IconForeground ) : IconForeground;
+		if( target is not null )
+		{
+			_icon.Foreground = target;
+			return;
+		}
+		if( IsSelected
+			&& Application.Current.Resources.TryGetValue( "OnSecondaryContainerBrush", out object? fallback )
+			&& fallback is Brush brush )
+		{
+			_icon.Foreground = brush;
+			return;
+		}
+		_icon.ClearValue( IconElement.ForegroundProperty );
+	}
 
 	private static DependencyProperty Register<T>( string name, T defaultValue, PropertyChangedCallback? cb = null )
 		=> DependencyProperty.Register( name, typeof( T ), typeof( NavRailItem ), new PropertyMetadata( defaultValue, cb ) );

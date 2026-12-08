@@ -4,7 +4,7 @@ Automated black-box and white-box E2E tests for **HackPDM**, exercising the full
 
 ```text
 PostgreSQL 15  <->  Odoo 16.0 (hackpdm)  <->  HackPDM Desktop Client (.NET 10 / Uno)
-    [Docker]             [Docker]                [Subprocess + AutomationBridge UDS/Named Pipe]
+    [Docker]             [Docker]                [Subprocess + AutomationBridge UDS]
 ```
 
 ## Quick Start
@@ -22,17 +22,18 @@ python3 tests/e2e/run_e2e.py
 
 **Run specific suites or tiers:**
 ```bash
-# Built-in harness unit/self-check tests (no Docker required)
+# End-to-end harness self-check (ephemeral Docker stack unless --odoo-url is set,
+# seeds fixtures, checks 4 RBAC roles, UDS framing, live client login/nav/snapshot, and Docker cleanup)
 python3 tests/e2e/run_e2e.py --suite self-check
 
-# Security / server RPC suite (E2E-M2)
+# Security / server RPC suite (E2E-M2: 63 tests across 4 modules)
 python3 tests/e2e/run_e2e.py --suite security
 
-# Desktop client & UI automation suite (E2E-M3)
+# Desktop client & UI automation suite (E2E-M3: 88 tests across 7 modules)
 python3 tests/e2e/run_e2e.py --suite client
 
 # Filter by tier (1, 2, 3, 4, comma-separated like 1,2, or all) and substring pattern
-python3 tests/e2e/run_e2e.py --suite client --tier 1,2 --filter smoke
+python3 tests/e2e/run_e2e.py --suite client --tier 1,2 --filter bridge
 ```
 
 ---
@@ -91,23 +92,49 @@ All `HACKPDM_E2E_*` settings can override defaults (CLI flags take precedence wh
 - `docker_stack.py` — Isolated ephemeral Docker network, PostgreSQL 15, Odoo 16.0 container lifecycle, `hackpdm` DB bootstrap, and container log capture.
 - `odoo_rpc.py` — Lightweight stdlib JSON-RPC 2.0 client (`OdooJsonRpcClient`) for seeding, white-box RPC assertions, and negative security probes.
 - `seed_e2e.py` — Idempotent fixture seeding (admin, engineer, viewer users, nodes, categories, properties, types, initial directories/entries/versions, and release reviews).
-- `client_driver.py` — Builds/launches the desktop client with `HACKPDM_AUTOMATION=1` + isolated `HOME`/`LOCALAPPDATA`, connects to `AutomationBridgeServer` (NDJSON Unix Domain Socket `AF_UNIX`), and provides high-level UI/workflow helpers + cleanup.
-- `reporting.py` — Console, Markdown, and JSON test result reporter.
+- `client_driver.py` — Builds/launches the `net10.0-desktop` client with `HACKPDM_AUTOMATION=1` and isolated workspace env vars (`HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `HACKPDM_CONFIG_DIR`, `HACKPDM_DATA_DIR`, `HACKPDM_CREDENTIAL_STORE=file`, `HACKPDM_AUTOMATION_PIPE`, `HACKPDM_X11_RENDERER=software`, `TMPDIR`), connects to `AutomationBridgeServer` over `AF_UNIX` NDJSON Unix Domain Socket (`unixSocketPath`), and provides high-level UI/workflow helpers + cleanup.
+- `reporting.py` — Console and structured JSON test result reporter.
 
-### Security Suite (`tests/e2e/security/`, E2E-M2)
-- `test_rbac_acls.py` — Verifies viewer vs. engineer vs. admin CRUD permissions across all 17 `hp.*` models and `res.users`.
-- `test_record_rules_and_guards.py` — Tests `ir.rule` ownership isolation (`hp.upload`, `hp.pdm.commit`, `hp.record.staged`), `hp_guard` domain/orderby/read_group traversal blocking (`_FORBIDDEN_TRAVERSAL_MODELS`, safe `res.users`/`ir.attachment` field allowlists), and cross-user protections.
-- `test_rpc_injection_and_input.py` — Fuzzes domains, dotted field paths, Windows reserved/illegal filenames (`check_name`), SQL/JSON-RPC malformed payloads, and negative upload offsets/checksums.
-- `test_server_rpcs_and_invariants.py` — Verifies server RPC invariants (`smart_read`, `fast_read`, `related_browse`, `get_children_directories_by_id`, `get_entries`, `get_all_entry_ids`, `last_available_directory`, `dependency_graph`, `checkout_entry`, `hp.upload` chunk lifecycle, `hp.pdm.commit.start_commit`, `hp.release.review.reviewer_decision`, `hp.entry.permanent_delete`, `hp.version.cleanup_filestore`, immutability, and MVCC concurrency).
+### Security Suite (`tests/e2e/security/`, E2E-M2 — 63 tests across 4 modules; T1: 19, T2: 33, T3: 7, T4: 4)
+- `_helpers.py` — Shared `SecurityContext`, `SecurityTestCase` base class, and `assert_rpc_fault` assertion helper.
+- `test_rbac_acls.py` (10 tests) — Verifies viewer vs. engineer vs. admin CRUD permissions across all 17 `hp.*` models and `res.users`.
+- `test_record_rules_and_guards.py` (17 tests) — Tests `ir.rule` ownership isolation (`hp.upload`, `hp.pdm.commit`, `hp.record.staged`), `hp_guard` domain/orderby/read_group traversal blocking (`_FORBIDDEN_TRAVERSAL_MODELS`, safe `res.users`/`ir.attachment` field allowlists), and cross-user protections.
+- `test_rpc_injection_and_input.py` (7 tests) — Fuzzes domains, dotted field paths, Windows reserved/illegal filenames (`check_name`), SQL/JSON-RPC malformed payloads, and negative upload offsets/checksums.
+- `test_server_rpcs_and_invariants.py` (29 tests) — Verifies server RPC invariants (`smart_read`, `fast_read`, `related_browse`, `get_children_directories_by_id`, `get_entries`, `get_all_entry_ids`, `last_available_directory`, `dependency_graph`, `checkout_entry`, `hp.upload` chunk lifecycle, `hp.pdm.commit.start_commit`, `hp.release.review.reviewer_decision`, `hp.entry.permanent_delete`, `hp.version.cleanup_filestore`, immutability, and MVCC concurrency).
 
-### Client & UI Automation Suite (`tests/e2e/client/`, E2E-M3)
-- `test_automation_bridge.py` — Automation bridge handshake, protocol error handling, command discovery, and event streams.
-- `test_startup_settings_shell.py` — App startup, profile settings persistence, navigation shell, and window/tab switching.
-- `test_auth_updater_themes.py` — Login/logout flows, credential persistence, update policy prompts (`hp.settings`), and theme switching.
-- `test_graph_and_filemanager_async.py` — Dependency graph loading/rendering and asynchronous directory/entry loading + status computation.
-- `test_pdm_workflows.py` — End-to-end client commit, checkout, undo checkout, get latest, logical/permanent delete, and version history download.
-- `test_pairwise_tier3.py` — Pairwise combinations of user roles, file types/sizes, offline/online modes, and vault states.
-- `test_scenarios_tier4.py` — Multi-user collaboration, assembly dependency propagation, conflict prevention, and large-file chunked transfers.
+### Client & UI Automation Suite (`tests/e2e/client/`, E2E-M3 — 88 tests across 7 modules; T1: 38, T2: 38, T3: 6, T4: 6)
+- `_helpers.py` — Shared `E2EContext`, `ClientE2ETestCase`, and `SharedClientTestCase` base classes for isolated vs. shared-client test runs.
+- `test_automation_bridge.py` (12 tests) — Automation bridge handshake, protocol error handling, command discovery, and event streams.
+- `test_startup_settings_shell.py` (20 tests) — App startup, profile settings persistence, navigation shell, and window/tab switching.
+- `test_auth_updater_themes.py` (12 tests) — Login/logout flows, credential persistence, update policy prompts (`hp.settings`), and theme switching.
+- `test_graph_and_filemanager_async.py` (20 tests) — Dependency graph loading/rendering and asynchronous directory/entry loading + status computation.
+- `test_pdm_workflows.py` (12 tests) — End-to-end client commit, checkout, undo checkout, get latest, logical/permanent delete, and version history download.
+- `test_pairwise_tier3.py` (6 tests) — Pairwise combinations of user roles, file types/sizes, offline/online modes, and vault states.
+- `test_scenarios_tier4.py` (6 tests) — Multi-user collaboration, assembly dependency propagation, conflict prevention, and large-file chunked transfers.
+
+Total Python E2E suite: **151 tests** across **11 test modules** (plus 2 shared `_helpers.py` modules).
+
+---
+
+## In-Process Desktop Smoke Tests (`Src/HackPDM.SmokeTests/`)
+
+Alongside the Python E2E harness, HackPDM includes an in-process UI smoke runner in [`Src/HackPDM.SmokeTests/SmokeTestRunner.cs`](../../Src/HackPDM.SmokeTests/SmokeTestRunner.cs) compiled conditionally when `-p:EnableSmokeTests=true` (`SMOKE_TESTS`) is passed to `Src/HackPDM/HackPDM.csproj` (used by [`.github/workflows/odoo-integration.yml`](../../.github/workflows/odoo-integration.yml)):
+
+```bash
+# Build desktop client with in-process smoke runner enabled
+dotnet build Src/HackPDM/HackPDM.csproj -f net10.0-desktop -p:Platform=x64 -p:EnableSmokeTests=true -c Debug
+
+# Run against a seeded Odoo instance (exits 0 on pass, 1 on fail, 2 on timeout)
+HACKPDM_SMOKE_TEST=1 HACKPDM_ODOO_ADDRESS=localhost HACKPDM_ODOO_PORT=8069 \
+  HACKPDM_ODOO_DB=hackpdm_ci HACKPDM_ODOO_USER=admin HACKPDM_ODOO_PASSWORD=admin \
+  HACKPDM_SMOKE_DIRECTORY=Parts HACKPDM_SMOKE_MIN_ENTRIES=3 \
+  HACKPDM_SMOKE_REPORT=TestResults/smoke-report.json \
+  xvfb-run -a -s "-screen 0 1600x1000x24" \
+  dotnet Src/HackPDM/bin/x64/Debug/net10.0-desktop/HackPDM.dll
+```
+
+- **Key `SmokeTestRunner` env vars:** `HACKPDM_SMOKE_TEST=1`, `HACKPDM_ODOO_ADDRESS` (`localhost`), `HACKPDM_ODOO_PORT` (`8069`), `HACKPDM_ODOO_DB` (required), `HACKPDM_ODOO_USER` (`admin`), `HACKPDM_ODOO_PASSWORD` (`admin`), `HACKPDM_SMOKE_DIRECTORY`, `HACKPDM_SMOKE_MIN_ENTRIES` (`1`), `HACKPDM_SMOKE_TIMEOUT` (`240`), `HACKPDM_SMOKE_PWA`, `HACKPDM_SMOKE_GROUPING` (`0`/`1`), `HACKPDM_SMOKE_PERF` (`1` for perf-only), `HACKPDM_SMOKE_A11Y` (`1`), `HACKPDM_SMOKE_TEXT_SIZE`, `HACKPDM_SMOKE_A11Y_EXTRAS` (`0` to skip), `HACKPDM_SMOKE_THEME` (read by `ThemeService`, e.g. `NavyBlue:Fancy`), `HACKPDM_SMOKE_SCREENSHOT`, `HACKPDM_SMOKE_REPORT` (`smoke-report.json`).
+- **Local all-in-one wrapper ([`Odoo/ci/run_local_smoke.sh`](../../Odoo/ci/run_local_smoke.sh)):** Starts `postgres:15` + `hackpdm-odoo:16.0`, runs Odoo addon tests, seeds smoke data via `Odoo/ci/seed_smoke_data.py`, runs `HackPDM.Tests`, and runs desktop client smoke tests across theme presets (`SMOKE_THEMES="NavyBlue:Fancy Light:Modern Light:Compact"`). Supports `--tests-only` or `--smoke-only`, and env vars `ODOO_PORT` (`8069`), `KEEP` (`0`), `NO_BUILD` (`0`), and `SMOKE_THEMES`. (Note: pass `-p:EnableSmokeTests=true` when building the binary if running `SmokeTestRunner` directly or with `NO_BUILD=1`.)
 
 ---
 
@@ -115,4 +142,4 @@ All `HACKPDM_E2E_*` settings can override defaults (CLI flags take precedence wh
 
 - Managed `container_prefix` values must start with `e2e_` and cannot contain forbidden substrings (`hackpdm-dev`, `hackpdm-smoke`, `hub-postgres`, `algotrader`).
 - Managed Docker Odoo stacks refuse host ports `8069` and `5432` (`FORBIDDEN_MANAGED_PORTS`) and require loopback hostnames (`127.0.0.1` / `localhost`).
-- All desktop client tests run with isolated `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `LOCALAPPDATA`, and temporary vault directories under the run's artifact workspace (`TestResults/e2e/<UTC_STAMP>` by default) so developer profiles and local vaults are never modified.
+- All desktop client tests run with isolated `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `HACKPDM_CONFIG_DIR`, `HACKPDM_DATA_DIR`, `HACKPDM_CREDENTIAL_STORE=file`, `TMPDIR`, and temporary vault directories under the run's artifact workspace (`TestResults/e2e/<UTC_STAMP>` by default) so developer profiles and local vaults are never modified.

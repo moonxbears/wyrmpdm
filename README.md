@@ -15,12 +15,12 @@
 
 ## Key Features
 
-- **Vault File Manager:** Merged local + remote directory tree, grouped/flat entry table views, dockable/detachable panes, customizable Material themes, real-time local `FileSystemWatcher` updates, and status color coding.
-- **SolidWorks & CAD Dependency Tracking:** Scans SolidWorks references and custom properties via the cross-platform pure-C# `SwFileReader` (with optional `SWDocMgr` COM interop on Windows), stages atomic multi-file commits (`hp.pdm.commit` / `hp.upload`), and resolves recursive dependencies on **Get Latest** and **Check Out**.
+- **Vault File Manager:** Merged local + remote directory tree, flat and grouped entry table views with theme-aware alternating row tinting, dockable/detachable panes, customizable Material themes, real-time local `FileSystemWatcher` updates, and status color coding.
+- **SolidWorks & CAD Dependency Tracking:** Scans SolidWorks references, previews, and custom properties via the cross-platform pure-C# `SwFileReader` (with optional `SWDocMgr` COM interop on Windows), supports batched **Check Out** and atomic multi-file commits (`hp.pdm.commit` / `hp.upload`), and resolves recursive dependencies on **Get Latest** and **Check Out**.
 - **Interactive Dependency Graph:** Inspect **Where Used** (parents) and **Dependents** (children) with Sugiyama layered graph layout and rasterized link rendering before modifying shared parts.
 - **Previews & Custom Thumbnails:** Inline image previews, detachable Picture-in-Picture (`PipWindow`) preview, and custom preview uploads (PNG/JPEG/BMP/GIF/WebP up to 4 MiB).
 - **Verified Automatic Updates:** Server-enforced compatibility ranges (`client_version`), soft/recommended update prompts (`client_latest_version`), streaming SHA-256 verification before launching any installer, and on-demand checks in **Settings -> About & Updates**.
-- **Production Operations & Automation:** HTTPS JSON-RPC client, OS keychain + DPAPI credential stores, Odoo API key support, 3-tier RBAC (`Viewer` / `Engineer` / `Administrator`), redacted rolling logs & crash dumps, and a local NDJSON automation bridge (`HACKPDM_AUTOMATION=1`).
+- **Production Operations & Automation:** HTTPS JSON-RPC client with streaming chunk transfers, OS keychain + DPAPI credential stores, Odoo API key support, cancellable login and superseding search, 3-tier RBAC (`Viewer` / `Engineer` / `Administrator`), redacted rolling logs & crash dumps, and an 87-command local NDJSON automation bridge (`HACKPDM_AUTOMATION=1`).
 
 ---
 
@@ -83,7 +83,7 @@ dotnet run --project Src/HackPDM/HackPDM.csproj -f net10.0-desktop
 # Run offline unit tests (excludes live-Odoo integration tests)
 dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj --filter "FullyQualifiedName!~Integration"
 
-# Run opaque-box E2E tests (Python 3.12+ stdlib unittest + Docker; see tests/e2e/README.md)
+# Run opaque-box E2E tests (Python 3.10+ stdlib unittest + Docker; see tests/e2e/README.md)
 python3 tests/e2e/run_e2e.py --suite self-check --json-out TestResults/e2e/self-check.json
 python3 tests/e2e/run_e2e.py --suite all --tier all --json-out TestResults/e2e/report.json
 ```
@@ -117,7 +117,7 @@ odoo -d hackpdm_tests -i hackpdm --without-demo=all --test-enable --test-tags /h
 
 ## Automatic Releases & Update Rollouts
 
-Pushing a version tag (`vX.Y.Z`) triggers `.github/workflows/windows-release.yml` and `.github/workflows/desktop-release.yml` to build, test, package, and generate `.sha256` checksums for Windows, Linux, and macOS on GitHub Releases. For stable tags (and when `ODOO_URL`, `ODOO_DB`, `ODOO_USER`, and `ODOO_PASSWORD` secrets are configured), the `rollout-odoo` job updates Odoo's `hp.settings` automatically so connected clients receive verified update prompts.
+Pushing a version tag (`vX.Y.Z`) triggers `.github/workflows/windows-release.yml` and `.github/workflows/desktop-release.yml` to build, test, package, and generate `.sha256` checksums for Windows, Linux, and macOS on GitHub Releases. For stable tags (and when `ODOO_URL`, `ODOO_DB`, `ODOO_USER`, and `ODOO_PASSWORD` secrets are configured), the `rollout-odoo` job updates Odoo's `hp.settings` automatically so connected clients receive verified update prompts; maintainers can also push or roll back any published release manually via `.github/workflows/rollout-update.yml`.
 
 See the [Release & Update Rollout Guide](docs/RELEASING.md) for signing, rollout modes, and rollback details.
 

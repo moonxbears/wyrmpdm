@@ -299,7 +299,7 @@
 									Width="8"
 									Height="8"
 									VerticalAlignment="Center"
-									Fill="#C69749" />
+									Fill="#F0AD32" />
 								<TextBlock
 									x:Name="CurrentFolderOriginText"
 									Style="{StaticResource HackToolbarLabelStyle}"

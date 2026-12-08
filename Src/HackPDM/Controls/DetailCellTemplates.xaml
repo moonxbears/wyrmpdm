@@ -42,14 +42,15 @@
 				Canvas.Top="1"
 				Width="20"
 				Height="20"
-				Source="{x:Bind Type, Converter={StaticResource TypeIcon}}" />
+				Source="{x:Bind Type, Converter={StaticResource TypeIcon}}"
+				Stretch="Uniform" />
 			<Image
-				Canvas.Left="10"
+				Canvas.Left="14"
 				Canvas.Top="0"
 				Width="14"
 				Height="14"
 				Source="{x:Bind Status, Converter={StaticResource StatusIcon}}"
-				Stretch="UniformToFill" />
+				Stretch="Uniform" />
 		</Canvas>
 	</DataTemplate>
 

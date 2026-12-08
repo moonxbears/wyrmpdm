@@ -424,7 +424,6 @@
 								<VisualState x:Name="Selected">
 									<VisualState.Setters>
 										<Setter Target="Indicator.Background" Value="{ThemeResource SecondaryContainerBrush}" />
-										<Setter Target="Icon.Foreground" Value="{ThemeResource OnSecondaryContainerBrush}" />
 										<Setter Target="LabelText.Foreground" Value="{ThemeResource OnSurfaceBrush}" />
 									</VisualState.Setters>
 								</VisualState>

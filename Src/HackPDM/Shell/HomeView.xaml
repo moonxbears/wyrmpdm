@@ -85,7 +85,10 @@
 									VerticalAlignment="Center"
 									Orientation="Horizontal"
 									Spacing="6">
-									<FontIcon Glyph="&#xE721;" Style="{StaticResource ShellDrawerIconStyle}" />
+									<FontIcon
+										x:Name="SearchDrawerIcon"
+										Glyph="&#xE721;"
+										Style="{StaticResource ShellDrawerIconStyle}" />
 									<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Search Vault" />
 								</StackPanel>
 								<StackPanel
@@ -130,7 +133,10 @@
 								VerticalAlignment="Center"
 								Orientation="Horizontal"
 								Spacing="8">
-								<FontIcon Glyph="&#xE9D9;" Style="{StaticResource ShellDrawerIconStyle}" />
+								<FontIcon
+									x:Name="StatusDrawerIcon"
+									Glyph="&#xE9D9;"
+									Style="{StaticResource ShellDrawerIconStyle}" />
 								<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Status Log" />
 							</StackPanel>
 							<StackPanel

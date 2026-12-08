@@ -336,6 +336,9 @@ public static partial class WindowHelper
 	private static partial uint GetDpiForSystem();
 #endif
 
+	internal static double GetCurrentDpiScale()
+		=> HackApp.Window is { } window ? GetDpiScale( window ) : 1.0;
+
 	private static double GetDpiScale( Window window )
 	{
 #if WINDOWS

@@ -4,9 +4,10 @@ HackPDM derives its version from a single source ([`Directory.Build.props`](../D
 
 ---
 
-## 1. Versioning
+## 1. Versioning & Toolchain
 
-- Default development version is defined in [`Directory.Build.props`](../Directory.Build.props): `<HackPdmVersion>1.1.0</HackPdmVersion>`.
+- Toolchain pins in [`global.json`](../global.json): `.NET SDK 10.0.103` (`rollForward: latestFeature`) and `Uno.Sdk 6.7.30`. [`HackPDM.sln`](../HackPDM.sln) builds `Src/HackPDM`, `Src/HackPDM.Core`, and `Src/HackPDM.Tests`; [`Src/HackPDM/HackPDM.csproj`](../Src/HackPDM/HackPDM.csproj) targets `net10.0-windows10.0.26100.0;net10.0-desktop` (`PublishReadyToRun=True` in non-Debug builds, `WindowsAppSDKSelfContained=true` on Windows).
+- Default development version is defined in [`Directory.Build.props`](../Directory.Build.props): `<HackPdmVersion>1.1.0</HackPdmVersion>` (with `<LangVersion>14</LangVersion>`).
 - This single property stamps:
   - `Version` & `InformationalVersion` (`X.Y.Z`)
   - `AssemblyVersion` & `FileVersion` (`X.Y.Z.0`)
@@ -41,7 +42,22 @@ Pushing any `v*` tag triggers two release workflows in parallel:
 4. **Archive & SHA-256:** Creates `HackPDM-X.Y.Z-<rid>.tar.gz` (extracting to `HackPDM/`) and `.tar.gz.sha256`, and attaches them to the same GitHub Release on `v*` tags.
 
 ### CI Integration Gate ([`.github/workflows/odoo-integration.yml`](../.github/workflows/odoo-integration.yml))
-Runs on pushes/PRs touching `Odoo/**`, `Src/**`, `global.json`, or `Directory.Build.props`. Spins up `postgres:15` + `Odoo/ci` (`hackpdm-odoo:16.0`), runs Odoo addon tests (`TestSafeguards`, `TestServerFunctions`), seeds smoke data (`Odoo/ci/seed_smoke_data.py`), executes live `HackPDM.Tests`, and runs `HackPDM` (`-p:EnableSmokeTests=true`, `HACKPDM_SMOKE_TEST=1`) under `xvfb-run`.
+Runs on pushes/PRs touching `Odoo/**`, `Src/**`, `global.json`, or `Directory.Build.props`. Spins up `postgres:15` + `Odoo/ci` (`hackpdm-odoo:16.0`), runs Odoo addon tests (`TestSafeguards`, `TestServerFunctions`), seeds smoke data (`Odoo/ci/seed_smoke_data.py`), executes live `HackPDM.Tests`, and runs `HackPDM` (`-p:EnableSmokeTests=true`, `HACKPDM_SMOKE_TEST=1`) under `xvfb-run`. For local runs of the same flow, see [`Odoo/ci/run_local_smoke.sh`](../Odoo/ci/run_local_smoke.sh).
+
+### Local Release Publish Commands
+To reproduce the CI publish outputs locally (matching the workflows above):
+
+```bash
+# Windows (x64, unpackaged self-contained)
+dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f net10.0-windows10.0.26100.0 \
+  -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:SelfContained=true \
+  -p:WindowsPackageType=None -p:HackPdmVersion=1.2.0 -o publish/HackPDM
+
+# Linux / macOS (replace <rid> with linux-x64, osx-arm64, or osx-x64)
+dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f net10.0-desktop \
+  -p:Platform=x64 -r <rid> --self-contained true \
+  -p:HackPdmVersion=1.2.0 -o publish/HackPDM
+```
 
 ---
 
@@ -75,7 +91,7 @@ Odoo's `hp.settings` records control how connected desktop clients react to a re
 | `hp.settings` Key | Behavior |
 | :--- | :--- |
 | `client_version` | **Hard compatibility gate.** Supported formats in [`ClientUpdate.CheckVersion`](../Src/HackPDM.Core/Pdm/ClientUpdate.cs): exact (`1.2.0`), comparator clauses separated by `,` or `;` (`>=1.2.0, <2.0.0`, `<=1.3.0`, `==1.2.0`), or inclusive hyphen range (`1.1.0 - 1.3.0`). Clients outside this range are denied login. |
-| `client_latest_version` | **Soft/recommended version** (e.g., `1.2.0`). Must itself satisfy `client_version` (validated by [`UpdatePolicyLogic.ResolveServerUpdateInfo`](../Src/HackPDM/Login/UpdatePolicyLogic.cs)). Compatible older clients can log in and receive one non-blocking prompt per session. |
+| `client_latest_version` | **Soft/recommended version** (e.g., `1.2.0`). Must itself satisfy `client_version` (validated by [`UpdateRules.ResolveServerUpdateInfo`](../Src/HackPDM/Login/UpdateRules.cs)). Compatible older clients can log in and receive one non-blocking prompt per session. |
 | `client_download_url` | `https://` URL or UNC network share (`\\server\share\...`). Note: `ClientUpdate.DownloadInstallerAsync` also supports `http://` and `file://`, whereas `publish_client_release.py` restricts URLs to `https://` or UNC paths for production safety. |
 | `client_download_sha256` | Required 64-character lowercase SHA-256 hex digest. Downloads failing SHA-256 verification are deleted immediately and never executed. |
 

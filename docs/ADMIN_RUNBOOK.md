@@ -56,7 +56,7 @@ Under **Settings -> Users -> HackPDM**, HackPDM defines three cumulative groups 
 > - `base.default_user` includes `hackpdm.group_pdm_user` by default so newly created internal users can check out and commit immediately. For least-privilege onboarding, demote new accounts to **Viewer** (`group_pdm_viewer`) on the user form.
 
 ### ACLs, Record Rules & ORM Guards
-- **Model ACLs (`ir.model.access.csv`) & Python Guards:** Configuration/metadata models (`hp.category`, `hp.category.property`, `hp.property`, `hp.type`, `hp.entry.name.filter`, `hp.settings`, `hp.release`, `hp.release.version.rel`, `hp.release.review`, `hp.version.property`) are read-only for Viewers and Engineers and enforce `hp_guard.require_admin` in Python `create`/`write`/`unlink` as defense-in-depth.
+- **Model ACLs (`ir.model.access.csv`) & Python Guards:** All ten configuration/metadata models (`hp.category`, `hp.category.property`, `hp.property`, `hp.type`, `hp.entry.name.filter`, `hp.settings`, `hp.release`, `hp.release.version.rel`, `hp.release.review`, `hp.version.property`) are read-only for Viewers and Engineers via `ir.model.access.csv`. As defense-in-depth, the seven `hp.admin.only` models (`hp.category`, `hp.category.property`, `hp.property`, `hp.type`, `hp.release`, `hp.release.version.rel`, `hp.release.review`) also enforce `hp_guard.require_admin` in Python `create`/`write`/`unlink`, and `hp.version.property` enforces `hp_guard.is_pdm_admin` in Python `create`/`write` (commits write properties via `sudo()`, with `unlink` restricted by ACL); `hp.entry.name.filter` and `hp.settings` rely on `ir.model.access.csv` ACLs.
 - **Record Rules (`hackpdm_rules.xml`):**
   - `hp.record.staged`: Non-admins see only rows belonging to their own commits (`[('committing_id.create_uid', '=', user.id)]`, applied to `group_pdm_viewer`).
   - `hp.upload`: Non-admins see only their own uploads (`[('create_uid', '=', user.id)]`, applied to `group_pdm_user`); `hp.upload.token` is restricted to `group_pdm_admin`.
@@ -64,8 +64,9 @@ Under **Settings -> Users -> HackPDM**, HackPDM defines three cumulative groups 
 - **Field-Traversal, Domain & Path-Safety Guards (`hp_guard.py`, `res_users.py`):**
   - `hp.domain.guard` (inherited by `hp.*` models) and `ResUsersDomainGuard` (`res.users`) validate search domains, `order`, `read_group` arguments, `smart_read`, `fast_read`, `related_browse`, and cross-user `res.users.read()` calls, blocking traversal into sensitive auth/system fields or models.
   - `hp_guard.check_name` rejects Windows-forbidden characters (`<>:"/\|?*`, control chars), trailing dots/spaces, `.` / `..`, names > 255 characters, and Windows reserved device stems (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`).
-  - Functional case-insensitive unique indexes (`hp_directory_parent_name_ci_uniq` and `hp_entry_windows_complete_name_ci_idx`) prevent case-only filename collisions on Windows clients.
+  - Functional case-insensitive unique indexes (`hp_directory_parent_name_ci_uniq` on `hp_directory` and `hp_entry_dir_name_ci_uniq` on `hp_entry`) prevent case-only filename collisions on Windows clients. Additional lookup/traversal indexes include `hp_entry_windows_complete_name_ci_idx`, `hp_directory.parent_path` (`_parent_store = True`, allowing `get_children_directories_by_id` to resolve active folder subtrees in a single `child_of` query), and composite `hp_version_relationship` indexes (`hp_version_rel_parent_child_idx`, `hp_version_rel_child_parent_idx`).
   - Version immutability: Once created, `hp.version` fields (`entry_id`, `file_contents`, `attachment_id`, `node_id`, `child_ids`, `parent_ids`, `version_property_ids`, `release_id`, `node_latest_ids`) cannot be modified by non-admins.
+  - Batched checkout RPC: `hp.version.checkout_entry(version_id, node)` accepts either a single version ID or a list of version IDs so multi-file checkouts complete in one round-trip while enforcing per-entry lock checks.
   - Deleted-ancestor protection: `hp.entry._has_deleted_directory()` prevents checkouts, commits, restores, moves, or release approvals inside logically deleted folder chains.
 
 ### Recommended User Authentication
@@ -135,7 +136,7 @@ Included post-migration scripts (`Odoo/addons/hackpdm/migrations/`):
 - **`16.0.1.2.0/post-migrate.py`:** Grants `hackpdm.group_pdm_user` (Engineer) to all existing internal users (`share = False`) so upgrades from pre-RBAC versions do not interrupt workflows. Audit users afterward and demote read-only accounts to Viewer (`group_pdm_viewer`).
 
 > [!NOTE]
-> If Odoo logs a warning during `init()` that `hp_directory_parent_name_ci_uniq` or `hp_entry_windows_complete_name_ci_idx` was skipped due to existing case-only duplicate names in the same folder, rename the colliding records manually and restart/upgrade to create the unique index.
+> Upgrading with `-u hackpdm` automatically computes `hp.directory.parent_path` (`_parent_store = True`) and ensures the composite `hp_version_relationship` indexes exist. If Odoo logs a warning during `init()` that `hp_directory_parent_name_ci_uniq` or `hp_entry_dir_name_ci_uniq` was skipped due to existing case-only duplicate names in the same folder, rename the colliding records manually and restart/upgrade to create the unique index.
 
 ---
 
@@ -194,7 +195,7 @@ Checks:
 
 ## 7. Client Diagnostics, Logs & Troubleshooting
 
-### Client Log & Config Paths ([`AppDataPaths.cs`](../Src/HackPDM.Core/Configuration/AppDataPaths.cs), [`HackLogger.cs`](../Src/HackPDM.Core/Configuration/HackLogger.cs))
+### Client Log & Config Paths ([`HackDefaults.cs`](../Src/HackPDM.Core/Configuration/HackDefaults.cs), [`HackLogger.cs`](../Src/HackPDM.Core/Configuration/HackLogger.cs))
 - **Logs Directory:** `Path.Combine(AppDataPaths.Data, "logs")`:
   - **Windows:** `%LOCALAPPDATA%\HackPDM\logs\`
   - **Linux:** `${XDG_DATA_HOME:-~/.local/share}/HackPDM/logs/`
@@ -204,7 +205,7 @@ Checks:
   - `hackpdm-YYYYMMDD.log` (rotates at `10 MiB` to `hackpdm-YYYYMMDD.<n>.log`; retains up to 10 files).
   - `crash-YYYYMMDD-HHmmss-fff-<8hex>.log` (retains up to 10 crash dumps).
   - `LogRedactor` automatically scrubs passwords, API keys, tokens, `Basic`/`Bearer` headers, URL credentials, and base64 blobs >= 256 characters.
-  - Users can click **Copy Diagnostics** or **Logs Folder** in the **Status Dialog** (or **Settings -> Status**).
+  - Users can click **Copy Diagnostics** or **Logs Folder** in the **Status Dialog**, or **Open Logs Folder** under **Settings (`Ctrl+5`) -> About & Updates**.
 - **Client Settings & Credentials:**
   - Settings file: `settings.json` in `AppDataPaths.Config` (`%APPDATA%\HackPDM` on Windows, `${XDG_CONFIG_HOME:-~/.config}/HackPDM` on Linux; override via `HACKPDM_CONFIG_DIR`).
   - Credentials: Stored in the OS keychain (`WindowsCredentialStore`, `SecretServiceStore` via `libsecret`, or `MacKeychainStore`), or `~/.hackpdm/credentials.dat` (`$HACKPDM_CONFIG_DIR/credentials.dat` when `HACKPDM_CONFIG_DIR` is set) if `HACKPDM_CREDENTIAL_STORE=file` or no keychain daemon is available.
@@ -213,7 +214,7 @@ Checks:
 
 | Symptom | Cause | Resolution |
 | :--- | :--- | :--- |
-| Client refuses login with `"refusing to send the password unencrypted"` | Server URL uses plain `http://` on a non-loopback host | Enable HTTPS in **Odoo Settings -> Use HTTPS** and verify Caddy/nginx TLS on port `443`. |
+| Client refuses login with `"refusing to send the password unencrypted"` | Server URL uses plain `http://` on a non-loopback host | Enable HTTPS in **Configs (`Ctrl+4`) -> Odoo Connection -> Use HTTPS (recommended)** and verify Caddy/nginx TLS on port `443`. |
 | Client denied login with `"Version Mismatch — Update Required"` | Client version falls outside `hp.settings.client_version` | Set `client_download_url` + `client_download_sha256` in `hp.settings`, or widen `client_version` to roll back. |
 | Files show **Ft** (`No Remote File Type`) or **If** (`Ignore Filter`) | Extension missing in `hp.type` (with `restrict_types=True`) or filename matches `hp.entry.name.filter` | Register the extension in Odoo (`hp.type`), or inspect/adjust `hp.entry.name.filter` regexes as Administrator. |
 | Large commits fail with HTTP `413` or `504` | Proxy body cap or timeout too low | Verify `160M` max body and `1200s` timeouts in Caddy/nginx and `limit_time_real = 1200` in `odoo.conf`. |

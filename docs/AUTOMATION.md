@@ -13,9 +13,9 @@ Code layout:
 
 | Where | What |
 |---|---|
-| `Src/HackPDM.Core/Automation/` | UI-independent pieces: registry, command/result/args types, schema builder, JSON walker, event hub, policy, options, bridge server, dialog scope, core (Odoo/PDM/vault) commands, off-UI-thread `PngEncoder`, plugin loader |
-| `Src/HackPDM/Automation/` | UI pieces: `AutomationHost` (boot + async shutdown + event wiring), UI-thread marshalling, visual-tree inspector, view-model reflection, UI/nav/dialog/file-manager/session commands |
-| `Src/HackPDM.Tests/Core/AutomationTests.cs`, `Src/HackPDM.Tests/Automation/` | Registry, policy, JSON, args, dialog-scope, real-pipe bridge hardening, core command cancellation/validation, and `PngEncoder` tests |
+| `Src/HackPDM.Core/Automation/` | UI-independent pieces: `AutomationRegistry`, unified `SchemaBuilder` DSL & `CommandGroup`, command/result/args types, `AutomationJson` walker, `AutomationEventHub`, policy, `AutomationOptions`, `AutomationBridgeServer`, `AutomationDialogScope` (`DialogCaptureRun`), `AutomationSafe`, core Odoo/PDM/vault commands (`CoreAutomationCommands.cs`, `CoreAutomationCommands.Vault.cs`), off-UI-thread `PngEncoder`, plugin loader |
+| `Src/HackPDM/Automation/` | UI pieces: `AutomationHost` (boot + async shutdown + event wiring), UI-thread marshalling, `UiInspector` visual-tree inspector, `ViewModelAutomation` + pure-C# `ViewModelRules` discovery/pruning, UI/nav/dialog/file-manager/session commands (`UiAutomationCommands.cs`, `UiAutomationCommands.Workflows.cs`) |
+| `Src/HackPDM.Tests/Core/AutomationTests.cs`, `Src/HackPDM.Tests/Automation/`, `Src/HackPDM.Tests/TestHelpers/AutomationPipeClient.cs` | Registry, policy, JSON, args, dialog-scope, real-pipe bridge hardening (`AutomationBridgeHardeningTests.cs`, `AutomationRegistryHardeningTests.cs`), core command cancellation/validation (`CoreAutomationCommandsTests.cs`), view-model discovery policy (`ViewModelDiscoveryPolicyTests.cs`), and `PngEncoder` (`PngEncoderTests.cs`) tests |
 
 ## Enabling the bridge
 
@@ -51,7 +51,7 @@ When the bridge starts, it writes `<data dir>/automation/bridge-<pid>.json`, whe
 }
 ```
 
-How to connect:
+How to connect (`unixSocketPath` is populated on Linux/macOS and `null` on Windows; `windowsPipePath` is populated on Windows and `null` on Linux/macOS):
 - **Linux/macOS:** connect a Unix domain socket to `unixSocketPath` (under `Path.GetTempPath()`, e.g. `/tmp` on Linux or `$TMPDIR` on macOS).
 - **Windows:** open the named pipe `windowsPipePath`.
 
@@ -92,7 +92,7 @@ This maps 1:1 to an MCP `Tool`:
 ```json
 {
   "name": "odoo.search_read",
-  "title": "Odoo search_read",
+  "title": "Search and read records",
   "description": "…",
   "category": "odoo",
   "inputSchema": { "type": "object", "properties": { … }, "required": [ … ], "additionalProperties": false },
@@ -148,7 +148,7 @@ Suggested MCP mapping:
 | `window.opened` / `window.closed` | Main, detached panels, message boxes |
 | `ui.navigated` | Page navigation in the main window (`{ page, railItem }`) |
 | `ui.acted` | `ui.act` completed an action on an element (`{ action, element }`) |
-| `session.changed` | `session.login` (when logged in) or `session.logout` completed (`{ loggedIn }`) |
+| `session.changed` | `session.login` or `session.logout` completed (`{ loggedIn }`) |
 | `vault.changed` | Batched local file-system changes in the vault |
 | `plugin.loaded` | An `IAutomationPlugin` initialized (`{ Name, path }`) |
 | `automation.invoked` | Any non-read-only command finished (`{ command, caller, ok, error }`) |
@@ -195,7 +195,7 @@ Many client operations finish with a modal box such as "Completed!" or "Overwrit
   1. `session.status` → if not signed in → `session.apply_profile {path}` (optional) → `session.login {password?}`.
   2. `session.lookups` for types, categories and properties.
 - **Query Odoo:** `odoo.models`, `odoo.fields_get {model}`, then `odoo.search_read {model, domain, fields, limit, order}`. Any other method is available through `odoo.execute` / `odoo.call`.
-- **Browse the vault:** `dirs.tree {path?, depth}` → `entries.list {directory_id | path}` → `entries.history` / `entries.parents` / `entries.children` / `entries.properties`, or `graph.load`.
+- **Browse the vault:** `dirs.tree {path?, max_depth?}` → `entries.list {directory_id | path}` → `entries.history` / `entries.parents` / `entries.children` / `entries.properties`, or `graph.load`.
 - **PDM work without the UI:** `pdm.get_latest {entry_ids | directory_id, recursive}`, `pdm.checkout`, `pdm.commit_preview` → `pdm.commit {paths}`, `pdm.undo_checkout`.
 - **Drive the UI like a user:**
   1. `nav.go {page:"HackFileManager"}` → `file_manager.open_folder {path:"Projects/Parts"}` → `file_manager.select_entries {names:["bracket.txt"]}` → `file_manager.action {action:"GetLatestSelected"}` → `ui.screenshot`.

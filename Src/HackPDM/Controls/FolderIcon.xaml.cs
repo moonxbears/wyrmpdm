@@ -11,15 +11,16 @@ public sealed partial class FolderIcon : UserControl
 	private const double DefaultIconSize = 18.0;
 
 	private readonly record struct FolderPalette(
-		SolidColorBrush Closed, SolidColorBrush Highlight, SolidColorBrush OpenBack, SolidColorBrush OpenFront );
+		SolidColorBrush Closed, SolidColorBrush Highlight, SolidColorBrush OpenBack, SolidColorBrush OpenFront, SolidColorBrush Stroke );
 
-	private static readonly FolderPalette SyncedPalette = CreatePalette( 0xFF_C69749, 0xFF_E5C07B, 0xFF_9E7432, 0xFF_DFB468 );
-	private static readonly FolderPalette RemotePalette = CreatePalette( 0xFF_3F8FB5, 0xFF_6CB8DC, 0xFF_2D6B8A, 0xFF_56A8CF );
-	private static readonly FolderPalette LocalPalette = CreatePalette( 0xFF_B8944E, 0xFF_DCB76F, 0xFF_917036, 0xFF_D2AD64 );
+	private static readonly FolderPalette RootPalette   = CreatePalette( 0xFF_8D5BE0, 0xFF_D4BDFF, 0xFF_6436B2, 0xFF_A275ED, 0xFF_401C7A );
+	private static readonly FolderPalette SyncedPalette = CreatePalette( 0xFF_F0AD32, 0xFF_FFE294, 0xFF_C78418, 0xFF_F7BE4A, 0xFF_7A4E08 );
+	private static readonly FolderPalette LocalPalette  = CreatePalette( 0xFF_28BD60, 0xFF_8EF2B2, 0xFF_198A44, 0xFF_3CD474, 0xFF_0D5729 );
+	private static readonly FolderPalette RemotePalette = CreatePalette( 0xFF_2998E6, 0xFF_8AD8FF, 0xFF_186CA8, 0xFF_47B3FA, 0xFF_0C436E );
 
 	public static readonly DependencyProperty OriginProperty = DependencyProperty.Register(
 		nameof( Origin ), typeof( FolderOriginKind ), typeof( FolderIcon ),
-		new PropertyMetadata( FolderOriginKind.Synced, static ( d, e ) => ( (FolderIcon)d ).ApplyOrigin( (FolderOriginKind)e.NewValue ) ) );
+		new PropertyMetadata( FolderOriginKind.Synced, static ( d, _ ) => ( (FolderIcon)d ).ApplyVisualState() ) );
 
 	public static readonly DependencyProperty IsOpenProperty = DependencyProperty.Register(
 		nameof( IsOpen ), typeof( bool ), typeof( FolderIcon ),
@@ -27,7 +28,7 @@ public sealed partial class FolderIcon : UserControl
 
 	public static readonly DependencyProperty IsRootProperty = DependencyProperty.Register(
 		nameof( IsRoot ), typeof( bool ), typeof( FolderIcon ),
-		new PropertyMetadata( false, static ( d, e ) => ( (FolderIcon)d ).RootAccent.Visibility = ( (bool)e.NewValue ).ToVisibility() ) );
+		new PropertyMetadata( false, static ( d, _ ) => ( (FolderIcon)d ).ApplyVisualState() ) );
 
 	public static readonly DependencyProperty IconSizeProperty = DependencyProperty.Register(
 		nameof( IconSize ), typeof( double ), typeof( FolderIcon ),
@@ -37,7 +38,7 @@ public sealed partial class FolderIcon : UserControl
 			( (FolderIcon)d ).IconBox.Width = ( (FolderIcon)d ).IconBox.Height = size;
 		} ) );
 
-	private FolderOriginKind? _appliedOrigin;
+	private (FolderOriginKind Origin, bool IsRoot)? _appliedState;
 
 	public FolderOriginKind Origin
 	{
@@ -67,13 +68,13 @@ public sealed partial class FolderIcon : UserControl
 	{
 		InitializeComponent();
 		ApplyIsOpen( false );
-		RootAccent.Visibility = Visibility.Collapsed;
-		ApplyOrigin( FolderOriginKind.Synced );
+		ApplyVisualState();
 	}
 
-	private static FolderPalette CreatePalette( uint closed, uint highlight, uint openBack, uint openFront )
+	private static FolderPalette CreatePalette( uint closed, uint highlight, uint openBack, uint openFront, uint stroke )
 		=> new( new( UiColors.ToUiColor( closed ) ), new( UiColors.ToUiColor( highlight ) ),
-			new( UiColors.ToUiColor( openBack ) ), new( UiColors.ToUiColor( openFront ) ) );
+			new( UiColors.ToUiColor( openBack ) ), new( UiColors.ToUiColor( openFront ) ),
+			new( UiColors.ToUiColor( stroke ) ) );
 
 	private void ApplyIsOpen( bool open )
 	{
@@ -81,24 +82,32 @@ public sealed partial class FolderIcon : UserControl
 		OpenGroup.Visibility = open.ToVisibility();
 	}
 
-	private void ApplyOrigin( FolderOriginKind origin )
+	private void ApplyVisualState()
 	{
-		if( _appliedOrigin == origin )
+		FolderOriginKind origin = Origin;
+		bool isRoot = IsRoot;
+		if( _appliedState == (origin, isRoot) )
 			return;
-		_appliedOrigin = origin;
+		_appliedState = (origin, isRoot);
 
+		RootAccent.Visibility = isRoot.ToVisibility();
 		LocalBadge.Visibility = ( origin == FolderOriginKind.LocalOnly ).ToVisibility();
 		RemoteBadge.Visibility = ( origin == FolderOriginKind.RemoteOnly ).ToVisibility();
 
-		FolderPalette palette = origin switch
-		{
-			FolderOriginKind.RemoteOnly => RemotePalette,
-			FolderOriginKind.LocalOnly => LocalPalette,
-			_ => SyncedPalette,
-		};
+		FolderPalette palette = isRoot
+			? RootPalette
+			: origin switch
+			{
+				FolderOriginKind.RemoteOnly => RemotePalette,
+				FolderOriginKind.LocalOnly => LocalPalette,
+				_ => SyncedPalette,
+			};
 		ClosedFolderBody.Fill = palette.Closed;
+		ClosedFolderBody.Stroke = palette.Stroke;
 		ClosedFolderHighlight.Fill = palette.Highlight;
 		OpenFolderBack.Fill = palette.OpenBack;
+		OpenFolderBack.Stroke = palette.Stroke;
 		OpenFolderFront.Fill = palette.OpenFront;
+		OpenFolderFront.Stroke = palette.Stroke;
 	}
 }

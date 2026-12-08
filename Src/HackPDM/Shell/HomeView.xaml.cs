@@ -17,6 +17,7 @@ using HackPDM.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 
 using Windows.Foundation;
@@ -48,9 +49,25 @@ public sealed class NavigationService : INavigationService
 /// <summary>Main shell hosting navigation rail, content frame, docked Search/Status drawers, and overlays.</summary>
 public sealed partial class HomeView : Page
 {
+	private readonly record struct NavIconTint(
+		SolidColorBrush DarkUnselected, SolidColorBrush DarkSelected,
+		SolidColorBrush LightUnselected, SolidColorBrush LightSelected );
+
 	private sealed record PageSpec(
 		NavigatePageMenu Menu, Type Page, string Config, int Order,
-		string RailName, string Glyph, string Label, string Tip, bool Bottom = false );
+		string RailName, string Glyph, string Label, string Tip, NavIconTint Tint, bool Bottom = false );
+
+	private static NavIconTint CreateTint( uint darkUnsel, uint darkSel, uint lightUnsel, uint lightSel )
+		=> new( new( UiColors.ToUiColor( darkUnsel ) ), new( UiColors.ToUiColor( darkSel ) ),
+			new( UiColors.ToUiColor( lightUnsel ) ), new( UiColors.ToUiColor( lightSel ) ) );
+
+	private static readonly NavIconTint FilesTint    = CreateTint( 0xFF_DFB45E, 0xFF_F5CC72, 0xFF_9A6910, 0xFF_7E5306 );
+	private static readonly NavIconTint GraphTint    = CreateTint( 0xFF_66C4C8, 0xFF_82E0E4, 0xFF_157880, 0xFF_0C6068 );
+	private static readonly NavIconTint ProfilesTint = CreateTint( 0xFF_B59EE8, 0xFF_CCB8FA, 0xFF_674DA6, 0xFF_51388E );
+	private static readonly NavIconTint ConfigsTint  = CreateTint( 0xFF_E09775, 0xFF_F4AF8E, 0xFF_A65632, 0xFF_8A4220 );
+	private static readonly NavIconTint SearchTint   = CreateTint( 0xFF_7AB6F2, 0xFF_9ACEFF, 0xFF_2165AA, 0xFF_15508E );
+	private static readonly NavIconTint StatusTint   = CreateTint( 0xFF_6DCA8D, 0xFF_88E2A6, 0xFF_1F7C45, 0xFF_146434 );
+	private static readonly NavIconTint SettingsTint = CreateTint( 0xFF_A8B6C8, 0xFF_C6D4E6, 0xFF_526176, 0xFF_3C4A5D );
 
 	private const int MinimalSearchMinWidth = 960;
 	private const int FullSearchMinWidth = 1120;
@@ -64,19 +81,20 @@ public sealed partial class HomeView : Page
 	private static readonly PageSpec[] PageSpecs =
 	[
 		new( NavigatePageMenu.HackFileManager, typeof( HackFileManagerView ), WindowHelper.Presets.HackFileManager, 0,
-			"FilesRailItem", "\uE8B7", "Files", "Hack File Manager (Ctrl+1)" ),
+			"FilesRailItem", "\uE8B7", "Files", "Hack File Manager (Ctrl+1)", FilesTint ),
 		new( NavigatePageMenu.DependencyGraph, typeof( DependencyGraphView ), WindowHelper.Presets.DependencyGraph, 1,
-			"GraphRailItem", "\uE71D", "Graph", "Dependency Graph (Ctrl+2)" ),
+			"GraphRailItem", "\uE71D", "Graph", "Dependency Graph (Ctrl+2)", GraphTint ),
 		new( NavigatePageMenu.ProfileManager, typeof( ProfileManagerView ), WindowHelper.Presets.ProfileManager, 2,
-			"ProfilesRailItem", "\uE77B", "Profiles", "Profile Manager (Ctrl+3)" ),
+			"ProfilesRailItem", "\uE77B", "Profiles", "Profile Manager (Ctrl+3)", ProfilesTint ),
 		new( NavigatePageMenu.Configuration, typeof( ConfigurationView ), WindowHelper.Presets.ConfigSettings, 3,
-			"ConfigsRailItem", "\uE9E9", "Configs", "Server & Folder Configurations (Ctrl+4)" ),
+			"ConfigsRailItem", "\uE9E9", "Configs", "Server & Folder Configurations (Ctrl+4)", ConfigsTint ),
 		new( NavigatePageMenu.Settings, typeof( ApplicationSettingsView ), WindowHelper.Presets.AppSettings, 4,
-			"SettingsRailItem", "\uE713", "Settings", "Settings", Bottom: true ),
+			"SettingsRailItem", "\uE713", "Settings", "Settings", SettingsTint, Bottom: true ),
 	];
 
 	private readonly IDisposable _layoutCaptureRegistration;
 	private readonly List<NavRailItem> _pageRailItems = [];
+	private readonly List<(NavRailItem Item, NavIconTint Tint)> _tintedRailItems = [];
 	private NavRailItem? _searchRailItem;
 	private NavRailItem? _statusRailItem;
 	private NavigatePageMenu _currentMenu = NavigatePageMenu.ProfileManager;
@@ -93,6 +111,7 @@ public sealed partial class HomeView : Page
 		BuildNavRail();
 		BuildDrawerActionBars();
 		AppComposition.Navigation.Attach( this );
+		AppComposition.Theme.ThemeChanged += ApplyNavIconTints;
 		_layoutCaptureRegistration = WindowStateTracker.RegisterLayoutCapture( CaptureLayoutState );
 		NavFrame.Navigated += ( _, _ ) => RailBackButton.IsEnabled = NavFrame.CanGoBack;
 		Loaded += HomeView_Loaded;
@@ -250,24 +269,27 @@ public sealed partial class HomeView : Page
 		foreach( PageSpec s in PageSpecs )
 		{
 			if( !s.Bottom )
-				AddRail( s.RailName, s.Glyph, s.Label, s.Menu.ToString(), s.Tip, () => Select( s.Menu ), false );
+				AddRail( s.RailName, s.Glyph, s.Label, s.Menu.ToString(), s.Tip, s.Tint, () => Select( s.Menu ), false );
 		}
 		_searchRailItem = AddRail(
-			"SearchRailItem", "\uE721", "Search", null, "Toggle Search Vault Panel (Ctrl+F)",
+			"SearchRailItem", "\uE721", "Search", null, "Toggle Search Vault Panel (Ctrl+F)", SearchTint,
 			() => AppComposition.Dialogs.ToggleSearchWindow(), false );
 		_statusRailItem = AddRail(
-			"StatusRailItem", "\uE9D9", "Status", null, "Toggle Status Log Panel (Alt+S)",
+			"StatusRailItem", "\uE9D9", "Status", null, "Toggle Status Log Panel (Alt+S)", StatusTint,
 			() => AppComposition.Dialogs.ToggleStatusWindow(), false );
 		PageSpec bottom = PageSpecs[ ^1 ];
 		AddRail(
-			bottom.RailName, bottom.Glyph, bottom.Label, bottom.Menu.ToString(), bottom.Tip,
+			bottom.RailName, bottom.Glyph, bottom.Label, bottom.Menu.ToString(), bottom.Tip, bottom.Tint,
 			() => Select( bottom.Menu ), true );
+		ApplyNavIconTints();
 
-		NavRailItem AddRail( string name, string glyph, string label, string? tag, string tip, Action click, bool isBottom )
+		NavRailItem AddRail(
+			string name, string glyph, string label, string? tag, string tip, NavIconTint tint, Action click, bool isBottom )
 		{
 			NavRailItem item = new() { Name = name, Glyph = glyph, Label = label, Tag = tag };
 			ToolTipService.SetToolTip( item, tip );
 			item.Click += ( _, _ ) => click();
+			_tintedRailItems.Add( (item, tint) );
 			if( tag is not null )
 				_pageRailItems.Add( item );
 			if( isBottom )
@@ -281,6 +303,20 @@ public sealed partial class HomeView : Page
 			}
 			return item;
 		}
+	}
+
+	private void ApplyNavIconTints()
+	{
+		bool isDark = AppComposition.Theme.IsDarkActive;
+		bool highContrast = AppComposition.Theme.HighContrastText;
+		foreach( (NavRailItem item, NavIconTint tint) in _tintedRailItems )
+		{
+			SolidColorBrush selected = isDark ? tint.DarkSelected : tint.LightSelected;
+			item.IconForeground = highContrast ? selected : ( isDark ? tint.DarkUnselected : tint.LightUnselected );
+			item.SelectedIconForeground = selected;
+		}
+		SearchDrawerIcon.Foreground = isDark ? SearchTint.DarkSelected : SearchTint.LightSelected;
+		StatusDrawerIcon.Foreground = isDark ? StatusTint.DarkSelected : StatusTint.LightSelected;
 	}
 
 	private void SetDrawerRailSelected( DockPanelKind kind, bool selected )
@@ -350,6 +386,7 @@ public sealed partial class HomeView : Page
 
 	private void HomeView_Unloaded( object sender, RoutedEventArgs e )
 	{
+		AppComposition.Theme.ThemeChanged -= ApplyNavIconTints;
 		_layoutCaptureRegistration.Dispose();
 		HideOverlay( _overlayElement );
 		ShellOverlayCanvas.Children.Clear();
