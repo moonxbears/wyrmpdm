@@ -43,6 +43,9 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	private const double HoverMaxHeight = 340;
 	private const int HoverCloseDelayMs = 240;
 
+	public static readonly DependencyProperty IsFullModeProperty =
+		PageHelpers.RegisterBoolDp<StatusDialogView>( nameof( IsFullMode ), true );
+
 	private static readonly SolidColorBrush NoBrush = new();
 
 	private readonly RangeObservableCollection<BasicStatusMessage> _hoverMessages = [];
@@ -61,6 +64,12 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	private Window? _settingsWindow;
 
 	public StatusDialogViewModel ViewModel => AppComposition.StatusLog;
+
+	public bool IsFullMode
+	{
+		get => (bool)GetValue( IsFullModeProperty );
+		private set => SetValue( IsFullModeProperty, value );
+	}
 
 	public Window? HostWindow
 	{
@@ -96,11 +105,13 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 
 	public StatusDialogView()
 	{
+		_isMinimal = UIStorage.WorkspaceLayout.StatusMinimalMode;
+		IsFullMode = !_isMinimal;
 		InitializeComponent();
 		StatusHoverPopup.Child = null;
 		HoverItems.ItemsSource = _hoverMessages;
-		ConfigureLogTables( OperationsTable, InfoTable, ErrorTable );
-		ApplySplitRatios();
+		MinimalStatusRoot.Visibility = _isMinimal.ToVisibility();
+		WireFullStatusIfLoaded();
 		Loaded += OnLoaded;
 		Unloaded += OnUnloaded;
 		SizeChanged += ( _, _ ) => UpdateDensity();
@@ -130,13 +141,37 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	public void SetMinimalMode( bool minimal )
 	{
 		_isMinimal = minimal;
+		IsFullMode = !minimal;
 		if( !minimal )
 			HideHoverPopup();
-		FullStatusRoot.Visibility = ( !minimal ).ToVisibility();
+		if( FullStatusRoot is not null )
+		{
+			FullStatusRoot.Visibility = ( !minimal ).ToVisibility();
+			if( !minimal )
+				WireFullStatusIfLoaded();
+		}
 		MinimalStatusRoot.Visibility = minimal.ToVisibility();
 		UpdateHostButtons();
 		UpdateCategoryPillAccents();
 		UpdateDensity();
+	}
+
+	private void FullStatusRoot_Loaded( object sender, RoutedEventArgs e )
+	{
+		WireFullStatusIfLoaded();
+		_lastCompactDensity = null;
+		_lastNarrowFooter = null;
+		UpdateHostButtons();
+		UpdateDensity();
+	}
+
+	private void WireFullStatusIfLoaded()
+	{
+		if( FullStatusRoot is null || OperationsTable is null || InfoTable is null || ErrorTable is null )
+			return;
+		if( OperationsTable.Columns.Count == 0 )
+			ConfigureLogTables( OperationsTable, InfoTable, ErrorTable );
+		ApplySplitRatios();
 	}
 
 	internal Task RequestCloseAsync() => CloseWindowAsync();
@@ -195,14 +230,14 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	{
 		bool canDock = !_isDocked && HackApp.HomePage is not null;
 		Visibility dockVis = canDock.ToVisibility();
-		DockStatusBtn.Visibility = dockVis;
+		DockStatusBtn?.Visibility = dockVis;
 		MiniDockStatusBtn.Visibility = dockVis;
 		MiniCloseStatusBtn.Visibility = ( !_isDocked ).ToVisibility();
 	}
 
 	private void UpdateDensity()
 	{
-		if( _isMinimal )
+		if( _isMinimal || FullStatusRoot is null )
 			return;
 		bool compact = ActualHeight > 0 && ActualHeight < 340;
 		if( _lastCompactDensity != compact )
@@ -281,14 +316,15 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	private void UpdateCategoryPillAccents()
 	{
 		UpdatePillAccent(
-			WarningsPill, WarningsPillIcon, ViewModel.WarningCount > 0, ref _lastWarningsActive, StatusMessage.WARNING );
+			WarningsPill, WarningsPillIcon, WarningsPillText, ViewModel.WarningCount > 0, ref _lastWarningsActive, StatusMessage.WARNING );
 		UpdatePillAccent(
-			ErrorsPill, ErrorsPillIcon, ViewModel.ErrorCount > 0, ref _lastErrorsActive, StatusMessage.ERROR );
+			ErrorsPill, ErrorsPillIcon, ErrorsPillText, ViewModel.ErrorCount > 0, ref _lastErrorsActive, StatusMessage.ERROR );
 	}
 
 	private static void UpdatePillAccent(
 		Border pill,
 		FontIcon icon,
+		TextBlock label,
 		bool active,
 		ref bool? lastActive,
 		StatusMessage kind )
@@ -300,6 +336,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		pill.BorderBrush = ThemeBrush( active ? meta.ContainerRole : "OutlineVariantBrush" );
 		pill.Background = active ? ThemeBrush( meta.ContainerRole ) : null;
 		icon.Foreground = ThemeBrush( active ? meta.OnContainerRole : "OnSurfaceVariantBrush" );
+		label.Foreground = ThemeBrush( active ? meta.OnContainerRole : "OnSurfaceBrush" );
 	}
 
 	private void ShowHoverPopup( StatusMessage kind, Border anchorPill )

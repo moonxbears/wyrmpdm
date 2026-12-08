@@ -77,6 +77,8 @@ public sealed partial class HomeView : Page
 
 	private readonly IDisposable _layoutCaptureRegistration;
 	private readonly List<NavRailItem> _pageRailItems = [];
+	private NavRailItem? _searchRailItem;
+	private NavRailItem? _statusRailItem;
 	private NavigatePageMenu _currentMenu = NavigatePageMenu.ProfileManager;
 	private ColumnDefinition? _searchColumn;
 	private int _navigationRequest;
@@ -166,11 +168,13 @@ public sealed partial class HomeView : Page
 		if( !ReferenceEquals( host.Content, page ) )
 			host.Content = page;
 		drawer.Visibility = Visibility.Visible;
+		SetDrawerRailSelected( kind, true );
 		RefreshDrawer( kind );
 	}
 
 	internal void HideDrawerImmediate( DockPanelKind kind )
 	{
+		SetDrawerRailSelected( kind, false );
 		if( kind == DockPanelKind.Search )
 		{
 			DockedSearchDrawer.Visibility = Visibility.Collapsed;
@@ -248,10 +252,10 @@ public sealed partial class HomeView : Page
 			if( !s.Bottom )
 				AddRail( s.RailName, s.Glyph, s.Label, s.Menu.ToString(), s.Tip, () => Select( s.Menu ), false );
 		}
-		AddRail(
+		_searchRailItem = AddRail(
 			"SearchRailItem", "\uE721", "Search", null, "Toggle Search Vault Panel (Ctrl+F)",
 			() => AppComposition.Dialogs.ToggleSearchWindow(), false );
-		AddRail(
+		_statusRailItem = AddRail(
 			"StatusRailItem", "\uE9D9", "Status", null, "Toggle Status Log Panel (Alt+S)",
 			() => AppComposition.Dialogs.ToggleStatusWindow(), false );
 		PageSpec bottom = PageSpecs[ ^1 ];
@@ -259,7 +263,7 @@ public sealed partial class HomeView : Page
 			bottom.RailName, bottom.Glyph, bottom.Label, bottom.Menu.ToString(), bottom.Tip,
 			() => Select( bottom.Menu ), true );
 
-		void AddRail( string name, string glyph, string label, string? tag, string tip, Action click, bool isBottom )
+		NavRailItem AddRail( string name, string glyph, string label, string? tag, string tip, Action click, bool isBottom )
 		{
 			NavRailItem item = new() { Name = name, Glyph = glyph, Label = label, Tag = tag };
 			ToolTipService.SetToolTip( item, tip );
@@ -275,7 +279,14 @@ public sealed partial class HomeView : Page
 			{
 				NavRailItemsPanel.Children.Add( item );
 			}
+			return item;
 		}
+	}
+
+	private void SetDrawerRailSelected( DockPanelKind kind, bool selected )
+	{
+		if( ( kind == DockPanelKind.Status ? _statusRailItem : _searchRailItem ) is { } item )
+			item.IsSelected = selected;
 	}
 
 	private void BuildDrawerActionBars()
@@ -427,11 +438,7 @@ public sealed partial class HomeView : Page
 			_currentMenu = menu;
 			NavFrame.Navigate( page, null, new SuppressNavigationTransitionInfo() );
 			if( !firstPage )
-			{
-				await UiDispatcher.YieldSliceAsync();
-				if( request == _navigationRequest )
-					NavigationTransitions.Play( NavFrame.Content, slide );
-			}
+				NavigationTransitions.Play( NavFrame.Content, slide );
 			PruneStaleBackStack( IsSessionActive );
 			RailBackButton.IsEnabled = NavFrame.CanGoBack;
 		}

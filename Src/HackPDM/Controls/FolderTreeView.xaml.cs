@@ -26,6 +26,8 @@ public sealed partial class FolderTreeView : UserControl
 
 	private readonly ObservableCollection<TreeData> _treeItems = [];
 	private TreeData? _selectedData;
+	private bool _suppressExpansionEvents;
+	private bool _branchLinesSubscribed;
 
 	public FolderTreeView()
 	{
@@ -33,6 +35,8 @@ public sealed partial class FolderTreeView : UserControl
 		FolderTree.ItemsSource = _treeItems;
 		FolderTree.Expanding += ( _, e ) => HandleNodeExpansionChanged( e.Node, expanded: true );
 		FolderTree.Collapsed += ( _, e ) => HandleNodeExpansionChanged( e.Node, expanded: false );
+		Loaded += ( _, _ ) => SetBranchLinesSubscription( true );
+		Unloaded += ( _, _ ) => SetBranchLinesSubscription( false );
 		BranchLinesToggle.IsChecked = AppComposition.Theme.ShowTreeBranchLines;
 	}
 
@@ -112,14 +116,30 @@ public sealed partial class FolderTreeView : UserControl
 			FolderTree, showLines: AppComposition.Theme.ShowTreeBranchLines, selectedNode: node, updateSelection: true );
 	}
 
-	public void SyncThemeBranchLines()
+	public void SyncThemeBranchLines( bool refreshBrushes = true )
 	{
 		bool show = AppComposition.Theme.ShowTreeBranchLines;
 		if( BranchLinesToggle.IsChecked != show )
 			BranchLinesToggle.IsChecked = show;
 		TreeBranchGuides.RefreshTree(
-			FolderTree, showLines: show, selectedNode: CurrentSelectedNode, updateSelection: true );
+			FolderTree, showLines: show, selectedNode: CurrentSelectedNode, updateSelection: true, refreshBrushes: refreshBrushes );
 	}
+
+	private void SetBranchLinesSubscription( bool subscribe )
+	{
+		if( _branchLinesSubscribed == subscribe || Application.Current is null )
+			return;
+		_branchLinesSubscribed = subscribe;
+		if( subscribe )
+		{
+			AppComposition.Theme.BranchLinesChanged += OnBranchLinesChanged;
+			SyncThemeBranchLines( refreshBrushes: false );
+		}
+		else
+			AppComposition.Theme.BranchLinesChanged -= OnBranchLinesChanged;
+	}
+
+	private void OnBranchLinesChanged() => SyncThemeBranchLines( refreshBrushes: false );
 
 	private static void SetSlot( ContentPresenter host, object? content )
 	{
@@ -137,6 +157,8 @@ public sealed partial class FolderTreeView : UserControl
 
 	private void HandleNodeExpansionChanged( TreeViewNode? node, bool expanded )
 	{
+		if( _suppressExpansionEvents )
+			return;
 		node?.LinkedData.NotifyBranchChanged();
 		NodeExpansionChanged?.Invoke( node, expanded );
 		TreeBranchGuides.RefreshTree( FolderTree, selectedNode: CurrentSelectedNode, updateSelection: true );
@@ -145,11 +167,12 @@ public sealed partial class FolderTreeView : UserControl
 	private void BranchLinesToggle_Click( object sender, RoutedEventArgs e )
 		=> TreeBranchGuides.SaveShowLines( FolderTree, BranchLinesToggle.IsChecked == true, CurrentSelectedNode );
 
-	private void ExpandAll_Click( object sender, RoutedEventArgs e )
-		=> TreeBranchGuides.SetAllExpanded( FolderTree, true, CurrentSelectedNode, () => AllExpandedChanged?.Invoke() );
+	private void ExpandAll_Click( object sender, RoutedEventArgs e ) => SetAllExpanded( true );
+	private void CollapseAll_Click( object sender, RoutedEventArgs e ) => SetAllExpanded( false );
 
-	private void CollapseAll_Click( object sender, RoutedEventArgs e )
-		=> TreeBranchGuides.SetAllExpanded( FolderTree, false, CurrentSelectedNode, () => AllExpandedChanged?.Invoke() );
+	private void SetAllExpanded( bool expanded ) => UiGuards.RunSuppressed(
+		ref _suppressExpansionEvents,
+		() => TreeBranchGuides.SetAllExpanded( FolderTree, expanded, CurrentSelectedNode, () => AllExpandedChanged?.Invoke() ) );
 
 	private void TreeViewItem_Loaded( object sender, RoutedEventArgs e )
 	{

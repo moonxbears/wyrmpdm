@@ -480,14 +480,14 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 
 	private void FlushAllPendingLogsCore()
 	{
-		do { FlushPendingLogsCore(); }
+		do { FlushPendingLogsCore( drainAllPriority: true ); }
 		while( _logBuffer.HasPending );
 	}
 
-	private void FlushPendingLogsCore()
+	private void FlushPendingLogsCore( bool drainAllPriority = false )
 	{
 		Volatile.Write( ref _logDirty, 0 );
-		if( !_logBuffer.Drain( LatestProcessingMessage, out LogDrainBatch batch ) )
+		if( !_logBuffer.Drain( LatestProcessingMessage, out LogDrainBatch batch, drainAllPriority: drainAllPriority ) )
 			return;
 
 		bool statusAdded = batch.Status.Count > 0;

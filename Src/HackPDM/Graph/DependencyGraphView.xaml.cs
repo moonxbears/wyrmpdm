@@ -126,7 +126,7 @@ public sealed partial class DependencyGraphView : Page
 	{
 		GraphDetailTab tab = ResolveDetailTab( header: header );
 		_selectedDetailTab = tab;
-		if( DetailTabs is { } tabs && tabs.SelectTabByHeader( header ) )
+		if( DetailTabs is { IsLoaded: true } tabs && tabs.SelectTabByHeader( header ) )
 			return;
 		ViewModel.SetSelectedDetailTab( tab, reloadIfOpen: ViewModel.IsDetailsOpen );
 	}
@@ -188,15 +188,15 @@ public sealed partial class DependencyGraphView : Page
 
 	private async Task LoadTreeAfterLayoutAsync( bool restoreGraphAfterTree )
 	{
+		Task graphTask = Task.CompletedTask;
 		try
 		{
 			ViewModel.IsTreeLoading = true;
 			await Task.Delay( AppComposition.FileManagerState.Tree is null ? 30 : 16, _leaveCts.Token );
 			if( _left )
 				return;
+			graphTask = StartInitialGraphTask( restoreGraphAfterTree );
 			await LoadTreeAsync();
-			if( restoreGraphAfterTree && await YieldIfActiveAsync( _leaveCts.Token ) )
-				await ViewModel.RestoreGraphViewAsync();
 		}
 		catch( Exception ex ) when( ex is OperationCanceledException or ObjectDisposedException )
 		{
@@ -210,6 +210,17 @@ public sealed partial class DependencyGraphView : Page
 			if( !_left )
 				ViewModel.IsTreeLoading = false;
 		}
+		await graphTask;
+	}
+
+	private Task StartInitialGraphTask( bool restoreGraph )
+	{
+		if( AppComposition.FileManagerState.TakePendingGraphRoots() is { Count: > 0 } pendingRoots )
+		{
+			ViewModel.SetRoots( pendingRoots );
+			return ViewModel.PendingLoad ?? Task.CompletedTask;
+		}
+		return restoreGraph ? ViewModel.RestoreGraphViewAsync() : Task.CompletedTask;
 	}
 
 	private async Task LoadTreeAsync()
@@ -378,7 +389,7 @@ public sealed partial class DependencyGraphView : Page
 
 	private void DetailTabs_SelectionChanged( string? tabName, bool _ )
 	{
-		if( tabName is null )
+		if( tabName is null || DetailTabs is not { IsLoaded: true } )
 			return;
 		GraphDetailTab tab = ResolveDetailTab( name: tabName );
 		_selectedDetailTab = tab;

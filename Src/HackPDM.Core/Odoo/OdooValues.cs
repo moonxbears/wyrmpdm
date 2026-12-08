@@ -68,7 +68,7 @@ public static class OdooValues
 		{
 			OdooDomain domain => domain.ToRpc(),
 			DomainTerm term => term.ToRpc(),
-			string or null or byte[] or int[] or List<int> or IReadOnlyList<int> or string[] or List<string> or IReadOnlyList<string> => value,
+			string or null or byte[] or ReadOnlyMemory<byte> or int[] or List<int> or IReadOnlyList<int> or string[] or List<string> or IReadOnlyList<string> => value,
 			IDictionary => value,
 			IEnumerable items => ConvertEnumerableToRpc( items ),
 			_ => value,

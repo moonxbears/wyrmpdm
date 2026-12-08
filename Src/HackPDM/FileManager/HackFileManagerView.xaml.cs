@@ -152,19 +152,13 @@ public sealed partial class HackFileManagerView : Page
 			{
 				ViewModel.IsFlatTableLoaded = true;
 				EnsureFound( OdooEntryList, nameof( OdooEntryList ) );
-			},
-			() =>
-			{
-				ViewModel.IsGroupedListLoaded = true;
-				EnsureFound( GroupedEntryContainer, nameof( GroupedEntryContainer ) );
+#if !WINDOWS
+				OdooEntryList.ItemsSource = ViewModel.FlatEntries;
+#endif
 			},
 			EnsureInspectorLoaded,
 			InitializeHistoryAndDetailTabs,
-			() =>
-			{
-				InitializeEntryList();
-				OnGroupingChanged();
-			},
+			OnGroupingChanged,
 			ApplyWorkspaceLayout,
 			WireEvents,
 		];
@@ -266,13 +260,6 @@ public sealed partial class HackFileManagerView : Page
 		EntryTableView.OnRowDoubleTapped( OdooEntryList, OpenSelectedEntries );
 		OdooEntryList.ContainerContentChanging += EntryTable_ContainerContentChanging;
 		ListTabs.SelectionChanged += ListTabs_SelectionChanged;
-		EnsureChangesTabWired();
-
-		GroupedEntryList.SelectionChanged += ( _, e ) => HandleGroupedSelectionChanged( e );
-		GroupedEntryList.ItemClick += ( _, e ) => HandleGroupedItemClick( e );
-		GroupedEntryList.DoubleTapped += ( _, e ) => HandleGroupedDoubleTapped( e );
-		GroupedEntryList.RightTapped += ( _, e ) => HandleGroupedRightTapped( e );
-		GroupedEntryList.ContainerContentChanging += GroupedEntryList_ContainerContentChanging;
 
 		WireRealizedDetailTables();
 		KeyDown += HackFileManagerView_KeyDown;
@@ -522,6 +509,7 @@ public sealed partial class HackFileManagerView : Page
 			pip.ReturnRequested += OnPipReturnRequested;
 			pip.Closed += OnPipWindowClosed;
 			_pipWindow = pip;
+			SyncInspectorVisibility();
 			SyncPipPreview();
 			pip.Activate();
 		}
@@ -550,6 +538,7 @@ public sealed partial class HackFileManagerView : Page
 		_pipWindow = null;
 		pip.ReturnRequested -= OnPipReturnRequested;
 		pip.Closed -= OnPipWindowClosed;
+		SyncInspectorVisibility();
 		return pip;
 	}
 
@@ -618,11 +607,6 @@ public sealed partial class HackFileManagerView : Page
 		{
 			e.Handled = true;
 			ViewModel.RefreshFromServer();
-		}
-		else if( e.Key == VirtualKey.F && KeyboardHelper.IsDown( VirtualKey.Control ) )
-		{
-			e.Handled = true;
-			AppComposition.Dialogs.ToggleSearchWindow();
 		}
 		else if( e.Key == VirtualKey.Up && KeyboardHelper.IsDown( VirtualKey.Menu ) && LastSelectedNode?.Parent is { Depth: >= 0 } parent )
 		{

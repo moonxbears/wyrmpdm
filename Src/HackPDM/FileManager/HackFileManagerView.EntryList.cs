@@ -40,11 +40,11 @@ public sealed partial class HackFileManagerView
 	private bool _pendingHeaderToggle;
 	private bool _applyingColumns;
 	private bool _columnTrackingAttached;
-	private bool _groupByFlyoutsPopulated;
 	private bool _groupByFlyoutHooksAttached;
 	private int _groupedUserSelectionVersion;
 	private CancellationTokenSource? _groupingCts;
 #if !WINDOWS
+	private bool _groupedListWired;
 	private Task? _groupingTask;
 	private Task? _flatSyncTask;
 #endif
@@ -65,13 +65,27 @@ public sealed partial class HackFileManagerView
 
 	private static EntryRow? SingleOrNull( IReadOnlyList<EntryRow> rows ) => rows.Count == 1 ? rows[ 0 ] : null;
 
-	private void InitializeEntryList()
-	{
-		GroupedEntryList.ItemsSource = _groupedItems;
 #if !WINDOWS
-		OdooEntryList.ItemsSource = ViewModel.FlatEntries;
-#endif
+	private bool EnsureGroupedListLoaded()
+	{
+		ViewModel.IsGroupedListLoaded = true;
+		EnsureFound( GroupedEntryContainer, nameof( GroupedEntryContainer ) );
+		if( GroupedEntryContainer is null || GroupedEntryList is null )
+			return false;
+		if( _groupedListWired )
+			return true;
+		_groupedListWired = true;
+		GroupedEntryList.ItemsSource = _groupedItems;
+		GroupedEntryList.SelectionChanged += ( _, e ) => HandleGroupedSelectionChanged( e );
+		GroupedEntryList.ItemClick += ( _, e ) => HandleGroupedItemClick( e );
+		GroupedEntryList.DoubleTapped += ( _, e ) => HandleGroupedDoubleTapped( e );
+		GroupedEntryList.RightTapped += ( _, e ) => HandleGroupedRightTapped( e );
+		GroupedEntryList.ContainerContentChanging += GroupedEntryList_ContainerContentChanging;
+		if( GroupByToolbarFlyout is { } toolbarFlyout )
+			toolbarFlyout.Opening += OnGroupByFlyoutOpening;
+		return true;
 	}
+#endif
 
 	private void DisposeEntryList()
 	{
@@ -184,24 +198,19 @@ public sealed partial class HackFileManagerView
 			else
 				contextFlyout.Opening -= OnGroupByFlyoutOpening;
 		}
-		if( GroupByToolbarFlyout is { } toolbarFlyout )
-		{
-			if( attach )
-				toolbarFlyout.Opening += OnGroupByFlyoutOpening;
-			else
-				toolbarFlyout.Opening -= OnGroupByFlyoutOpening;
-		}
+		if( !attach && GroupByToolbarFlyout is { } toolbarFlyout )
+			toolbarFlyout.Opening -= OnGroupByFlyoutOpening;
 	}
 
 	private void OnGroupByFlyoutOpening( object? sender, object e )
 	{
-		if( _groupByFlyoutsPopulated || EntryGroupBy is null || GroupByToolbarFlyout is null )
-			return;
-		_groupByFlyoutsPopulated = true;
-		foreach( string field in EntryRowKeys.Names )
+		IList<MenuFlyoutItemBase>? items = ReferenceEquals( sender, GroupByToolbarFlyout )
+			? GroupByToolbarFlyout?.Items
+			: EntryGroupBy?.Items;
+		if( items is { Count: 0 } )
 		{
-			EntryGroupBy.Items.Add( new MenuFlyoutItem { Text = field, Command = ViewModel.GroupByCommand, CommandParameter = field } );
-			GroupByToolbarFlyout.Items.Add( new MenuFlyoutItem { Text = field, Command = ViewModel.GroupByCommand, CommandParameter = field } );
+			foreach( string field in EntryRowKeys.Names )
+				items.Add( new MenuFlyoutItem { Text = field, Command = ViewModel.GroupByCommand, CommandParameter = field } );
 		}
 	}
 
@@ -265,12 +274,16 @@ public sealed partial class HackFileManagerView
 		EntryListGrouping.Apply( OdooEntryList, ViewModel.Entries, ViewModel.ActiveGroupKey );
 #else
 		bool showGrouped = ViewModel.ActiveGroupKey is not null;
+		if( showGrouped && !EnsureGroupedListLoaded() )
+			return;
 		OdooEntryList.IsHitTestVisible = !showGrouped;
 		OdooEntryList.Visibility = ( !showGrouped ).ToVisibility();
-		GroupedEntryContainer.Visibility = showGrouped.ToVisibility();
+		if( GroupedEntryContainer is not null )
+			GroupedEntryContainer.Visibility = showGrouped.ToVisibility();
 		if( showGrouped )
 		{
 			ViewModel.ClearFlatEntries();
+			RestoreSortArrow();
 			_groupingTask = RebuildGroupedListAsync();
 		}
 		else
@@ -406,6 +419,8 @@ public sealed partial class HackFileManagerView
 
 	private void ApplyGroupedSelectionIndices( HashSet<EntryRow> targetSet, List<EntryRow> selectedOut )
 	{
+		if( GroupedEntryList is null )
+			return;
 		GroupedEntryList.SelectedItems.Clear();
 		if( targetSet.Count == 0 )
 			return;
@@ -449,14 +464,14 @@ public sealed partial class HackFileManagerView
 
 	internal async Task SelectEntriesForAutomationAsync( IReadOnlyList<EntryRow> rows )
 	{
-		if( OdooEntryList is null || GroupedEntryList is null )
+		if( OdooEntryList is null || ( IsUsingGroupedList && GroupedEntryList is null ) )
 		{
 			ViewModel.SelectedEntries = rows;
 			await ViewModel.ShowEntryDetailsAsync( SingleOrNull( rows ) );
 			return;
 		}
 
-		if( ViewModel.IsGroupingEnabled )
+		if( IsUsingGroupedList )
 		{
 #if !WINDOWS
 			if( _groupingTask is { IsCompleted: false } pending )
@@ -580,16 +595,30 @@ public sealed partial class HackFileManagerView
 			&& string.Equals( currentField, field, StringComparison.Ordinal )
 			&& !currentDesc;
 		_ = ViewModel.SortEntriesAsync( field, descending );
+		RestoreSortArrow();
 	}
 
 	private void RestoreSortArrow()
 	{
-		if( ViewModel.EntrySort is not var (field, descending) )
+		(string Field, bool Descending)? sort = ViewModel.EntrySort;
+		if( sort is var (field, descending) )
+		{
+			foreach( TableViewColumn column in OdooEntryList.Columns )
+				column.SortDirection = column.SortMemberPath == field
+					? ( descending ? SortDirection.Descending : SortDirection.Ascending )
+					: null;
+		}
+		if( GroupedSortHeaderGrid is null )
 			return;
-		foreach( TableViewColumn column in OdooEntryList.Columns )
-			column.SortDirection = column.SortMemberPath == field
-				? ( descending ? SortDirection.Descending : SortDirection.Ascending )
-				: null;
+		foreach( UIElement child in GroupedSortHeaderGrid.Children )
+		{
+			if( child is not Button { Tag: string colField } btn )
+				continue;
+			string label = colField switch { "LocalDate" => "Local Date", "RemoteDate" => "Remote Date", _ => colField };
+			bool active = sort is var (activeField, _) && string.Equals( activeField, colField, StringComparison.Ordinal );
+			btn.Content = active ? $"{label} {( sort!.Value.Descending ? "▼" : "▲" )}" : label;
+			btn.FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Medium;
+		}
 	}
 
 	private void HandleGroupedItemClick( ItemClickEventArgs e )

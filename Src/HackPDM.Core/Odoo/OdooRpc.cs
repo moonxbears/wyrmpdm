@@ -52,16 +52,28 @@ public static class OdooRpc
 						or HttpStatusCode.GatewayTimeout
 						or HttpStatusCode.RequestTimeout ) );
 
-	public static async Task<Result<JsonElement>> CallAsync(
+	public static Task<Result<JsonElement>> CallAsync(
 		string service,
 		string method,
 		IReadOnlyList<object?> args,
 		int? timeoutMs = null,
 		CancellationToken token = default )
+		=> CallAndParseAsync(
+			service, method, args,
+			static el => Result<JsonElement>.Success( el.ValueKind == JsonValueKind.Undefined ? default : el.Clone() ),
+			timeoutMs, token );
+
+	internal static async Task<Result<T>> CallAndParseAsync<T>(
+		string service,
+		string method,
+		IReadOnlyList<object?> args,
+		Func<JsonElement, Result<T>> parse,
+		int? timeoutMs = null,
+		CancellationToken token = default )
 	{
 		OdooConnectionSettings conn = Settings.Connection;
 		if( OdooEndpoint.InsecureReason( conn.OdooUrl, allowPlainHttp: !conn.OdooUseHttps ) is { } insecure )
-			return Result<JsonElement>.Fail( insecure );
+			return Result<T>.Fail( insecure );
 
 		JsonRpcRequest request = new()
 		{
@@ -73,15 +85,11 @@ public static class OdooRpc
 		{
 			try
 			{
-				JsonRpcResponse? response = await request.SendJsonAsync(
+				return await request.SendJsonAsync(
 					conn.OdooUrl + JsonRpcEndpoint,
+					root => OdooTransport.ParseRpcResult( root, parse ),
 					timeoutMs ?? ObjectTimeout,
 					token: token ).ConfigureAwait( false );
-				if( response is null )
-					return Result<JsonElement>.Fail( "no response from the server" );
-				if( response.Error is not null )
-					return Result<JsonElement>.Fail( response.Error.Describe() );
-				return Result<JsonElement>.Success( response.Result ?? default );
 			}
 			catch( OperationCanceledException ) when( token.IsCancellationRequested )
 			{
@@ -97,27 +105,36 @@ public static class OdooRpc
 			{
 				string detail = Describe( e );
 				HackLogger.Error( nameof( OdooRpc ), $"RPC transport error on {service}.{method}: {detail}", e );
-				return Result<JsonElement>.Fail( detail );
+				return Result<T>.Fail( detail );
 			}
 		}
-		return Result<JsonElement>.Fail( "no response from the server" );
+		return Result<T>.Fail( "no response from the server" );
 	}
 
-	public static async Task<Result<T>> ExecuteAsync<T>(
+	public static Task<Result<T>> ExecuteAsync<T>(
 		string model,
 		string method,
 		IReadOnlyList<object?> args,
 		int? timeoutMs = null,
 		CancellationToken token = default )
+		=> ExecuteAndParseAsync( model, method, args, Convert<T>, timeoutMs, token );
+
+	internal static Task<Result<T>> ExecuteAndParseAsync<T>(
+		string model,
+		string method,
+		IReadOnlyList<object?> args,
+		Func<JsonElement, Result<T>> parse,
+		int? timeoutMs = null,
+		CancellationToken token = default )
 	{
 		OdooConnectionSettings conn = Settings.Connection;
-		Result<JsonElement> raw = await CallAsync(
+		return CallAndParseAsync(
 			"object",
 			"execute",
 			[ conn.OdooDb, Settings.OdooId, conn.OdooPass, model, method, .. args ],
+			parse,
 			timeoutMs,
-			token ).ConfigureAwait( false );
-		return raw.Ok ? Convert<T>( raw.Value ) : Result<T>.Fail( raw.Error );
+			token );
 	}
 
 	public static async Task<Result<int>> LoginAsync( int? timeoutMs = null, CancellationToken token = default )
@@ -301,7 +318,7 @@ public static class OdooRpc
 		try
 		{
 			if( typeof( T ) == typeof( JsonElement ) )
-				return Ok( json );
+				return Ok( json.ValueKind == JsonValueKind.Undefined ? default : json.Clone() );
 			if( typeof( T ) == typeof( bool ) )
 				return Ok( json.ValueKind == JsonValueKind.True );
 			if( typeof( T ) == typeof( int ) )

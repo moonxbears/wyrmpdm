@@ -95,9 +95,18 @@ public static class OdooTransport
 	private static CancellationTokenSource RequestTimeout( int timeoutMs )
 		=> new( timeoutMs > 0 ? TimeSpan.FromMilliseconds( timeoutMs ) : DefaultRequestTimeout );
 
-	public static async Task<JsonRpcResponse?> SendJsonAsync(
+	public static Task<JsonRpcResponse?> SendJsonAsync(
 		this JsonRpcRequest request,
 		string url,
+		int timeout = 0,
+		IWebProxy? proxy = null,
+		CancellationToken token = default )
+		=> request.SendJsonAsync( url, ParseResponse, timeout, proxy, token );
+
+	internal static async Task<TResult> SendJsonAsync<TResult>(
+		this JsonRpcRequest request,
+		string url,
+		Func<JsonElement, TResult> parseRoot,
 		int timeout = 0,
 		IWebProxy? proxy = null,
 		CancellationToken token = default )
@@ -123,7 +132,7 @@ public static class OdooTransport
 		await using( stream.ConfigureAwait( false ) )
 		{
 			using JsonDocument doc = await JsonDocument.ParseAsync( stream, cancellationToken: cts.Token ).ConfigureAwait( false );
-			return ParseResponse( doc.RootElement );
+			return parseRoot( doc.RootElement );
 		}
 	}
 
@@ -252,6 +261,8 @@ public static class OdooTransport
 			writer.WriteNumberValue( m );
 		else if( value is byte[] bytes )
 			writer.WriteBase64StringValue( bytes );
+		else if( value is ReadOnlyMemory<byte> mem )
+			writer.WriteBase64StringValue( mem.Span );
 		else if( value is DateTime dt )
 			writer.WriteStringValue( OdooValues.OutDateTime( dt ) );
 		else if( value is DateTimeOffset dto )
@@ -295,6 +306,17 @@ public static class OdooTransport
 		}
 		else
 			writer.WriteStringValue( value.ToString() );
+	}
+
+	internal static Result<T> ParseRpcResult<T>( JsonElement root, Func<JsonElement, Result<T>> mapResult )
+	{
+		if( root.ValueKind == JsonValueKind.Null )
+			return Result<T>.Fail( "no response from the server" );
+		if( root.ValueKind != JsonValueKind.Object )
+			throw new JsonException( $"Expected JSON-RPC response object, got {root.ValueKind}." );
+		if( TryKind( root, "error", JsonValueKind.Object, out JsonElement err ) )
+			return Result<T>.Fail( ParseError( err ).Describe() );
+		return mapResult( root.TryGetProperty( "result", out JsonElement res ) ? res : default );
 	}
 
 	internal static JsonRpcResponse? ParseResponse( JsonElement root )

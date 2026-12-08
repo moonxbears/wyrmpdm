@@ -60,6 +60,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	private const string LogCategory = nameof( NavigatePageMenu.DependencyGraph );
 	private const int EntriesDebounceMs = 75;
 	private const int GraphDebounceMs = 150;
+	private const int LimitsDebounceMs = 120;
 	private static readonly char[] PathSeparators = [ '\\', '/' ];
 
 	private readonly IQueryEntryDetails _details;
@@ -83,6 +84,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	private GraphTheme _currentTheme = GraphTheme.Default;
 	private GraphDetailTab _selectedDetailTab = GraphDetailTab.History;
 	private bool _suppressDirectionReload;
+	private bool _suppressLimitReload;
 
 	public DependencyGraphViewModel(
 		IQueryEntryDetails details,
@@ -232,9 +234,15 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 	[RelayCommand]
 	private void ClearLimits()
 	{
-		MaxDepth = 0;
-		MaxBreadth = 0;
-		MaxBranchDepth = 0;
+		if( MaxDepth == 0 && MaxBreadth == 0 && MaxBranchDepth == 0 )
+			return;
+		UiGuards.RunSuppressed( ref _suppressLimitReload, () =>
+		{
+			MaxDepth = 0;
+			MaxBreadth = 0;
+			MaxBranchDepth = 0;
+		} );
+		ApplyLimitsChanged( debounce: false );
 	}
 
 	[RelayCommand]
@@ -297,8 +305,9 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 
 	public void SetSelectedDetailTab( GraphDetailTab tab, bool reloadIfOpen = true )
 	{
+		bool changed = _selectedDetailTab != tab;
 		_selectedDetailTab = tab;
-		if( reloadIfOpen && _detailNode is not null )
+		if( reloadIfOpen && _detailNode is not null && ( changed || DetailsLoad is null ) )
 			_ = LoadDetailTabAsync();
 	}
 
@@ -524,7 +533,7 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 			"Rearranging dependency graph for theme failed" );
 	}
 
-	private Task RefilterAsync()
+	private Task RefilterAsync( bool debounce = false )
 	{
 		if( IsDisposed || _graph.Nodes.Count == 0 )
 			return Task.CompletedTask;
@@ -535,6 +544,10 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 			OpSlot.FilterLayout,
 			async ( token, _ ) =>
 			{
+				if( debounce )
+					await Task.Delay( LimitsDebounceMs, token );
+				if( !IsActive( token ) || !ReferenceEquals( _graph, snapshot ) )
+					return;
 				var result = await FilterAndArrangeAsync(
 					snapshot, Direction, Limits, _pathTargets, needsIndex,
 					() => IsActive( token ) && ReferenceEquals( _graph, snapshot ), token );
@@ -720,16 +733,20 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 			resetToZero();
 			return;
 		}
-		if( IsDisposed )
+		if( _suppressLimitReload || IsDisposed )
 			return;
+		ApplyLimitsChanged( debounce: true );
+	}
 
+	private void ApplyLimitsChanged( bool debounce )
+	{
 		GraphLimits limits = Limits;
 		var layout = UIStorage.WorkspaceLayout;
 		layout.GraphMaxDepth = limits.MaxDepth;
 		layout.GraphMaxBreadth = limits.MaxBreadth;
 		layout.GraphMaxBranchDepth = limits.MaxBranchDepth;
 		UIStorage.SaveSafe();
-		PendingLoad = RefilterAsync();
+		PendingLoad = RefilterAsync( debounce );
 	}
 
 	private void UpdatePathFocusText()

@@ -317,13 +317,16 @@ public sealed partial class HackFileManagerViewModel
 		try
 		{
 			Entries.ReplaceAll( result.Rows );
+#if !WINDOWS
 			if( !IsGroupingEnabled )
 				FlatEntries.ReplaceAll( result.Rows );
+#endif
 			_state.RememberEntries( LastSelectedNodePath, ShowInactive, result );
 			ApplyEntryLabels( result, localPending, remotePending, modifiedCount, generation, immediate: true );
 			IsEmptyDirectory = IsListLoaded && SelectedDirectory is not null && result.Rows.Count == 0;
 			RowsReplaced?.Invoke( replacements );
-			GroupingChanged?.Invoke();
+			if( IsGroupingEnabled )
+				GroupingChanged?.Invoke();
 		}
 		finally
 		{

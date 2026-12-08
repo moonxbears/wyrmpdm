@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -234,10 +235,11 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 			defaults.Lookups = OdooLookupCache.Empty;
 		}
 
-		defaults.OdooUseHttps = endpoint.EffectiveUseHttps;
-		defaults.OdooAddress = endpoint.NormalizedAddress;
-		defaults.OdooPort = endpoint.EffectivePort;
-		defaults.OdooDb = db;
+		List<KeyValuePair<string, object?>> batch = new( 4 );
+		defaults.Connection.ApplyBatch(
+			endpoint.NormalizedAddress, endpoint.EffectivePort, db, endpoint.EffectiveUseHttps,
+			credentialTarget: null, batch );
+		defaults.Settings?.SetMany( batch );
 		defaults.OdooUrl = endpoint.BuiltUrl;
 
 		bool? persisted = null;

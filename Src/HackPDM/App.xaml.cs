@@ -34,6 +34,7 @@ public sealed partial class HackApp : Application
 
 	public HackApp()
 	{
+		AppSettingsStore.StartPreload();
 #if !WINDOWS
 		Uno.UI.FeatureConfiguration.Font.DefaultTextFontFamily = RobotoFontFamily;
 #endif
@@ -47,7 +48,6 @@ public sealed partial class HackApp : Application
 		RequestedTheme = ResolveAppTheme( palette );
 		ThemeService.ApplyStartupResources(
 			Resources, palette, form, overrides: null, highContrastText: false, deferCompactRemoval: true );
-		AppSettingsStore.StartPreload();
 	}
 
 	private static ApplicationTheme ResolveAppTheme( PaletteName palette )
@@ -141,6 +141,9 @@ public sealed partial class HackApp : Application
 
 			WindowPreset startupPreset =
 				WindowHelper.ApplyMainWindowStartupState( Window, WindowHelper.Presets.ProfileManager );
+			HomePage = new HomeView();
+			mainWindow.ContentFrame.Content = HomePage;
+			AppComposition.Theme.Attach( Window );
 			Window.Activate();
 			WindowHelper.FinishActivation( Window, startupPreset );
 
@@ -150,9 +153,6 @@ public sealed partial class HackApp : Application
 				$"HackPDM {ClientUpdate.CurrentText} started "
 				+ $"(UI config loaded={UIStorage.GlobalData.IsLoadedFromFile}, logs={HackLogger.LogDirectory})" );
 
-			HomePage = new HomeView();
-			mainWindow.ContentFrame.Content = HomePage;
-			AppComposition.Theme.Attach( Window );
 			Automation.AutomationHost.Initialize( Window );
 #if SMOKE_TESTS
 			if( HackPDM.SmokeTests.SmokeTestRunner.IsEnabled )

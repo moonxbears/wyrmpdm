@@ -834,32 +834,26 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		return linked.IsCancellationRequested;
 	}
 
-	private async Task ApplyEntriesSlicedAsync( List<EntryRow> rows, int generation, CancellationToken token )
+	private Task ApplyEntriesSlicedAsync( List<EntryRow> rows, int generation, CancellationToken token )
 	{
-		CtsHelper.CancelAndDispose( ref _flatSyncCancellation );
-		if( IsGroupingEnabled )
-			FlatEntries.ClearIfNonEmpty();
-
-		await Entries.ReplaceSlicedAsync(
+#if WINDOWS
+		return Entries.ReplaceSlicedAsync(
 			rows, EntryInitialSeedCount, EntrySliceSize, EntrySliceBudgetMs,
 			shouldContinue: () => !IsDisposed && generation == Volatile.Read( ref _entriesLoadGeneration ),
-			onSliceApplied: ( slice, isInitial ) =>
-			{
-				if( IsGroupingEnabled )
-				{
-					FlatEntries.ClearIfNonEmpty();
-					return;
-				}
-				if( isInitial || FlatEntries.Count != Entries.Count - slice.Count )
-				{
-					CtsHelper.CancelAndDispose( ref _flatSyncCancellation );
-					FlatEntries.ReplaceAll( isInitial ? slice : Entries );
-					return;
-				}
-				for( int i = 0; i < slice.Count; i++ )
-					FlatEntries.Add( slice[ i ] );
-			},
 			token: token );
+#else
+		CtsHelper.CancelAndDispose( ref _flatSyncCancellation );
+		Entries.ReplaceAll( rows );
+		if( IsGroupingEnabled )
+		{
+			FlatEntries.ClearIfNonEmpty();
+			return Task.CompletedTask;
+		}
+		return FlatEntries.ReplaceSlicedAsync(
+			rows, EntryInitialSeedCount, EntrySliceSize, EntrySliceBudgetMs,
+			shouldContinue: () => !IsDisposed && !IsGroupingEnabled && generation == Volatile.Read( ref _entriesLoadGeneration ),
+			token: token );
+#endif
 	}
 
 	private async Task PopulateChangesListsSlicedAsync(

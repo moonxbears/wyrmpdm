@@ -19,8 +19,25 @@ public sealed partial class HackFileManagerViewModel
 	private int _previewVersionGeneration;
 	private EntryRow? _currentDetailEntry;
 	private bool _isClearingDetails;
+	private bool _isDetailsPaneVisible = true;
+	private bool _isPreviewPaneVisible = true;
+	private bool _previewLoadedForCurrent;
 
 	internal bool IsClearingDetails => _isClearingDetails;
+
+	public void SetInspectorVisibility( bool showDetails, bool showPreview )
+	{
+		bool detailsShown = !_isDetailsPaneVisible && showDetails;
+		bool previewShown = !_isPreviewPaneVisible && showPreview;
+		_isDetailsPaneVisible = showDetails;
+		_isPreviewPaneVisible = showPreview;
+		if( IsDisposed || _currentDetailEntry is not { } entry )
+			return;
+		if( detailsShown && !DetailStore.IsTabLoaded( SelectedDetailTab, entry ) )
+			_ = LoadDetailsAsync( entry, "Loading details" );
+		if( previewShown && !_previewLoadedForCurrent )
+			_ = LoadEntryPreviewAsync( entry );
+	}
 
 	private void DisposeInspector()
 	{
@@ -31,6 +48,7 @@ public sealed partial class HackFileManagerViewModel
 	public void ClearDetails()
 	{
 		_currentDetailEntry = null;
+		_previewLoadedForCurrent = false;
 		ClearDetailCollections();
 	}
 
@@ -45,14 +63,15 @@ public sealed partial class HackFileManagerViewModel
 		if( IsDisposed || ( entry is null && _currentDetailEntry is null ) )
 			return;
 		_currentDetailEntry = entry;
+		_previewLoadedForCurrent = false;
 		ClearDetailCollections();
 		await Task.WhenAll(
-			LoadDetailsAsync( entry, clearFirst: false, "Loading details" ),
+			LoadDetailsAsync( entry, "Loading details" ),
 			LoadEntryPreviewAsync( entry ) );
 	}
 
 	public Task LoadSelectedDetailTabAsync( EntryRow? entry )
-		=> LoadDetailsAsync( entry, clearFirst: true, "Switching detail tab" );
+		=> LoadDetailsAsync( entry, "Switching detail tab" );
 
 	public Task PreviewVersionAsync( int? versionId, string? localPath = null )
 		=> LoadPreviewCoreAsync(
@@ -76,6 +95,8 @@ public sealed partial class HackFileManagerViewModel
 					entry!.LatestId,
 					() => entry.LocalFile is { Exists: true } local ? local.FullName : null,
 					token );
+				if( !token.IsCancellationRequested && ReferenceEquals( _currentDetailEntry, entry ) )
+					_previewLoadedForCurrent = true;
 				return image is { Length: > 0 }
 					? new EntryPreview( image, null )
 					: entry.Status is FileStatus.Lo ? new EntryPreview( null, localPath ) : null;
@@ -99,20 +120,19 @@ public sealed partial class HackFileManagerViewModel
 		return (bytes, localPath);
 	}
 
-	private async Task LoadDetailsAsync( EntryRow? entry, bool clearFirst, string actionLabel )
+	private async Task LoadDetailsAsync( EntryRow? entry, string actionLabel )
 	{
 		if( IsDisposed )
 			return;
-		if( clearFirst )
-			ClearDetailCollections();
+		if( entry is null || !_isDetailsPaneVisible || DetailStore.IsTabLoaded( SelectedDetailTab, entry ) )
+		{
+			CtsHelper.CancelAndDispose( ref _detailsCancellation );
+			IsDetailsLoading = false;
+			return;
+		}
 
 		await RunSlotLoadAsync( ref _detailsCancellation, async token =>
 		{
-			if( entry is null )
-			{
-				IsDetailsLoading = false;
-				return;
-			}
 			IsDetailsLoading = true;
 			try
 			{
@@ -123,7 +143,7 @@ public sealed partial class HackFileManagerViewModel
 				if( !token.IsCancellationRequested && !IsDisposed )
 					IsDetailsLoading = false;
 			}
-		}, $"{actionLabel} ({SelectedDetailTab}) for '{entry?.Name}'" );
+		}, $"{actionLabel} ({SelectedDetailTab}) for '{entry.Name}'" );
 	}
 
 	private async Task LoadPreviewCoreAsync(
@@ -136,13 +156,14 @@ public sealed partial class HackFileManagerViewModel
 
 		int generation = Interlocked.Increment( ref _previewVersionGeneration );
 		Preview = null;
+		if( !hasTarget || !_isPreviewPaneVisible )
+		{
+			CtsHelper.CancelAndDispose( ref _previewCancellation );
+			IsPreviewLoading = false;
+			return;
+		}
 		await RunSlotLoadAsync( ref _previewCancellation, async token =>
 		{
-			if( !hasTarget )
-			{
-				IsPreviewLoading = false;
-				return;
-			}
 			IsPreviewLoading = true;
 			try
 			{

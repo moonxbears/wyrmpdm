@@ -19,6 +19,7 @@ public static class OpDownload
 		nameof( HpVersion.id ), nameof( HpVersion.name ), nameof( HpVersion.checksum ),
 		nameof( HpVersion.file_size ), nameof( HpVersion.windows_complete_name ),
 		nameof( HpVersion.entry_id ), nameof( HpVersion.checkout_user ),
+		nameof( HpVersion.file_modify_stamp ),
 	];
 
 	public static long MaxBatchBytes { get; set; } = TransferThrottle.MaxAdaptiveBatchBytes;

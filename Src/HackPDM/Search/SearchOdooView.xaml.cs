@@ -128,6 +128,7 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 			MinimalSearchRoot.Visibility = minimal.ToVisibility();
 		UpdateHostButtons();
 		UpdateResponsiveLayout();
+		FocusSearchInput();
 	}
 
 	// ------------------------------------------------------------------ lifecycle & wiring
@@ -168,10 +169,25 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 			_propertyRuleTwoRows = section.ActualWidth < 600;
 			ArrangePropertyRule( _propertyRuleTwoRows.Value );
 		}
+		FocusSearchInput();
 	}
 
 	private void FullSearchTable_Loaded( object sender, RoutedEventArgs e ) => EnsureFullSearchWired();
-	private void MinimalSearchRoot_Loaded( object sender, RoutedEventArgs e ) => UpdateHostButtons();
+
+	private void MinimalSearchRoot_Loaded( object sender, RoutedEventArgs e )
+	{
+		UpdateHostButtons();
+		FocusSearchInput();
+	}
+
+	private void FocusSearchInput()
+	{
+		TextBox? box = _isMinimal ? MiniFileNameBox : FullFileNameBox;
+		if( box is not { IsLoaded: true } )
+			return;
+		box.Focus( FocusState.Programmatic );
+		box.SelectAll();
+	}
 
 	private void UpdateHostButtons()
 	{
@@ -189,11 +205,14 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 			this, CtsHelper.Replace( ref _loadCts ).Token, "Search", "Deferred search lookup load",
 			async token =>
 			{
+				ViewModel.LoadLookups();
 				if( IsFullMode )
 				{
 					DependencyProperty[] loadProps = [ IsQueryLoadedProperty, IsRulesLoadedProperty, IsResultsLoadedProperty ];
 					foreach( DependencyProperty prop in loadProps )
 					{
+						if( (bool)GetValue( prop ) )
+							continue;
 						SetValue( prop, true );
 						if( prop != IsQueryLoadedProperty )
 							EnsureFullSearchWired();
@@ -201,7 +220,7 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 							return;
 					}
 				}
-				ViewModel.LoadLookups();
+				FocusSearchInput();
 			} );
 	}
 

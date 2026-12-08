@@ -181,17 +181,21 @@ public sealed partial class TreeBranchGuides : Canvas
 		TreeView? tree,
 		bool? showLines = null,
 		TreeViewNode? selectedNode = null,
-		bool updateSelection = false )
+		bool updateSelection = false,
+		bool refreshBrushes = false )
 	{
 		if( tree is null )
 			return;
 		TreeRenderState state = TreeStates.GetOrCreateValue( tree );
+		bool wasShowing = state.ShowLines;
 		if( showLines is bool show )
 			state.ShowLines = show;
 		if( updateSelection )
 			state.SetSelectedNode( selectedNode );
-		RefreshThemeBrushes( state, force: true );
-		state.QueueTreeRedraw( tree.DispatcherQueue );
+		if( refreshBrushes )
+			RefreshThemeBrushes( state, force: true );
+		if( wasShowing || state.ShowLines )
+			state.QueueTreeRedraw( tree.DispatcherQueue );
 	}
 
 	private static (Brush Passive, Brush Active) RefreshThemeBrushes( TreeRenderState state, bool force )
@@ -212,9 +216,11 @@ public sealed partial class TreeBranchGuides : Canvas
 	/// <summary>Persists the branch-line preference and redraws <paramref name="tree"/> with it.</summary>
 	public static void SaveShowLines( TreeView tree, bool show, TreeViewNode? selectedNode )
 	{
+		bool changed = AppComposition.Theme.ShowTreeBranchLines != show;
 		AppComposition.Theme.SetShowTreeBranchLines( show );
 		UIStorage.SaveSafe();
-		RefreshTree( tree, showLines: show, selectedNode: selectedNode, updateSelection: true );
+		if( !changed )
+			RefreshTree( tree, showLines: show, selectedNode: selectedNode, updateSelection: true );
 	}
 
 	/// <summary>Expands or collapses every node of <paramref name="tree"/>, then redraws its guides.</summary>

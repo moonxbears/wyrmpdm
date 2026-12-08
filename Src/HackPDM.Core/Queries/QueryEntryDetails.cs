@@ -29,6 +29,13 @@ public sealed class QueryEntryDetails( IPdmOperationLock? operationLock = null )
 	private static readonly string[] HistoryInsertFields = [ "create_uid" ];
 	private static readonly string[] RelationIncludedFields = [ nameof( HpVersion.name ) ];
 	private static readonly string[] RelationInsertFields = [ "directory_complete_name" ];
+	private static readonly string[] PropertyExcludedFields = [ nameof( HpVersionProperty.entry_id ) ];
+	private static readonly string[] VersionInfoIncludedFields =
+	[
+		nameof( HpVersion.name ), nameof( HpVersion.checksum ), nameof( HpVersion.file_size ),
+		nameof( HpVersion.dir_id ), nameof( HpVersion.node_id ), nameof( HpVersion.entry_id ),
+		nameof( HpVersion.attachment_id ), nameof( HpVersion.file_modify_stamp ),
+	];
 
 	public async Task<List<HistoryRow>> GetHistoryAsync( EntryRow entry, CancellationToken token = default )
 	{
@@ -58,20 +65,9 @@ public sealed class QueryEntryDetails( IPdmOperationLock? operationLock = null )
 	{
 		if( entry.Id is not int id )
 			return [];
-		HpVersion[]? versions = await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
-			[ id ], "version_ids", includedFields: [ nameof( HpVersion.id ) ],
-			insertFields: [ "version_property_ids" ], token: token ).ConfigureAwait( false );
-		if( versions is not { Length: > 0 } )
-			return [];
-
-		HashSet<int> propIds = [];
-		foreach( HpVersion v in versions )
-			propIds.UnionWith( OdooValues.Ids( v.HashedValues.GetValueOrDefault( "version_property_ids" ) ) );
-		if( propIds.Count == 0 )
-			return [];
-
-		HpVersionProperty[] props = await HpVersionProperty
-			.GetRecordsByIdsAsync( [ .. propIds ], token: token ).ConfigureAwait( false ) ?? [];
+		HpVersionProperty[] props = await HpEntry.GetRelatedRecordByIdsAsync<HpVersionProperty>(
+			[ id ], "version_ids.version_property_ids", excludedFields: PropertyExcludedFields, token: token )
+			.ConfigureAwait( false ) ?? [];
 		return ShapeProperties( props );
 	}
 
@@ -82,9 +78,10 @@ public sealed class QueryEntryDetails( IPdmOperationLock? operationLock = null )
 		HpVersion? version = entry.LatestId is null
 			? ( await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
 				[ entry.Id.Value ], nameof( HpEntry.latest_version_id ),
-				excludedFields: HpVersion.UsualExcludedFields, token: token )
+				includedFields: VersionInfoIncludedFields, token: token )
 				.ConfigureAwait( false ) )?.FirstOrDefault()
-			: await HpVersion.GetRecordByIdAsync( entry.LatestId.Value, HpVersion.UsualExcludedFields, token: token )
+			: await HpVersion.GetRecordByIdAsync(
+				entry.LatestId.Value, includedFields: VersionInfoIncludedFields, token: token )
 				.ConfigureAwait( false );
 		return ShapeVersionInfo( version );
 	}

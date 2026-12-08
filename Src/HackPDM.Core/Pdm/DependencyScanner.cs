@@ -27,7 +27,7 @@ public static class DependencyScanner
 		=> Task.Run( () =>
 		{
 			HashSet<HackFile> collected = [];
-			SwReferenceResolver? sharedResolver = null;
+			ScanContext? scanContext = null;
 			foreach( EntryRow item in snapshot )
 			{
 				token.ThrowIfCancellationRequested();
@@ -36,9 +36,10 @@ public static class DependencyScanner
 
 				if( SwDocumentTypes.IsSolidWorksExtension( item.Type ) )
 				{
-					sharedResolver ??= new SwReferenceResolver( HackDefaults.Instance.PwaPathAbsolute );
-					var (success, files, broken) = ScanSingle( new HackFile( item ), sharedResolver, token );
-					if( !success )
+					scanContext ??= new ScanContext(
+						new SwReferenceResolver( HackDefaults.Instance.PwaPathAbsolute ), useCaches: true, token );
+					var (files, broken) = scanContext.WalkTree( new HackFile( item ) );
+					if( broken.Count > 0 )
 						return ( collected, (List<BrokenDependency>?)broken );
 					collected.UnionWith( files );
 					continue;

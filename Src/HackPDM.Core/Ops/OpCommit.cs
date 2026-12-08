@@ -138,6 +138,15 @@ public static class OpCommit
 			latestIds, ChecksumOnlyFields, VersionChunkSize, pause, OdooRpc.ChunkParallelism,
 			"Could not look up latest version checksums", token ).ConfigureAwait( false );
 
+		List<HackFile> toHash = [ .. allowed
+			.Where( a => a.Hack.Checksum is null
+				&& !( entryByServerName.TryGetValue( a.ServerName, out HpEntry? e ) && e.deleted is true ) )
+			.Select( static a => a.Hack )
+			.Distinct() ];
+		if( toHash.Count > 1 )
+			Parallel.ForEach( toHash, AsyncHelper.ParallelOptions( FileOps.DiskParallelism, token ),
+				static h => _ = h.GetChecksum() );
+
 		List<HackFile> localOnly = [];
 		List<HackFile> remoteExisting = [];
 		List<HpEntry> unchanged = [];
@@ -191,7 +200,8 @@ public static class OpCommit
 		HackFile? hack, HpPDMCommit commit, bool inOdoo, Action<StatusMessage, string>? log,
 		Action? onRecordStaged, Action<long>? onBytesUploaded,
 		Dictionary<string, HpDirectory>? directoryCache, IReadOnlyDictionary<string, HpEntry>? remoteEntryCache,
-		bool clearOnFailure, CancellationToken token, OperationPauseController? pause = null )
+		bool clearOnFailure, CancellationToken token, OperationPauseController? pause = null,
+		SwReferenceResolver? sharedResolver = null )
 	{
 		async Task<bool> FailStageAsync( string message )
 		{
@@ -250,12 +260,9 @@ public static class OpCommit
 			await OperationPauseController.RunScopedAsync( pause, async () =>
 			{
 				object? stagedName = versionStaged.payload?.GetValueOrDefault( nameof( HpVersion.name ) );
-				if( !await OpCommitStaging.StageRelationshipsAsync( versionStaged, dependencies, token )
-					.ConfigureAwait( false ) )
-					throw new ArgumentException( $"Failed to stage version relationships for {stagedName}" );
-				if( !await OpCommitStaging.StagePropertiesAsync( versionStaged, swMeta.Properties, token )
-					.ConfigureAwait( false ) )
-					throw new ArgumentException( $"Failed to stage version properties for {stagedName}" );
+				if( !await OpCommitStaging.StageMetadataAsync(
+					versionStaged, dependencies, swMeta.Properties, sharedResolver, token ).ConfigureAwait( false ) )
+					throw new ArgumentException( $"Failed to stage version relationships/properties for {stagedName}" );
 			}, token ).ConfigureAwait( false );
 			onRecordStaged?.Invoke();
 			return true;
@@ -301,6 +308,7 @@ public static class OpCommit
 		int stageFailed = 0;
 		using DisposeAction _ = context.TrackTransfer( upload: true );
 		using CancellationTokenSource batchCts = CancellationTokenSource.CreateLinkedTokenSource( context.Token );
+		SwReferenceResolver sharedResolver = new( HackDefaults.Instance?.PwaPathAbsolute );
 		try
 		{
 			ParallelOptions parallelOptions = AsyncHelper.ParallelOptions(
@@ -311,7 +319,7 @@ public static class OpCommit
 				bool ok = await CommitRecordInternalAsync(
 					item.File, commit, item.InOdoo, LogWithStageError,
 					() => context.Reporter.Advance( 1 ), bytes => context.Reporter.AddUploadedBytes( bytes ),
-					directoryCache, remoteByServerName, clearOnFailure: false, ct, context.Pause )
+					directoryCache, remoteByServerName, clearOnFailure: false, ct, context.Pause, sharedResolver )
 					.ConfigureAwait( false );
 				if( !ok )
 				{

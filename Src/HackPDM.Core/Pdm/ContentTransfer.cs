@@ -91,7 +91,7 @@ public static class ContentTransfer
 		Action<long>? onBytes = null, TransferThrottle? controller = null, OperationPauseController? pause = null )
 	{
 		using IncrementalHash sha1 = IncrementalHash.CreateHash( HashAlgorithmName.SHA1 );
-		byte[]? decodeBuffer = null;
+		byte[]?[] scratch = [ null ];
 		try
 		{
 			long offset = 0;
@@ -103,9 +103,10 @@ public static class ContentTransfer
 					: controller.GetChunkBytes( ChunkBytes < DefaultChunkBytes ? ChunkBytes : null );
 				int wanted = (int)Math.Min( Math.Max( 1, chunkLimit ), size - offset );
 				long rpcStart = Stopwatch.GetTimestamp();
-				Result<JsonElement> reply = await OperationPauseController.RunScopedAsync( pause,
-					() => OdooRpc.ExecuteAsync<JsonElement>(
+				Result<(byte[]?, int, string?)> reply = await OperationPauseController.RunScopedAsync( pause,
+					() => OdooRpc.ExecuteAndParseAsync(
 						HpVersion.ModelName, "read_contents", [ versionId, offset, wanted ],
+						el => DecodeReadContents( el, ref scratch[ 0 ] ),
 						TimeoutMs( wanted, failures + 1 ), token ),
 					token ).ConfigureAwait( false );
 				TimeSpan rpcElapsed = Stopwatch.GetElapsedTime( rpcStart );
@@ -116,12 +117,9 @@ public static class ContentTransfer
 					continue;
 				}
 
-				byte[]? chunkBytes = null;
-				int written = 0;
-				if( reply.Value.ValueKind == JsonValueKind.Object
-					&& reply.Value.TryGetProperty( "data", out JsonElement dataElem )
-					&& !TryDecodeBase64Json( dataElem, ref decodeBuffer, out chunkBytes, out written, out string? error ) )
-					return Result<string>.Fail( error! );
+				(byte[]? chunkBytes, int written, string? decodeError) = reply.Value;
+				if( decodeError is not null )
+					return Result<string>.Fail( decodeError );
 				if( written == 0 || chunkBytes is null )
 					return Result<string>.Fail( $"the server's file ended at byte {offset} of {size}" );
 
@@ -136,8 +134,8 @@ public static class ContentTransfer
 		}
 		finally
 		{
-			if( decodeBuffer is not null )
-				ArrayPool<byte>.Shared.Return( decodeBuffer );
+			if( scratch[ 0 ] is { } buf )
+				ArrayPool<byte>.Shared.Return( buf );
 		}
 	}
 
@@ -245,6 +243,16 @@ public static class ContentTransfer
 		return true;
 	}
 
+	private static Result<(byte[]?, int, string?)> DecodeReadContents(
+		JsonElement root, ref byte[]? scratch )
+	{
+		if( root.ValueKind != JsonValueKind.Object || !root.TryGetProperty( "data", out JsonElement dataElem ) )
+			return Result<(byte[]?, int, string?)>.Success( ( null, 0, null ) );
+		return TryDecodeBase64Json( dataElem, ref scratch, out byte[]? bytes, out int written, out string? error )
+			? Result<(byte[]?, int, string?)>.Success( ( bytes, written, null ) )
+			: Result<(byte[]?, int, string?)>.Success( ( null, 0, error ) );
+	}
+
 	private static async Task<Result<bool>> SendChunksAsync(
 		int id, Stream stream, long size, int chunk, CancellationToken token,
 		Action<long>? onBytes, OperationPauseController? pause )
@@ -272,7 +280,7 @@ public static class ContentTransfer
 					return Result<bool>.Fail( "the file got shorter while it was being sent" );
 
 				Result<int> reply = await OdooRpc.ExecuteAsync<int>(
-					UploadModel, "upload_chunk", [ id, offset, Convert.ToBase64String( buffer, 0, read ) ],
+					UploadModel, "upload_chunk", [ id, offset, new ReadOnlyMemory<byte>( buffer, 0, read ) ],
 					TimeoutMs( read, failures + 1 ), token ).ConfigureAwait( false );
 				if( !reply.Ok )
 				{

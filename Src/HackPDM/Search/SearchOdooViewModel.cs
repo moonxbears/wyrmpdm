@@ -168,7 +168,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 
 	// ------------------------------------------------------------------ search & property filters
 
-	[RelayCommand]
+	[RelayCommand( AllowConcurrentExecutions = true )]
 	private async Task SearchAsync()
 	{
 		if( !SearchRules.TryParseMaxResults( MaxResults, out int maxResults ) )

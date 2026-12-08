@@ -23,7 +23,7 @@ internal sealed class AppSettingsBackend(
 	Func<Action, CancellationToken, Task> runOnUiThreadAsync,
 	Action<JsonFileSettingsProvider>? importPackagedSettings = null,
 	Action? onGlobalDataChanged = null,
-	int debounceMs = 50 )
+	int debounceMs = 250 )
 {
 	public const string UiConfigKey = "UiConfig";
 
@@ -54,6 +54,7 @@ internal sealed class AppSettingsBackend(
 	private long _lastWrittenSeq;
 	private Task? _scheduledWorkerTask;
 	private CancellationTokenSource? _debounceCts;
+	private long _debounceDeadlineTick;
 	private volatile bool _unreadableFileProtected;
 	private int _unreadableWarnLogged;
 	private int _corruptBackupCreated;
@@ -308,14 +309,15 @@ internal sealed class AppSettingsBackend(
 			config.IsLoadedFromFile = true;
 			if( cancelDebounce )
 			{
+				_debounceDeadlineTick = 0;
 				debounceToCancel = _debounceCts;
 				_debounceCts = null;
 			}
-			else if( startWorker && ( _scheduledWorkerTask is null || _scheduledWorkerTask.IsCompleted ) )
+			else if( startWorker )
 			{
-				CancellationTokenSource newCts = new();
-				_debounceCts = newCts;
-				_scheduledWorkerTask = Task.Run( () => RunDebouncedWorkerAsync( newCts ) );
+				_debounceDeadlineTick = _debounceMs > 0 ? Environment.TickCount64 + _debounceMs : 0;
+				if( _scheduledWorkerTask is null || _scheduledWorkerTask.IsCompleted )
+					_scheduledWorkerTask = Task.Run( RunDebouncedWorkerAsync );
 			}
 		}
 		if( debounceToCancel is not null )
@@ -328,28 +330,13 @@ internal sealed class AppSettingsBackend(
 		}
 	}
 
-	private async Task RunDebouncedWorkerAsync( CancellationTokenSource initialCts )
+	private async Task RunDebouncedWorkerAsync()
 	{
 		try
 		{
-			try
-			{
-				if( _debounceMs > 0 )
-					await Task.Delay( _debounceMs, initialCts.Token ).ConfigureAwait( false );
-			}
-			catch( OperationCanceledException ) { }
-			finally
-			{
-				lock( _saveGate )
-				{
-					if( ReferenceEquals( _debounceCts, initialCts ) )
-						_debounceCts = null;
-				}
-				initialCts.Dispose();
-			}
-
 			while( true )
 			{
+				await WaitForDebounceDeadlineAsync().ConfigureAwait( false );
 				await _writeSemaphore.WaitAsync().ConfigureAwait( false );
 				try
 				{
@@ -375,6 +362,43 @@ internal sealed class AppSettingsBackend(
 			lock( _saveGate )
 				_scheduledWorkerTask = null;
 			HackLogger.Warn( "Settings", $"Could not flush queued UI config: {e.Message}", e );
+		}
+	}
+
+	private async Task WaitForDebounceDeadlineAsync()
+	{
+		while( true )
+		{
+			int waitMs;
+			CancellationTokenSource cts;
+			lock( _saveGate )
+			{
+				if( _pendingUiConfig is null )
+					return;
+				long remaining = _debounceDeadlineTick - Environment.TickCount64;
+				if( remaining <= 0 )
+					return;
+				waitMs = (int)Math.Min( remaining, int.MaxValue );
+				cts = new CancellationTokenSource();
+				_debounceCts = cts;
+			}
+			try
+			{
+				await Task.Delay( waitMs, cts.Token ).ConfigureAwait( false );
+			}
+			catch( OperationCanceledException )
+			{
+				return;
+			}
+			finally
+			{
+				lock( _saveGate )
+				{
+					if( ReferenceEquals( _debounceCts, cts ) )
+						_debounceCts = null;
+				}
+				cts.Dispose();
+			}
 		}
 	}
 

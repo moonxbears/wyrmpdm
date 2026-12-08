@@ -197,13 +197,20 @@ internal static class QueryDependencies
 
 	private static async Task<int[]?> ReadLatestVersionIdsAsync( IReadOnlyList<int> entryIds, CancellationToken token )
 	{
-		Result<JsonElement> rows = await OdooRpc.ExecuteAsync<JsonElement>(
-			HpEntry.ModelName, "read", [ entryIds, LatestVersionIdFields ], 90_000, token ).ConfigureAwait( false );
-		if( !rows.Ok || rows.Value.ValueKind != JsonValueKind.Array )
+		Result<int[]?> res = await OdooRpc.ExecuteAndParseAsync(
+			HpEntry.ModelName, "read", [ entryIds, LatestVersionIdFields ],
+			json => Result<int[]?>.Success( ParseLatestVersionIds( json, entryIds.Count ) ),
+			90_000, token ).ConfigureAwait( false );
+		return res.Ok ? res.Value : null;
+	}
+
+	private static int[]? ParseLatestVersionIds( JsonElement rows, int capacity )
+	{
+		if( rows.ValueKind != JsonValueKind.Array )
 			return null;
 
-		List<int> pageIds = new( entryIds.Count );
-		foreach( JsonElement row in rows.Value.EnumerateArray() )
+		List<int> pageIds = new( capacity );
+		foreach( JsonElement row in rows.EnumerateArray() )
 		{
 			if( row.ValueKind != JsonValueKind.Object
 				|| !row.TryGetProperty( nameof( HpEntry.latest_version_id ), out JsonElement lv ) )

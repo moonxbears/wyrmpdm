@@ -60,7 +60,8 @@ public sealed class M4_1CoreHardeningTests
 			.On( HpVersion.ModelName, "checkout_entry", call =>
 			{
 				lock( checkoutVersionCalls )
-					checkoutVersionCalls.Add( [ call.IntArg( 5 ) ] );
+					checkoutVersionCalls.Add( call.Args[ 5 ].ValueKind == JsonValueKind.Array
+						? call.IntArrayArg( 5 ) : [ call.IntArg( 5 ) ] );
 				return true;
 			} )
 			.On( HpEntry.ModelName, "write", call =>
@@ -93,9 +94,8 @@ public sealed class M4_1CoreHardeningTests
 		byte[] serverBytes = "server-v1"u8.ToArray();
 		byte[] localEditedBytes = "local-uncommitted-edit"u8.ToArray();
 		await using OdooTestHost host = OdooMock.Create()
-			.On( HpEntry.ModelName, "search_read", call => call.DomainJson.Contains( "!=" )
-				? Array.Empty<object>()
-				: new object[] { OdooRows.Entry( 10, "edited.txt", 110, @"root\edited.txt", OdooRows.M2O( 10, "test" ) ) } )
+			.OnRows( HpEntry.ModelName, "search_read",
+				OdooRows.Entry( 10, "edited.txt", 110, @"root\edited.txt", OdooRows.M2O( 10, "test" ) ) )
 			.OnRows( HpVersion.ModelName, "read", OdooRows.Version( 110, "edited.txt", serverBytes, includeContents: true ) )
 			.On( HpEntry.ModelName, "write", true ).Host();
 

@@ -375,7 +375,6 @@ public sealed partial class NodeGraphView : Grid
 		{
 			_overview = false;
 			_overviewLayer.Visibility = Visibility.Collapsed;
-			UpdateLitLinks();
 			force = true;
 		}
 		if( !force && Contains( _realizedArea, view ) )
@@ -448,7 +447,6 @@ public sealed partial class NodeGraphView : Grid
 		_nodeLayer.Children.Clear();
 		_realizedArea = Rect.Empty;
 		UpdateOverviewSelection();
-		UpdateLitLinks();
 		_overviewLayer.Visibility = Visibility.Visible;
 	}
 
@@ -482,8 +480,8 @@ public sealed partial class NodeGraphView : Grid
 		return null;
 	}
 
-	private static List<RasterBox> OverviewBoxes( NodeVisual[] nodes, GraphPalette p )
-		=> [ .. nodes.Select( n =>
+	private static List<RasterBox> OverviewBoxes( NodeVisual[] nodes, GraphPalette p, Rect area )
+		=> [ .. nodes.Where( n => Intersects( area, n.Box ) ).Select( n =>
 		{
 			NodeBox b = n.Box;
 			uint header = p.Header( GraphThemes.KindOf( b.Node ) );
@@ -835,7 +833,6 @@ public sealed partial class NodeGraphView : Grid
 			form.LinkThickness, p.Link, WithAlpha( p.Link, 0x38u ),
 			GridSpacing: grid ? GridSpacing : 0, GridColor: p.GridLine );
 		_ = RenderLinksAsync( _links, request, _overview ? _nodes : null, _overview ? p : null, area, token );
-		UpdateLitLinks();
 	}
 
 	private (Rect Area, double Scale)? ComputeRasterTarget( bool force, bool grid )
@@ -918,9 +915,18 @@ public sealed partial class NodeGraphView : Grid
 			return;
 		}
 
+		if( !ReferenceEquals( links, _links ) )
+			return;
+		UpdateLitLinks();
+
 		if( overviewNodes is not null && overviewPalette is not null
 			&& !await RenderRasterAsync( _boxImage, links, area, "graph's links",
-				() => LinkRaster.Render( request with { Boxes = OverviewBoxes( overviewNodes, overviewPalette ) }, token ), token ) )
+				() => LinkRaster.Render( request with
+				{
+					Style = LinkStyle.Curve,
+					GridSpacing = 0,
+					Boxes = OverviewBoxes( overviewNodes, overviewPalette, area ),
+				}, token ), token ) )
 			return;
 
 		if( links.Length == 0 && request.GridSpacing <= 0 )

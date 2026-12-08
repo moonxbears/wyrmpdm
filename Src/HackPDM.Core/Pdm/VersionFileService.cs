@@ -67,6 +67,7 @@ public static class VersionFileService
 		nameof( HpVersion.checkout_user ), nameof( HpVersion.windows_complete_name ),
 	];
 	private static readonly string[] LargeFileFields = [ .. ContentFields.Where( f => f != FileContents ) ];
+	private static readonly string[] FileContentsOnlyFields = [ FileContents ];
 	private static readonly string[] VersionChecksumFields =
 	[
 		nameof( HpVersion.id ), nameof( HpVersion.name ), nameof( HpVersion.checksum ),
@@ -156,15 +157,23 @@ public static class VersionFileService
 		if( ContentTransfer.IsLarge( version.file_size ) )
 			return ( await ContentTransfer.DownloadBytesAsync( version, token ).ConfigureAwait( false ) ).Value;
 
-		Result<JsonElement> raw = await OdooRpc.ExecuteAsync<JsonElement>(
-			HpVersion.ModelName, "read", [ new[] { id }, new[] { FileContents } ],
+		Result<(byte[]?, string?)> raw = await OdooRpc.ExecuteAndParseAsync(
+			HpVersion.ModelName, "read", [ new[] { id }, FileContentsOnlyFields ],
+			static json =>
+			{
+				if( json.ValueKind != JsonValueKind.Array || json.GetArrayLength() == 0
+					|| json[ 0 ].ValueKind != JsonValueKind.Object
+					|| !OdooTransport.TryKind( json[ 0 ], FileContents, JsonValueKind.String, out JsonElement data ) )
+					return Result<(byte[]?, string?)>.Success( ( null, null ) );
+				return ContentTransfer.TryDecodeBase64Bytes( data, out byte[]? bytes, out string? err )
+					? Result<(byte[]?, string?)>.Success( ( bytes, null ) )
+					: Result<(byte[]?, string?)>.Success( ( null, err ) );
+			},
 			OdooRpc.BulkTimeout, token ).ConfigureAwait( false );
-		if( !raw.Ok || raw.Value.ValueKind != JsonValueKind.Array || raw.Value.GetArrayLength() == 0
-			|| raw.Value[ 0 ].ValueKind != JsonValueKind.Object
-			|| !OdooTransport.TryKind( raw.Value[ 0 ], FileContents, JsonValueKind.String, out JsonElement data ) )
+		if( !raw.Ok )
 			return null;
-
-		if( !ContentTransfer.TryDecodeBase64Bytes( data, out byte[]? decoded, out string? error ) )
+		(byte[]? decoded, string? error) = raw.Value;
+		if( error is not null )
 		{
 			HackLogger.Warn( nameof( VersionFileService ), $"Invalid base64 payload for version {id}: {error}" );
 			return null;
@@ -538,13 +547,16 @@ public static class VersionFileService
 	{
 		localPath = ResolveEntryLocalPath( entry );
 		latestVersion = null;
-		return localPath is not null
-			&& File.Exists( localPath )
-			&& entry.latest_version_id?.id is int vid
-			&& latestVersionsById.TryGetValue( vid, out latestVersion )
-			&& ExpectedChecksum( latestVersion ) is { } expected
-			&& Checksums.OfFile( localPath ) is { } actual
-			&& !string.Equals( actual, expected, StringComparison.OrdinalIgnoreCase );
+		if( localPath is null
+			|| new FileInfo( localPath ) is not { Exists: true } info
+			|| entry.latest_version_id?.id is not int vid
+			|| !latestVersionsById.TryGetValue( vid, out latestVersion )
+			|| ExpectedChecksum( latestVersion ) is not { } expected )
+			return false;
+		if( latestVersion.file_size is > 0 and int remoteSize && info.Length != remoteSize )
+			return true;
+		string? actual = info.Length == 0 ? Checksums.EmptySha1 : Checksums.OfFile( localPath );
+		return actual is not null && !string.Equals( actual, expected, StringComparison.OrdinalIgnoreCase );
 	}
 
 	private static string? ResolveAllowedDownloadRoot( string toPath )
@@ -610,21 +622,31 @@ public static class VersionFileService
 			: $"Downloading batch of {batch.Count} file(s)..." );
 	}
 
+	private static bool HasDownloadMetadata( HpVersion version )
+		=> version.name is { Length: > 0 }
+			&& version.file_modify_stamp is not null
+			&& ( version.windows_complete_name is { Length: > 0 } || version.WinPathway is { Length: > 0 } );
+
 	private static async Task DownloadLargeItemAsync( HpVersion large, BatchTransferContext ctx )
 	{
 		if( large.id is not int id || id <= 0 )
 			return;
-		Result<HpVersion[]> read = await OperationPauseController.RunScopedAsync( ctx.Pause,
-			() => Repository<HpVersion>.ReadAsync(
-				[ id ], FieldSelection.Only( LargeFileFields ), OdooRpc.LongTimeout, token: ctx.Token ).AsTask(),
-			ctx.Token ).ConfigureAwait( false );
-
-		if( read.Value is not [ { } version, .. ] )
+		HpVersion version = large;
+		if( !HasDownloadMetadata( large ) )
 		{
-			ctx.Fail( large, read.Error ?? "the version could not be read" );
-			return;
+			Result<HpVersion[]> read = await OperationPauseController.RunScopedAsync( ctx.Pause,
+				() => Repository<HpVersion>.ReadAsync(
+					[ id ], FieldSelection.Only( LargeFileFields ), OdooRpc.LongTimeout, token: ctx.Token ).AsTask(),
+				ctx.Token ).ConfigureAwait( false );
+
+			if( read.Value is not [ { } loaded, .. ] )
+			{
+				ctx.Fail( large, read.Error ?? "the version could not be read" );
+				return;
+			}
+			loaded.IsEntryCheckedOutToCurrentUser ??= large.IsEntryCheckedOutToCurrentUser;
+			version = loaded;
 		}
-		version.IsEntryCheckedOutToCurrentUser ??= large.IsEntryCheckedOutToCurrentUser;
 		string? error = HasUnsafeServerPath( version )
 			? "the version path is invalid or points outside the vault"
 			: await PlaceLargeToDiskAsync(
@@ -633,7 +655,7 @@ public static class VersionFileService
 		if( error is not null )
 			ctx.Fail( large, error );
 		else
-			ctx.Succeed( large, large.file_size ?? 0 );
+			ctx.Succeed( large, version.file_size ?? large.file_size ?? 0 );
 	}
 
 	private static async Task DownloadInlineBatchAsync( List<HpVersion> versions, BatchTransferContext ctx )
@@ -672,9 +694,10 @@ public static class VersionFileService
 		long bytes = group.Sum( static v => (long)( v.file_size ?? 0 ) );
 		int timeout = ContentTransfer.TimeoutMs( bytes, attempt );
 		long rpcStart = Stopwatch.GetTimestamp();
+		string[] fields = group.All( HasDownloadMetadata ) ? FileContentsOnlyFields : ContentFields;
 		Result<HpVersion[]> read = await OperationPauseController.RunScopedAsync( ctx.Pause,
 			() => Repository<HpVersion>.ReadAsync(
-				group.Ids(), FieldSelection.Only( ContentFields ), timeout, token: ctx.Token ).AsTask(),
+				group.Ids(), FieldSelection.Only( fields ), timeout, token: ctx.Token ).AsTask(),
 			ctx.Token ).ConfigureAwait( false );
 		TimeSpan rpcElapsed = Stopwatch.GetElapsedTime( rpcStart );
 
@@ -719,6 +742,9 @@ public static class VersionFileService
 			got.name ??= requested.name;
 			got.WinPathway ??= requested.WinPathway;
 			got.windows_complete_name ??= requested.windows_complete_name;
+			got.file_modify_stamp ??= requested.file_modify_stamp;
+			got.checkout_user ??= requested.checkout_user;
+			got.file_size ??= requested.file_size;
 			got.IsEntryCheckedOutToCurrentUser ??= requested.IsEntryCheckedOutToCurrentUser;
 			bool wroteOk = !HasUnsafeServerPath( got )
 				&& await LocalFileWriter.WriteAsync( got.ToHackFile() ).ConfigureAwait( false );

@@ -100,7 +100,7 @@ public static class AppComposition
 		=> new( Dialogs, FilePickers, Session, OnVaultPathChangedAsync, OperationLock );
 
 	public static OdooSettingsViewModel CreateOdooSettings()
-		=> new( Dialogs, Session, FileManagerState, SearchOdoo, operationLock: OperationLock );
+		=> new( Dialogs, Session, FileManagerState, SearchOdoo, onAuthStateChanged: RefreshResumableDownload, operationLock: OperationLock );
 
 	public static StatusSettingsViewModel CreateStatusSettings()
 		=> new( StatusLog, Dialogs, Session, Workflow, OperationLock );

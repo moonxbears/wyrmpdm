@@ -314,6 +314,15 @@ public sealed partial class HackFileManagerView
 		ClearFilterButton.Visibility = Visibility.Collapsed;
 	}
 
+	private void FolderFilterBox_KeyDown( object sender, KeyRoutedEventArgs e )
+	{
+		if( e.Key == Windows.System.VirtualKey.Escape && !string.IsNullOrEmpty( FolderFilterBox.Text ) )
+		{
+			e.Handled = true;
+			ClearFilterButton_Click( sender, e );
+		}
+	}
+
 	private void HandleTreeSelectionChanged( TreeView sender, TreeViewSelectionChangedEventArgs args )
 	{
 		try
@@ -483,8 +492,6 @@ public sealed partial class HackFileManagerView
 			_locateTargetNode = node;
 
 			bool changedFolder = !ReferenceEquals( LastSelectedNode, node );
-			foreach( TreeViewNode root in OdooDirectoryTree.RootNodes )
-				root.IsExpanded = false;
 			if( changedFolder )
 			{
 				SelectDirectory( node );

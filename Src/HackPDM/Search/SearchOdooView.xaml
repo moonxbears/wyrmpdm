@@ -69,6 +69,7 @@
 								SelectedItem="{x:Bind ViewModel.SelectedComparer, Mode=TwoWay}"
 								Style="{StaticResource HackOutlinedComboBoxStyle}" />
 							<TextBox
+								x:Name="FullFileNameBox"
 								Grid.Column="1"
 								HorizontalAlignment="Stretch"
 								Header="Filename"
@@ -334,6 +335,7 @@
 					ToolTipService.ToolTip="Filename match operator" />
 
 				<TextBox
+					x:Name="MiniFileNameBox"
 					Grid.Column="1"
 					HorizontalAlignment="Stretch"
 					VerticalAlignment="Center"

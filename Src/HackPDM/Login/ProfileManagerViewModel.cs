@@ -96,12 +96,12 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 
 	[ObservableProperty]
 	[NotifyPropertyChangedFor( nameof( IsBusy ), nameof( IsIdle ), nameof( CanMutateSession ), nameof( LoginButtonText ) )]
-	[NotifyCanExecuteChangedFor( nameof( LoginCommand ), nameof( LogoutCommand ), nameof( LoadProfileCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( LoginCommand ), nameof( LogoutCommand ), nameof( LoadProfileCommand ), nameof( CancelOperationCommand ) )]
 	public partial bool IsLoggingIn { get; set; }
 
 	[ObservableProperty]
 	[NotifyPropertyChangedFor( nameof( IsBusy ), nameof( IsIdle ), nameof( CanMutateSession ), nameof( TestConnectionButtonText ) )]
-	[NotifyCanExecuteChangedFor( nameof( LoginCommand ), nameof( LogoutCommand ), nameof( LoadProfileCommand ) )]
+	[NotifyCanExecuteChangedFor( nameof( LoginCommand ), nameof( LogoutCommand ), nameof( LoadProfileCommand ), nameof( CancelOperationCommand ) )]
 	public partial bool IsTestingConnection { get; set; }
 
 	[ObservableProperty] public partial string LoginStatusText { get; set; } = string.Empty;
@@ -184,6 +184,9 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		HasBanner = false;
 		ShowOpenConfigurationsAction = false;
 	}
+
+	[RelayCommand( CanExecute = nameof( IsBusy ) )]
+	private void CancelOperation() => CtsHelper.CancelAndDispose( ref _operationCts );
 
 	[RelayCommand]
 	private async Task TestConnectionAsync()
@@ -506,7 +509,7 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		lock( InitGate )
 		{
 			myGen = ++_initGeneration;
-			initTask = _inflightInitTask = Task.Run( () => OdooDefaults.Instance.InitializeAsync( stageProgress ) );
+			initTask = _inflightInitTask = Task.Run( () => OdooDefaults.Instance.InitializeAsync( stageProgress, token ), token );
 		}
 
 		try

@@ -237,7 +237,10 @@
 							ToolTipService.ToolTip="Show or hide folder tree panel">
 							<FontIcon FontSize="18" Glyph="&#xE700;" />
 							<ut:ControlExtensions.AlternateContent>
-								<FontIcon FontSize="18" Glyph="&#xE700;" />
+								<FontIcon
+									FontSize="18"
+									Foreground="{ThemeResource PrimaryBrush}"
+									Glyph="&#xE700;" />
 							</ut:ControlExtensions.AlternateContent>
 						</ToggleButton>
 						<Button
@@ -440,6 +443,7 @@
 						<TextBox
 							x:Name="FolderFilterBox"
 							Grid.Column="0"
+							KeyDown="FolderFilterBox_KeyDown"
 							PlaceholderText="Filter folders…"
 							Style="{StaticResource OutlinedTextBoxStyle}"
 							TextChanged="FolderFilterBox_TextChanged">
@@ -720,7 +724,7 @@
 										Padding="14,3,6,3"
 										BorderBrush="{ThemeResource OutlineVariantBrush}"
 										BorderThickness="0,0,0,1">
-										<Grid ColumnSpacing="8">
+										<Grid x:Name="GroupedSortHeaderGrid" ColumnSpacing="8">
 											<Grid.Resources>
 												<Style BasedOn="{StaticResource GroupedSortColumnButtonStyle}" TargetType="Button" />
 											</Grid.Resources>
@@ -1076,7 +1080,8 @@
 										HorizontalAlignment="Center"
 										FontSize="32"
 										Foreground="{ThemeResource OnSurfaceVariantBrush}"
-										Glyph="&#xE8B9;" />
+										Glyph="&#xE8B9;"
+										Visibility="{x:Bind ViewModel.IsPreviewBusy, Mode=OneWay, Converter={StaticResource BoolToVisibility}, ConverterParameter=Invert}" />
 									<TextBlock
 										HorizontalAlignment="Center"
 										Style="{StaticResource BodySmall}"

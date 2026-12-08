@@ -99,6 +99,7 @@ public sealed class ThemeService
 	private bool PresetApplies => ThemeRules.PresetApplies( Palette, _startupDark );
 
 	public event Action? ThemeChanged;
+	public event Action? BranchLinesChanged;
 
 	public static ThemeSettings ReadSavedSettings()
 		=> ReadSavedSection( static cfg => cfg.Theme, "saved theme; falling back to defaults" );
@@ -205,13 +206,14 @@ public sealed class ThemeService
 			UIStorage.GlobalData.Theme.ShowTreeBranchLines = show;
 		}
 		if( changed )
-			ThemeChanged?.Invoke();
+			BranchLinesChanged?.Invoke();
 	}
 
+	public IReadOnlyDictionary<string, uint> GetEffectiveScheme()
+		=> ThemeRules.EffectiveScheme( ThemePresets.Palette( Palette ), _settings.OverridesFor( IsDarkActive ) );
+
 	public ArgbColor? GetColor( string key )
-		=> MaterialRoles.IsRole( key )
-			? ArgbColor.FromPacked( ThemeRules.EffectiveScheme( ThemePresets.Palette( Palette ), _settings.OverridesFor( IsDarkActive ) )[ key ] )
-			: null;
+		=> MaterialRoles.IsRole( key ) ? ArgbColor.FromPacked( GetEffectiveScheme()[ key ] ) : null;
 
 	public bool IsOverridden( string key ) => _settings.OverridesFor( IsDarkActive ).ContainsKey( key );
 
@@ -220,7 +222,6 @@ public sealed class ThemeService
 		if( NeedsRestart || !MaterialRoles.IsRole( key ) )
 			return;
 		_settings.OverridesFor( _startupDark )[ key ] = color.ToString();
-		ApplyScheme();
 		ScheduleCoalescedThemeChanged();
 	}
 
@@ -400,19 +401,19 @@ public sealed class ThemeService
 			if( binding.ThemeDictionary is { } td )
 			{
 				foreach( var (role, colorKey) in binding.ColorEntries )
-					td[ colorKey ] = UiColors.ToUiColor( scheme[ role ] );
+					SetColorIfChanged( td, colorKey, scheme[ role ] );
 				foreach( var (role, brush) in binding.RoleBrushes )
-					brush.Color = UiColors.ToUiColor( scheme[ role ] );
+					SetBrushColor( brush, scheme[ role ] );
 				foreach( var (key, brush) in binding.FluentBrushes )
 				{
 					if( fluentBrushes.TryGetValue( key, out uint argb ) )
-						brush.Color = UiColors.ToUiColor( argb );
+						SetBrushColor( brush, argb );
 				}
 			}
 			if( binding.OverrideDictionary is { } od )
 			{
 				foreach( var (role, colorKey) in NonAppMaterialColorKeys )
-					od[ colorKey ] = UiColors.ToUiColor( scheme[ role ] );
+					SetColorIfChanged( od, colorKey, scheme[ role ] );
 			}
 		}
 	}
@@ -641,6 +642,7 @@ public sealed class ThemeService
 		if( !_themeChangePending )
 			return;
 		_themeChangePending = false;
+		ApplyScheme();
 		UpdateDerivedBrushes( updatePanel: false );
 		ApplyToRoots( applyMode: false );
 		ThemeChanged?.Invoke();
@@ -738,6 +740,20 @@ public sealed class ThemeService
 	private static void RecolorIn( ResourceDictionary dict, string key, uint argb )
 	{
 		if( dict.TryGetValue( key, out object? val ) && val is SolidColorBrush brush )
-			brush.Color = UiColors.ToUiColor( argb );
+			SetBrushColor( brush, argb );
+	}
+
+	private static void SetBrushColor( SolidColorBrush brush, uint argb )
+	{
+		Color next = UiColors.ToUiColor( argb );
+		if( brush.Color != next )
+			brush.Color = next;
+	}
+
+	private static void SetColorIfChanged( ResourceDictionary dict, string key, uint argb )
+	{
+		Color next = UiColors.ToUiColor( argb );
+		if( !dict.TryGetValue( key, out object? cur ) || cur is not Color c || c != next )
+			dict[ key ] = next;
 	}
 }

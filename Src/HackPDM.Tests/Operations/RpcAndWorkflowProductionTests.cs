@@ -599,15 +599,15 @@ public sealed class RpcAndWorkflowProductionTests
 	public async Task EntryDetailsService_And_DirectoryTreeService_LoadExpectedData()
 	{
 		await using OdooTestHost host = OdooMock.Create()
-			.On( HpEntry.ModelName, "related_browse", call => call.Args[ 6 ].GetString() == "version_ids"
-				? (object[])[ new
+			.On( HpEntry.ModelName, "related_browse", call => call.Args[ 6 ].GetString() switch
+			{
+				"version_ids" => (object[])[ new { id = 200, create_uid = OdooRows.M2O( 10, "Alice" ), file_size = 100 } ],
+				"version_ids.version_property_ids" => (object[])[ new
 				{
-					id = 200, create_uid = OdooRows.M2O( 10, "Alice" ),
-					file_size = 100, version_property_ids = new[] { 300 },
-				} ]
-				: Array.Empty<object>() )
-			.OnRows( HpVersionProperty.ModelName, "read",
-				new { id = 300, version_id = 200, prop_id = 1, prop_name = "Mass", number_value = 0.0, yesno_value = false } )
+					id = 300, version_id = 200, prop_id = 1, prop_name = "Mass", number_value = 0.0, yesno_value = false,
+				} ],
+				_ => Array.Empty<object>(),
+			} )
 			.On( HpDirectory.ModelName, "get_children_directories_by_id",
 				OdooRows.DirNode( 1, "root", new() { [ "RemoteOnly" ] = OdooRows.DirNode( 2, "RemoteOnly" ) } ) )
 			.Host().WithLookups( new OdooLookupCache
@@ -823,9 +823,12 @@ public sealed class RpcAndWorkflowProductionTests
 			.On( HpEntry.ModelName, "related_browse", call =>
 			{
 				ExtractFields( call );
-				return call.Args[ 6 ].GetString() == "version_ids"
-					? (object[])[ new { id = 200, create_uid = OdooRows.M2O( 10, "Alice" ), file_size = 178_000_000, version_property_ids = Array.Empty<int>() } ]
-					: [ new { id = 200, name = "big.sldasm", file_size = 178_000_000 } ];
+				return call.Args[ 6 ].GetString() switch
+				{
+					"version_ids" => (object[])[ new { id = 200, create_uid = OdooRows.M2O( 10, "Alice" ), file_size = 178_000_000 } ],
+					"version_ids.version_property_ids" => Array.Empty<object>(),
+					_ => [ new { id = 200, name = "big.sldasm", file_size = 178_000_000 } ],
+				};
 			} )
 			.On( HpVersion.ModelName, "related_browse", call =>
 			{
@@ -856,6 +859,8 @@ public sealed class RpcAndWorkflowProductionTests
 			Assert.NotEmpty( fields );
 			Assert.DoesNotContain( nameof( HpVersion.file_contents ), fields );
 			Assert.DoesNotContain( nameof( HpVersion.preview_image ), fields );
+			Assert.DoesNotContain( nameof( HpVersion.parent_ids ), fields );
+			Assert.DoesNotContain( nameof( HpVersion.child_ids ), fields );
 		}
 	}
 }
