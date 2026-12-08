@@ -52,5 +52,15 @@
 			ToolTipService.ToolTip="Return to Main Window">
 			<FontIcon FontSize="16" Foreground="{ThemeResource OnSurfaceInverseBrush}" Glyph="&#xE73F;" />
 		</Button>
+
+		<Border
+			x:Name="PipLockOverlay"
+			Grid.Row="1"
+			Background="{ThemeResource HackUiLockScrimBrush}"
+			IsHitTestVisible="True"
+			PointerPressed="OnLockOverlayPointer"
+			PointerWheelChanged="OnLockOverlayPointer"
+			RightTapped="OnLockOverlayRightTapped"
+			Visibility="Collapsed" />
 	</Grid>
 </Window>

@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using HackPDM.Core.Configuration;
+using HackPDM.Core.Services;
 using HackPDM.Core.Theming;
 
 namespace HackPDM.Storage;
@@ -322,11 +323,8 @@ internal sealed class AppSettingsBackend(
 		}
 		if( debounceToCancel is not null )
 		{
-			try
-			{
-				debounceToCancel.Cancel();
-			}
-			catch( ObjectDisposedException ) { }
+			debounceToCancel.Cancel();
+			debounceToCancel.Dispose();
 		}
 	}
 
@@ -384,20 +382,20 @@ internal sealed class AppSettingsBackend(
 			}
 			try
 			{
-				await Task.Delay( waitMs, cts.Token ).ConfigureAwait( false );
-			}
-			catch( OperationCanceledException )
-			{
-				return;
+				if( !await AsyncDelay.WaitAsync( waitMs, cts.Token ).ConfigureAwait( false ) )
+					return;
 			}
 			finally
 			{
+				bool shouldDispose;
 				lock( _saveGate )
 				{
-					if( ReferenceEquals( _debounceCts, cts ) )
+					shouldDispose = ReferenceEquals( _debounceCts, cts );
+					if( shouldDispose )
 						_debounceCts = null;
 				}
-				cts.Dispose();
+				if( shouldDispose )
+					cts.Dispose();
 			}
 		}
 	}

@@ -24,9 +24,9 @@ namespace HackPDM.FileManager;
 
 public sealed partial class HackFileManagerView
 {
-	private const int GroupedInitialSeedCount = 3;
-	private const int GroupedSliceSize = 3;
-	private const int GroupedSliceBudgetMs = 3;
+	private const int GroupedInitialSeedCount = 16;
+	private const int GroupedSliceSize = 24;
+	private const int GroupedSliceBudgetMs = 4;
 	private const int SelectionDetailsDebounceMs = 50;
 
 	private readonly RangeObservableCollection<object> _groupedItems = [];
@@ -318,9 +318,14 @@ public sealed partial class HackFileManagerView
 		if( args.ItemContainer is not Control container )
 			return;
 		if( !args.InRecycleQueue && args.Item is EntryRow entry && StatusBrushes.ForTableRow( entry.Status ) is { } brush )
-			container.Background = brush;
-		else
+		{
+			if( !ReferenceEquals( container.Background, brush ) )
+				container.Background = brush;
+		}
+		else if( container.ReadLocalValue( Control.BackgroundProperty ) != DependencyProperty.UnsetValue )
+		{
 			container.ClearValue( Control.BackgroundProperty );
+		}
 	}
 
 	private void GroupedEntryList_ContainerContentChanging( ListViewBase sender, ContainerContentChangingEventArgs args )
@@ -330,7 +335,8 @@ public sealed partial class HackFileManagerView
 		if( args.InRecycleQueue )
 		{
 			_realizedGroupedContainers.Remove( container );
-			container.ClearValue( Control.BackgroundProperty );
+			if( container.ReadLocalValue( Control.BackgroundProperty ) != DependencyProperty.UnsetValue )
+				container.ClearValue( Control.BackgroundProperty );
 			return;
 		}
 		_realizedGroupedContainers.Add( container );
@@ -349,9 +355,14 @@ public sealed partial class HackFileManagerView
 	private void ApplyGroupedRowBackground( Control container, EntryRow? row, SolidColorBrush alternateBrush )
 	{
 		if( row is not null && _alternateGroupedRows.Contains( row ) )
-			container.Background = alternateBrush;
-		else
+		{
+			if( !ReferenceEquals( container.Background, alternateBrush ) )
+				container.Background = alternateBrush;
+		}
+		else if( container.ReadLocalValue( Control.BackgroundProperty ) != DependencyProperty.UnsetValue )
+		{
 			container.ClearValue( Control.BackgroundProperty );
+		}
 	}
 
 	private void OnLiveBatchApplying( bool applying ) => _suppressEntrySelectionSync = applying;
@@ -437,16 +448,21 @@ public sealed partial class HackFileManagerView
 
 		try
 		{
-			(List<EntryGroupHeader> groups, List<object> flat, HashSet<EntryRow> alternateRows) = await Task.Run( () =>
+			var builtResult = await Task.Run( () =>
 			{
-				token.ThrowIfCancellationRequested();
+				if( token.IsCancellationRequested )
+					return ((List<EntryGroupHeader> Groups, List<object> Flat, HashSet<EntryRow> AlternateRows)?)null;
 				List<EntryGroupHeader> built = EntryListGrouping.BuildGroups(
 					entriesSnapshot, groupKey, collapsedSnapshot, defaultCollapsed, expandedSnapshot );
-				token.ThrowIfCancellationRequested();
+				if( token.IsCancellationRequested )
+					return null;
 				return (built, EntryListGrouping.FlattenVisible( built ), EntryListGrouping.CollectAlternateRows( built ));
-			}, token );
+			} );
 
-			if( _left || token.IsCancellationRequested || !ReferenceEquals( ViewModel.ActiveGroupKey, groupKey ) )
+			if( builtResult is not var (groups, flat, alternateRows)
+				|| _left
+				|| token.IsCancellationRequested
+				|| !ReferenceEquals( ViewModel.ActiveGroupKey, groupKey ) )
 				return;
 
 			_groups = groups;

@@ -407,14 +407,16 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 			async ( token, _ ) =>
 			{
 				IsEntriesLoading = true;
-				if( debounce )
-					await Task.Delay( EntriesDebounceMs, token );
+				if( debounce && !await CtsHelper.DelayAsync( EntriesDebounceMs, token ) )
+					return;
 				if( !IsActive( token ) )
 					return;
 
-				Result<IReadOnlyList<RemoteEntryDto>> rows = await Task.Run(
-					() => HpDirectory.GetEntriesAsync( id, token: token ), token );
-				if( !IsActive( token ) )
+				Result<IReadOnlyList<RemoteEntryDto>>? rowsResult = await Task.Run<Result<IReadOnlyList<RemoteEntryDto>>?>( async () =>
+					token.IsCancellationRequested
+						? null
+						: await HpDirectory.GetEntriesAsync( id, token: token ).ConfigureAwait( false ) );
+				if( rowsResult is not { } rows || !IsActive( token ) )
 					return;
 				if( !rows.Ok )
 				{
@@ -429,9 +431,14 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 						.OrderBy( static r => r.Name, StringComparer.OrdinalIgnoreCase )
 						.Select( static r => new GraphEntryItem( r.Id, r.Name ) )
 				];
+#if WINDOWS
+				Entries.ReplaceAll( items );
+				bool applied = true;
+#else
 				bool applied = await Entries.ReplaceSlicedAsync(
-					items, initialSeedCount: 10, sliceSize: 12, sliceBudgetMs: 8,
+					items, initialSeedCount: 16, sliceSize: 32, sliceBudgetMs: 6,
 					shouldContinue: () => IsActive( token ), token: token );
+#endif
 				if( applied )
 					EntryCountText = Entries.Count == 1 ? "1 file" : $"{Entries.Count} files";
 			},
@@ -462,8 +469,8 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 			OpSlot.Graph,
 			async ( token, _ ) =>
 			{
-				if( debounce )
-					await Task.Delay( GraphDebounceMs, token );
+				if( debounce && !await CtsHelper.DelayAsync( GraphDebounceMs, token ) )
+					return;
 				if( !IsActive( token ) )
 					return;
 
@@ -481,9 +488,9 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 				}
 
 				DependencyGraph loaded = graphResult.Value!;
-				var result = await FilterAndArrangeAsync(
+				var arranged = await FilterAndArrangeAsync(
 					loaded, direction, Limits, _pathTargets, reindex: true, () => IsActive( token ), token );
-				if( !IsActive( token ) )
+				if( arranged is not { } result || !IsActive( token ) )
 					return;
 
 				GraphErrorText = null;
@@ -521,9 +528,10 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 			OpSlot.ThemeLayout,
 			async ( token, _ ) =>
 			{
-				GraphLayoutResult arranged = await Task.Run(
-					() => GraphLayout.Arrange( shown, dir, next.Form.Layout ), token );
-				return IsActive( token )
+				GraphLayoutResult? arranged = await Task.Run( () =>
+					token.IsCancellationRequested ? null : GraphLayout.Arrange( shown, dir, next.Form.Layout ) );
+				return arranged is not null
+					&& IsActive( token )
 					&& gen == Volatile.Read( ref _themeGeneration )
 					&& ReferenceEquals( _graph, snapshot )
 					&& ReferenceEquals( _shown, shown )
@@ -544,20 +552,20 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 			OpSlot.FilterLayout,
 			async ( token, _ ) =>
 			{
-				if( debounce )
-					await Task.Delay( LimitsDebounceMs, token );
+				if( debounce && !await CtsHelper.DelayAsync( LimitsDebounceMs, token ) )
+					return;
 				if( !IsActive( token ) || !ReferenceEquals( _graph, snapshot ) )
 					return;
-				var result = await FilterAndArrangeAsync(
+				var arranged = await FilterAndArrangeAsync(
 					snapshot, Direction, Limits, _pathTargets, needsIndex,
 					() => IsActive( token ) && ReferenceEquals( _graph, snapshot ), token );
-				if( IsActive( token ) && ReferenceEquals( _graph, snapshot ) )
+				if( arranged is { } result && IsActive( token ) && ReferenceEquals( _graph, snapshot ) )
 					CommitFilteredGraph( result.Filtered, result.Indexed, result.Arranged, result.Theme, persistAndUpdateHint: false );
 			},
 			"Filtering dependency graph failed" );
 	}
 
-	private async Task<(FilteredGraph Filtered, GraphLayoutResult Arranged, GraphTheme Theme, GraphIndex? Indexed)>
+	private async Task<(FilteredGraph Filtered, GraphLayoutResult Arranged, GraphTheme Theme, GraphIndex? Indexed)?>
 		FilterAndArrangeAsync(
 			DependencyGraph source,
 			GraphDirection dir,
@@ -568,19 +576,27 @@ public sealed partial class DependencyGraphViewModel : ObservableObject, IDispos
 			CancellationToken token )
 	{
 		GraphTheme arrangeTheme = _currentTheme;
-		var (filtered, arranged, indexed) = await Task.Run( () =>
+		var initial = await Task.Run( () =>
 		{
+			if( token.IsCancellationRequested )
+				return ((FilteredGraph Filtered, GraphLayoutResult Arranged, GraphIndex? Indexed)?)null;
 			FilteredGraph f = GraphFilter.Apply( source, dir, limits, targets );
 			GraphLayoutResult a = GraphLayout.Arrange( f.Graph, dir, arrangeTheme.Form.Layout );
 			GraphIndex? idx = reindex ? GraphViewRules.IndexGraph( source ) : null;
 			return (f, a, idx);
-		}, token );
+		} );
+		if( initial is not var (filtered, arranged, indexed) || token.IsCancellationRequested )
+			return null;
 
 		GraphTheme finalTheme = _currentTheme;
 		while( canContinue() && GraphViewRules.NeedsLayoutRearrange( arrangeTheme.Form.Layout, finalTheme.Form.Layout ) )
 		{
 			arrangeTheme = finalTheme;
-			arranged = await Task.Run( () => GraphLayout.Arrange( filtered.Graph, dir, arrangeTheme.Form.Layout ), token );
+			GraphLayoutResult? rearranged = await Task.Run( () =>
+				token.IsCancellationRequested ? null : GraphLayout.Arrange( filtered.Graph, dir, arrangeTheme.Form.Layout ) );
+			if( rearranged is null || token.IsCancellationRequested )
+				return null;
+			arranged = rearranged;
 			finalTheme = _currentTheme;
 		}
 		return (filtered, arranged, GraphViewRules.ResolveFinalRenderTheme( arrangeTheme, _currentTheme ), indexed);

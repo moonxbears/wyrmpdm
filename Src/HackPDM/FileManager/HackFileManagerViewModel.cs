@@ -26,9 +26,9 @@ namespace HackPDM.FileManager;
 public sealed partial class HackFileManagerViewModel : OperationViewModel
 {
 	private const int SettingsSaveDebounceMs = 300;
-	private const int EntryInitialSeedCount = 3;
-	private const int EntrySliceSize = 2;
-	private const int EntrySliceBudgetMs = 3;
+	private const int EntryInitialSeedCount = 16;
+	private const int EntrySliceSize = 24;
+	private const int EntrySliceBudgetMs = 4;
 	private static readonly Func<EntryRow, IComparable?> GroupByStatus = static row => row.Status;
 
 	private readonly FileManagerState _state;
@@ -352,13 +352,14 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		DirectoryNode root, string query, CancellationToken token = default )
 		=> Task.Run( () =>
 		{
-			token.ThrowIfCancellationRequested();
+			if( token.IsCancellationRequested )
+				return (null, 0, 0);
 			lock( _treeLock )
 			{
 				HashSet<string> expandedSnapshot = new( _state.ExpandedPaths, StringComparer.OrdinalIgnoreCase );
-				return TreeRules.FilterAndBuildPlan( root, query, expandedSnapshot, token );
+				return TreeRules.TryFilterAndBuildPlan( root, query, expandedSnapshot, token );
 			}
-		}, token );
+		} );
 
 	public (IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? Activate()
 	{
@@ -496,8 +497,14 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 					} );
 					DirectoryNode? root = !nextFromServer && HasKeptTree
 						? _state.Tree
-						: await Task.Run( () => _directoryTree.LoadAsync( progress, token ), token );
-					token.ThrowIfCancellationRequested();
+						: token.IsCancellationRequested
+							? null
+							: await Task.Run<DirectoryNode?>( async () =>
+								token.IsCancellationRequested
+									? null
+									: await _directoryTree.LoadAsync( progress, token ).ConfigureAwait( false ) );
+					if( token.IsCancellationRequested )
+						return;
 					if( root is not null && !ReferenceEquals( root, _state.Tree ) )
 						_state.TreeRefreshed( root );
 					if( root is not null && !IsDisposed && TreeLoaded is { } handler )
@@ -597,19 +604,21 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 					EntriesLoadingPercent = Math.Clamp( p.Completed * 100.0 / p.Total, 0, 100 );
 			} );
 
-			result = await Task.Run(
-				() => _entryList.LoadAsync(
-					directory.DirectoryId, directory.TreePath, includeDeleted,
-					filterUnknownTypes: true, progress, linkedToken ),
-				linkedToken );
-			linkedToken.ThrowIfCancellationRequested();
+			result = await Task.Run<EntryListResult?>( async () =>
+				linkedToken.IsCancellationRequested
+					? null
+					: await _entryList.LoadAsync(
+						directory.DirectoryId, directory.TreePath, includeDeleted,
+						filterUnknownTypes: true, progress, linkedToken ).ConfigureAwait( false ) );
+			if( result is null || linkedToken.IsCancellationRequested )
+				return;
 			_state.RememberEntries( directory.TreePath, includeDeleted, result );
 		}
 
 		(string Field, bool Descending)? sort = _state.Sort;
-		PreparedEntriesPresentation prepared = await Task.Run( () => EntryListRules.PreparePresentation( result, sort ), linkedToken );
-		linkedToken.ThrowIfCancellationRequested();
-		if( IsDisposed || generation != Volatile.Read( ref _entriesLoadGeneration ) )
+		PreparedEntriesPresentation? prepared = await Task.Run( () =>
+			linkedToken.IsCancellationRequested ? null : EntryListRules.PreparePresentation( result, sort ) );
+		if( prepared is null || linkedToken.IsCancellationRequested || IsDisposed || generation != Volatile.Read( ref _entriesLoadGeneration ) )
 			return;
 
 		await ApplyEntriesSlicedAsync( prepared.Rows, generation, linkedToken );
@@ -678,8 +687,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 		return RunSlotLoadAsync( ref _sortCancellation, async token =>
 		{
-			List<EntryRow> sorted = await Task.Run( () => EntryListRules.SortRows( snapshot, key!, descending ), token );
-			if( IsDisposed || token.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) )
+			List<EntryRow>? sorted = await Task.Run( () =>
+				token.IsCancellationRequested ? null : EntryListRules.SortRows( snapshot, key!, descending ) );
+			if( sorted is null || IsDisposed || token.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) )
 				return;
 
 			LiveBatchApplying?.Invoke( true );
@@ -840,10 +850,13 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	private Task ApplyEntriesSlicedAsync( List<EntryRow> rows, int generation, CancellationToken token )
 	{
 #if WINDOWS
-		return Entries.ReplaceSlicedAsync(
-			rows, EntryInitialSeedCount, EntrySliceSize, EntrySliceBudgetMs,
-			shouldContinue: () => !IsDisposed && generation == Volatile.Read( ref _entriesLoadGeneration ),
-			token: token );
+		token.ThrowIfCancellationRequested();
+		if( IsDisposed || generation != Volatile.Read( ref _entriesLoadGeneration ) )
+			return Task.CompletedTask;
+		// On WinUI 3, TableView virtualizes rows via ItemsStackPanel (~1.5 viewport buffer) and CollectionView
+		// groups in a single O(N) pass on Reset, avoiding hundreds of per-item Add notifications and layout jumps.
+		Entries.ReplaceAll( rows );
+		return Task.CompletedTask;
 #else
 		CtsHelper.CancelAndDispose( ref _flatSyncCancellation );
 		Entries.ReplaceAll( rows );
@@ -865,8 +878,8 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		int generation,
 		CancellationToken token )
 	{
-		if( localPending.Count > 0 || remotePending.Count > 0 )
-			await UiDispatcher.YieldSliceAsync( token );
+		if( ( localPending.Count > 0 || remotePending.Count > 0 ) && !await UiDispatcher.TryYieldSliceAsync( token ) )
+			return;
 		Func<bool> isCurrent = () => !IsDisposed && generation == Volatile.Read( ref _entriesLoadGeneration );
 		bool localDone = await LocalChanges.ReplaceSlicedAsync(
 			localPending, EntrySliceSize, EntrySliceSize, EntrySliceBudgetMs, isCurrent, token: token );

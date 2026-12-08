@@ -34,6 +34,8 @@ public sealed partial class TreeData : ObservableObject
 	private static readonly bool[] EmptyContinuations = [];
 
 	private string? _cachedFullPath;
+	private string? _cachedTooltipText;
+	private int _cachedTooltipSubfolderCount = -1;
 
 	[ObservableProperty]
 	[NotifyPropertyChangedFor( nameof( NameFontWeight ) )]
@@ -95,8 +97,18 @@ public sealed partial class TreeData : ObservableObject
 		_ => "Synced",
 	};
 
-	public string TooltipText =>
-		$"{FullPath ?? Name}\n{OriginLabel}{( SubfolderCount > 0 ? $" · {SubfolderCount} subfolder{( SubfolderCount == 1 ? "" : "s" )}" : "" )}";
+	public string TooltipText
+	{
+		get
+		{
+			int count = SubfolderCount;
+			if( _cachedTooltipText is not null && _cachedTooltipSubfolderCount == count )
+				return _cachedTooltipText;
+			_cachedTooltipSubfolderCount = count;
+			return _cachedTooltipText =
+				$"{FullPath ?? Name}\n{OriginLabel}{( count > 0 ? $" · {count} subfolder{( count == 1 ? "" : "s" )}" : "" )}";
+		}
+	}
 
 	public bool IsExpanded
 	{
@@ -113,6 +125,7 @@ public sealed partial class TreeData : ObservableObject
 	internal void InvalidateFullPathCache()
 	{
 		_cachedFullPath = null;
+		_cachedTooltipText = null;
 		if( Node is not { Children.Count: > 0 } node )
 			return;
 		for( int i = 0; i < node.Children.Count; i++ )
@@ -125,6 +138,7 @@ public sealed partial class TreeData : ObservableObject
 		IsLastSibling = isLastSibling;
 		AncestorContinuations = ancestorContinuations;
 		_cachedFullPath = fullPath;
+		_cachedTooltipText = null;
 		BranchRevision++;
 	}
 
@@ -270,7 +284,8 @@ internal static class DirectoryTreeBuilder
 	{
 		ArgumentNullException.ThrowIfNull( tree );
 		ArgumentNullException.ThrowIfNull( plan );
-		token.ThrowIfCancellationRequested();
+		if( token.IsCancellationRequested )
+			return;
 
 		TreeViewNode rootNode = CreateNodeFromPlan( tree, plan );
 		if( plan.Children.Count > 0 )
@@ -282,7 +297,8 @@ internal static class DirectoryTreeBuilder
 
 			while( stack.Count > 0 )
 			{
-				token.ThrowIfCancellationRequested();
+				if( token.IsCancellationRequested )
+					return;
 				var (currentPlan, currentUi) = stack.Pop();
 				for( int i = 0; i < currentPlan.Children.Count; i++ )
 				{
@@ -299,8 +315,8 @@ internal static class DirectoryTreeBuilder
 						opsInSlice = 0;
 						if( sw.ElapsedMilliseconds >= sliceBudgetMs )
 						{
-							await UiDispatcher.YieldSliceAsync( token );
-							token.ThrowIfCancellationRequested();
+							if( !await UiDispatcher.TryYieldSliceAsync( token ) )
+								return;
 							sw.Restart();
 						}
 					}
@@ -311,7 +327,8 @@ internal static class DirectoryTreeBuilder
 				rootNode.IsExpanded = true;
 		}
 
-		token.ThrowIfCancellationRequested();
+		if( token.IsCancellationRequested )
+			return;
 		tree.RootNodes.Clear();
 		tree.RootNodes.Add( rootNode );
 	}

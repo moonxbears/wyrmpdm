@@ -42,7 +42,19 @@ internal static class TreeRules
 		ArgumentNullException.ThrowIfNull( root );
 		return BuildNode(
 			root, parentPath: null, depth: 0, siblingIndex: 0, isLastSibling: true,
-			EmptyContinuations, expandedPaths, expandAll, token );
+			EmptyContinuations, expandedPaths, expandAll, token, throwOnCancel: true )!;
+	}
+
+	public static TreePlanNode? TryBuildPlan(
+		DirectoryNode root,
+		IReadOnlySet<string>? expandedPaths = null,
+		bool expandAll = false,
+		CancellationToken token = default )
+	{
+		ArgumentNullException.ThrowIfNull( root );
+		return BuildNode(
+			root, parentPath: null, depth: 0, siblingIndex: 0, isLastSibling: true,
+			EmptyContinuations, expandedPaths, expandAll, token, throwOnCancel: false );
 	}
 
 	public static (TreePlanNode? Plan, int ShownCount, int TotalCount) FilterAndBuildPlan(
@@ -65,6 +77,29 @@ internal static class TreeRules
 
 		token.ThrowIfCancellationRequested();
 		return (BuildPlan( filtered, expandedPaths: null, expandAll: true, token ), filtered.CountRecursive(), totalCount);
+	}
+
+	public static (TreePlanNode? Plan, int ShownCount, int TotalCount) TryFilterAndBuildPlan(
+		DirectoryNode root,
+		string? query,
+		IReadOnlySet<string>? expandedPaths = null,
+		CancellationToken token = default )
+	{
+		ArgumentNullException.ThrowIfNull( root );
+		if( token.IsCancellationRequested )
+			return (null, 0, 0);
+
+		int totalCount = root.CountRecursive();
+		string term = query?.Trim() ?? string.Empty;
+		if( term.Length == 0 )
+			return (TryBuildPlan( root, expandedPaths, expandAll: false, token ), totalCount, totalCount);
+
+		DirectoryNode? filtered = root.Filter( term );
+		if( filtered is null || token.IsCancellationRequested )
+			return (null, 0, totalCount);
+
+		TreePlanNode? plan = TryBuildPlan( filtered, expandedPaths: null, expandAll: true, token );
+		return plan is null ? (null, 0, totalCount) : (plan, filtered.CountRecursive(), totalCount);
 	}
 
 	public static PlannedFolderOrigin ResolveOrigin( DirectoryNode node )
@@ -100,7 +135,7 @@ internal static class TreeRules
 		return current.FullPath;
 	}
 
-	private static TreePlanNode BuildNode(
+	private static TreePlanNode? BuildNode(
 		DirectoryNode node,
 		string? parentPath,
 		int depth,
@@ -109,9 +144,15 @@ internal static class TreeRules
 		bool[] ancestorContinuations,
 		IReadOnlySet<string>? expandedPaths,
 		bool expandAll,
-		CancellationToken token )
+		CancellationToken token,
+		bool throwOnCancel )
 	{
-		token.ThrowIfCancellationRequested();
+		if( token.IsCancellationRequested )
+		{
+			if( throwOnCancel )
+				token.ThrowIfCancellationRequested();
+			return null;
+		}
 		string fullPath = parentPath is null ? node.Name : $"{parentPath}\\{node.Name}";
 		int childCount = node.Children.Count;
 		TreePlanNode[] children = childCount > 0 ? new TreePlanNode[ childCount ] : [];
@@ -122,9 +163,12 @@ internal static class TreeRules
 			bool[] childContinuations = depth >= 1 ? [ .. ancestorContinuations, !isLastSibling ] : EmptyContinuations;
 			for( int i = 0; i < childCount; i++ )
 			{
-				children[ i ] = BuildNode(
+				TreePlanNode? child = BuildNode(
 					node.Children[ i ], fullPath, depth + 1, siblingIndex: i, isLastSibling: i == childCount - 1,
-					childContinuations, expandedPaths, expandAll, token );
+					childContinuations, expandedPaths, expandAll, token, throwOnCancel );
+				if( child is null )
+					return null;
+				children[ i ] = child;
 			}
 			isExpanded = expandAll || expandedPaths?.Contains( fullPath ) == true;
 		}

@@ -426,8 +426,7 @@ public sealed partial class NodeGraphView : Grid
 		{
 			while( index < pending.Count )
 			{
-				await UiDispatcher.YieldSliceAsync( token );
-				if( token.IsCancellationRequested || _overview || !ReferenceEquals( _nodes, expectedNodes ) )
+				if( !await UiDispatcher.TryYieldSliceAsync( token ) || _overview || !ReferenceEquals( _nodes, expectedNodes ) )
 					return;
 				RealizeSlice( pending, ref index, _realizedArea );
 			}
@@ -906,14 +905,8 @@ public sealed partial class NodeGraphView : Grid
 		Rect area,
 		CancellationToken token )
 	{
-		try
-		{
-			await Task.Delay( RasterDebounceMs, token );
-		}
-		catch( OperationCanceledException )
-		{
+		if( !await CtsHelper.DelayAsync( RasterDebounceMs, token ) )
 			return;
-		}
 
 		if( !ReferenceEquals( links, _links ) )
 			return;
@@ -954,8 +947,8 @@ public sealed partial class NodeGraphView : Grid
 	{
 		try
 		{
-			LinkRasterImage image = await Task.Run( render, token );
-			if( token.IsCancellationRequested || !ReferenceEquals( expectedLinks, _links ) )
+			LinkRasterImage? image = await Task.Run( () => token.IsCancellationRequested ? null : render() );
+			if( image is null || token.IsCancellationRequested || !ReferenceEquals( expectedLinks, _links ) )
 				return false;
 			Place( target, image, area );
 			return true;

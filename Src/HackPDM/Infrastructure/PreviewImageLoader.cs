@@ -6,12 +6,13 @@ using System.IO;
 
 using HackPDM.Core.Configuration;
 
+using Microsoft.UI.Xaml.Media.Imaging;
+
 using Windows.Storage;
 using Windows.Storage.FileProperties;
 #endif
 
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace HackPDM.Infrastructure;
 
@@ -39,9 +40,19 @@ public sealed class PreviewImageLoader : IPreviewImageLoader
 	{
 		if( token.IsCancellationRequested )
 			return null;
+#if WINDOWS
 		BitmapImage image = new() { DecodePixelWidth = MaxPreviewDecodePixels };
 		await BitmapImageLoader.LoadFromBytesAsync( image, bytes );
 		return token.IsCancellationRequested ? null : image;
+#else
+		BitmapImageLoader.DecodedBgraBitmap? decoded = await Task.Run( () =>
+			token.IsCancellationRequested
+				? null
+				: BitmapImageLoader.TryDecodeBgra( bytes, MaxPreviewDecodePixels ) );
+		return decoded is { } bmp && !token.IsCancellationRequested
+			? BitmapImageLoader.CreateWriteableBitmap( bmp )
+			: null;
+#endif
 	}
 
 	public ValueTask<ImageSource?> FromFileIconAsync( string? filePath, uint size = 512, CancellationToken token = default )

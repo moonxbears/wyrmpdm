@@ -72,8 +72,7 @@ public sealed partial class HackFileManagerView
 			long elapsed = Environment.TickCount64 - _lastTreeRebuildTick;
 			if( _fullTreeRoot is not null && elapsed < TreeRebuildCooldownMs && DispatcherQueue is not null )
 			{
-				await Task.Delay( (int)Math.Max( 10, TreeRebuildCooldownMs - elapsed ), token );
-				if( _left || token.IsCancellationRequested )
+				if( !await CtsHelper.DelayAsync( (int)Math.Max( 10, TreeRebuildCooldownMs - elapsed ), token ) || _left )
 					return;
 			}
 			_fullTreeRoot = root;
@@ -83,8 +82,8 @@ public sealed partial class HackFileManagerView
 	private Task RebuildDisplayedTreeAsync( string? filterText, int debounceMs )
 		=> RunTreeRebuildAsync( async token =>
 		{
-			if( debounceMs > 0 )
-				await Task.Delay( debounceMs, token );
+			if( debounceMs > 0 && !await CtsHelper.DelayAsync( debounceMs, token ) )
+				return;
 			if( !_left && !token.IsCancellationRequested )
 				await RebuildDisplayedTreeCoreAsync( filterText, token );
 		}, "Filtering directory tree" );
@@ -293,7 +292,6 @@ public sealed partial class HackFileManagerView
 
 	private void OnTreeViewItemLoaded( TreeViewItem item )
 	{
-		RowSizing.SetBaseFontSize( item, Math.Clamp( UIStorage.ColumnsInfo.FontSize, AccessibilitySettings.MinListFont, AccessibilitySettings.MaxListFont ) );
 		if( item.Content is Panel panel )
 			RemoveFolderBadges( panel );
 	}
@@ -340,7 +338,6 @@ public sealed partial class HackFileManagerView
 			}
 
 			SelectDirectory( node );
-			data.EnsureVisible( sender );
 			_ = LoadSelectedEntriesAsync( debounceMs: TreeSelectionDebounceMs );
 		}
 		catch( Exception ex )
@@ -434,8 +431,10 @@ public sealed partial class HackFileManagerView
 	{
 		try
 		{
-			if( debounceMs > 0 )
-				await Task.Delay( debounceMs, token );
+			if( debounceMs > 0 && !await CtsHelper.DelayAsync( debounceMs, token ) )
+				return;
+			if( _left || token.IsCancellationRequested )
+				return;
 			await ViewModel.LoadEntriesAsync( token );
 
 			bool restorePending = _restorePending;

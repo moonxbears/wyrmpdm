@@ -63,52 +63,68 @@
 			</Grid.RowDefinitions>
 
 			<!--  Primary Workspace Frame + Optional Side Search Drawer  -->
-			<Grid x:Name="MainAndSearchGrid" Grid.Row="0">
-				<Frame x:Name="NavFrame" />
+			<Grid Grid.Row="0">
+				<ContentControl
+					x:Name="MainUiLockHost"
+					IsTabStop="False"
+					PreviewKeyDown="MainUiLockHost_PreviewKeyDown"
+					Style="{StaticResource ShellDrawerHostStyle}">
+					<Grid x:Name="MainAndSearchGrid">
+						<Frame x:Name="NavFrame" />
 
-				<controls:PaneSplitter
-					x:Name="SearchSplitter"
-					DragCompleted="ShellSplitter_DragCompleted"
-					DragDelta="SearchSplitter_DragDelta"
-					Orientation="Vertical"
-					Visibility="Collapsed" />
+						<controls:PaneSplitter
+							x:Name="SearchSplitter"
+							DragCompleted="ShellSplitter_DragCompleted"
+							DragDelta="SearchSplitter_DragDelta"
+							Orientation="Vertical"
+							Visibility="Collapsed" />
 
-				<Border
-					x:Name="DockedSearchDrawer"
-					BorderThickness="1,0,0,0"
-					Style="{StaticResource ShellDrawerStyle}">
-					<Grid RowDefinitions="Auto,*">
-						<Border x:Name="SearchDrawerHeader" Grid.Row="0" Style="{StaticResource ShellDrawerHeaderStyle}">
-							<Grid ColumnDefinitions="*,Auto">
-								<StackPanel
-									Grid.Column="0"
-									VerticalAlignment="Center"
-									Orientation="Horizontal"
-									Spacing="6">
-									<FontIcon
-										x:Name="SearchDrawerIcon"
-										Glyph="&#xE721;"
-										Style="{StaticResource ShellDrawerIconStyle}" />
-									<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Search Vault" />
-								</StackPanel>
-								<StackPanel
-									x:Name="SearchHeaderActions"
-									Grid.Column="1"
-									Style="{StaticResource ShellIconBarStyle}" />
+						<Border
+							x:Name="DockedSearchDrawer"
+							BorderThickness="1,0,0,0"
+							Style="{StaticResource ShellDrawerStyle}">
+							<Grid RowDefinitions="Auto,*">
+								<Border x:Name="SearchDrawerHeader" Grid.Row="0" Style="{StaticResource ShellDrawerHeaderStyle}">
+									<Grid ColumnDefinitions="*,Auto">
+										<StackPanel
+											Grid.Column="0"
+											VerticalAlignment="Center"
+											Orientation="Horizontal"
+											Spacing="6">
+											<FontIcon
+												x:Name="SearchDrawerIcon"
+												Glyph="&#xE721;"
+												Style="{StaticResource ShellDrawerIconStyle}" />
+											<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Search Vault" />
+										</StackPanel>
+										<StackPanel
+											x:Name="SearchHeaderActions"
+											Grid.Column="1"
+											Style="{StaticResource ShellIconBarStyle}" />
+									</Grid>
+								</Border>
+								<Grid Grid.Row="1" ColumnDefinitions="*,Auto">
+									<ContentControl
+										x:Name="DockedSearchHost"
+										Grid.Column="0"
+										Style="{StaticResource ShellDrawerHostStyle}" />
+									<StackPanel
+										x:Name="MiniSearchHostActions"
+										Grid.Column="1"
+										Style="{StaticResource ShellMiniActionsStyle}" />
+								</Grid>
 							</Grid>
 						</Border>
-						<Grid Grid.Row="1" ColumnDefinitions="*,Auto">
-							<ContentControl
-								x:Name="DockedSearchHost"
-								Grid.Column="0"
-								Style="{StaticResource ShellDrawerHostStyle}" />
-							<StackPanel
-								x:Name="MiniSearchHostActions"
-								Grid.Column="1"
-								Style="{StaticResource ShellMiniActionsStyle}" />
-						</Grid>
 					</Grid>
-				</Border>
+				</ContentControl>
+				<Border
+					x:Name="MainUiLockOverlay"
+					Background="{ThemeResource HackUiLockScrimBrush}"
+					IsHitTestVisible="True"
+					PointerPressed="MainUiLockOverlay_SwallowPointer"
+					PointerWheelChanged="MainUiLockOverlay_SwallowPointer"
+					RightTapped="MainUiLockOverlay_SwallowRightTapped"
+					Visibility="Collapsed" />
 			</Grid>
 
 			<controls:PaneSplitter

@@ -292,8 +292,7 @@ public sealed class DialogService : IDialogService
 				bool minimal = spec.GetMinimal();
 				string activeKey = ActivePresetKey( minimal );
 
-				await UiDispatcher.YieldSliceAsync( token );
-				if( token.IsCancellationRequested || !CanOpen() )
+				if( !await UiDispatcher.TryYieldSliceAsync( token ) || !CanOpen() )
 					return;
 				if( _window is { } alreadyOpen )
 				{
@@ -306,8 +305,7 @@ public sealed class DialogService : IDialogService
 					page = spec.CreatePage();
 					CurrentPage = page;
 					CloseOpenPopups( page.XamlRoot );
-					await UiDispatcher.YieldSliceAsync( token );
-					if( token.IsCancellationRequested || !CanOpen() )
+					if( !await UiDispatcher.TryYieldSliceAsync( token ) || !CanOpen() )
 						return;
 				}
 				else
@@ -343,10 +341,7 @@ public sealed class DialogService : IDialogService
 		}
 
 		private async Task<bool> YieldWhileActiveAsync( Window window, CancellationToken token )
-		{
-			await UiDispatcher.YieldSliceAsync( token );
-			return !token.IsCancellationRequested && ReferenceEquals( _window, window );
-		}
+			=> await UiDispatcher.TryYieldSliceAsync( token ) && ReferenceEquals( _window, window );
 
 		private void CancelInFlightDetach( bool suppressDockRestore )
 		{

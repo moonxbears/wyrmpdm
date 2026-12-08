@@ -38,9 +38,12 @@ public sealed partial class TreeBranchGuides : Canvas
 	{
 		private const long RedrawSliceBudgetMs = 5;
 
+		private static readonly object ActiveSentinel = new();
+
 		private bool _treeRefreshQueued;
 		private int _redrawGeneration;
 		private int _redrawCursor;
+		private readonly List<TreeBranchGuides> _redrawSnapshot = [];
 
 		public bool ShowLines { get; set; } = true;
 		public double? BaseChevronCenterX { get; set; }
@@ -50,7 +53,10 @@ public sealed partial class TreeBranchGuides : Canvas
 		public BranchAncestorNode[] SelectedAncestors { get; private set; } = [];
 		public Brush? PassiveBrush { get; set; }
 		public Brush? ActiveBrush { get; set; }
-		public readonly List<WeakReference<TreeBranchGuides>> ActiveControls = [];
+		public readonly ConditionalWeakTable<TreeBranchGuides, object> ActiveControls = new();
+
+		public void AddControl( TreeBranchGuides control ) => ActiveControls.AddOrUpdate( control, ActiveSentinel );
+		public void RemoveControl( TreeBranchGuides control ) => ActiveControls.Remove( control );
 
 		public void SetSelectedNode( TreeViewNode? selected )
 		{
@@ -62,6 +68,7 @@ public sealed partial class TreeBranchGuides : Canvas
 		{
 			_redrawGeneration++;
 			_redrawCursor = 0;
+			_redrawSnapshot.Clear();
 			if( !_treeRefreshQueued )
 				EnqueueSlice( dispatcherQueue );
 		}
@@ -84,12 +91,15 @@ public sealed partial class TreeBranchGuides : Canvas
 		{
 			if( generation != _redrawGeneration )
 				return;
-			if( _redrawCursor == 0 )
-				ActiveControls.RemoveAll( static r => !r.TryGetTarget( out _ ) );
+			if( _redrawCursor == 0 && _redrawSnapshot.Count == 0 )
+			{
+				foreach( KeyValuePair<TreeBranchGuides, object> kv in ActiveControls )
+					_redrawSnapshot.Add( kv.Key );
+			}
 
 			Stopwatch sw = Stopwatch.StartNew();
 			int processed = 0;
-			while( _redrawCursor < ActiveControls.Count )
+			while( _redrawCursor < _redrawSnapshot.Count )
 			{
 				if( generation != _redrawGeneration )
 					return;
@@ -98,12 +108,14 @@ public sealed partial class TreeBranchGuides : Canvas
 					EnqueueSlice( dispatcherQueue );
 					return;
 				}
-				if( ActiveControls[ _redrawCursor++ ].TryGetTarget( out TreeBranchGuides? control ) )
+				TreeBranchGuides control = _redrawSnapshot[ _redrawCursor++ ];
+				if( control.IsLoaded )
 				{
 					control.RedrawFromTree();
 					processed++;
 				}
 			}
+			_redrawSnapshot.Clear();
 		}
 	}
 
@@ -131,6 +143,7 @@ public sealed partial class TreeBranchGuides : Canvas
 	private TreeViewItem? _cachedItem;
 	private readonly List<Rectangle> _rectPool = [];
 	private readonly List<BranchRectSpec> _segmentScratch = [];
+	private readonly List<BranchAncestorNode> _rowAncestorsScratch = [];
 	private CachedDrawKey? _lastDrawKey;
 	private bool _redrawQueued;
 
@@ -272,7 +285,7 @@ public sealed partial class TreeBranchGuides : Canvas
 		if( tree is null )
 			return;
 		_registeredTree = tree;
-		TreeStates.GetOrCreateValue( tree ).ActiveControls.Add( new WeakReference<TreeBranchGuides>( this ) );
+		TreeStates.GetOrCreateValue( tree ).AddControl( this );
 	}
 
 	private void UnregisterFromTreeState()
@@ -280,7 +293,7 @@ public sealed partial class TreeBranchGuides : Canvas
 		if( _registeredTree is null )
 			return;
 		if( TreeStates.TryGetValue( _registeredTree, out TreeRenderState? state ) )
-			state.ActiveControls.RemoveAll( r => !r.TryGetTarget( out TreeBranchGuides? target ) || ReferenceEquals( target, this ) );
+			state.RemoveControl( this );
 		_registeredTree = null;
 	}
 
@@ -291,7 +304,7 @@ public sealed partial class TreeBranchGuides : Canvas
 		_redrawQueued = true;
 		if( DispatcherQueue is null )
 			RedrawFromTree();
-		else if( !DispatcherQueue.TryEnqueue( DispatcherQueuePriority.Low, RedrawFromTree ) )
+		else if( !DispatcherQueue.TryEnqueue( DispatcherQueuePriority.Normal, RedrawFromTree ) )
 			_redrawQueued = false;
 	}
 
@@ -355,7 +368,9 @@ public sealed partial class TreeBranchGuides : Canvas
 			state.SetSelectedNode( selectedNode );
 
 		BranchAncestorNode[] selectedAncestors = state.SelectedAncestors;
-		BranchAncestorNode[]? rowAncestors = depth >= 1 && selectedAncestors.Length > 0 ? BuildAncestorChain( node, depth ) : null;
+		IReadOnlyList<BranchAncestorNode>? rowAncestors = depth >= 1 && selectedAncestors.Length > 0
+			? FillAncestorChain( node, depth, _rowAncestorsScratch )
+			: null;
 		bool isSelected = ReferenceEquals( node, selectedNode );
 		bool isSelectedAncestor = selectedAncestors.Length > depth + 1 && ReferenceEquals( selectedAncestors[ depth ].Node, node );
 		bool[] continuations = data.AncestorContinuations;
@@ -427,6 +442,22 @@ public sealed partial class TreeBranchGuides : Canvas
 		return changed;
 	}
 
+	private static IReadOnlyList<BranchAncestorNode> FillAncestorChain( TreeViewNode node, int depth, List<BranchAncestorNode> buffer )
+	{
+		int required = depth + 1;
+		buffer.Clear();
+		if( buffer.Capacity < required )
+			buffer.Capacity = required;
+		for( int i = 0; i < required; i++ )
+			buffer.Add( default );
+		for( TreeViewNode? cur = node; cur is { Depth: >= 0 }; cur = cur.Parent )
+		{
+			if( cur.Depth <= depth )
+				buffer[ cur.Depth ] = new BranchAncestorNode( cur, cur.Parent, cur.LinkedData.SiblingIndex );
+		}
+		return buffer;
+	}
+
 	private static BranchAncestorNode[] BuildAncestorChain( TreeViewNode node, int? maxDepth = null )
 	{
 		int depth = maxDepth ?? node.Depth;
@@ -465,12 +496,18 @@ public sealed partial class TreeBranchGuides : Canvas
 			Children.Add( rect );
 		}
 		usedCount++;
-		rect.Width = width;
-		rect.Height = height;
-		rect.Fill = brush;
-		rect.Opacity = opacity;
-		SetLeft( rect, left );
-		SetTop( rect, top );
+		if( Math.Abs( rect.Width - width ) > 0.01 )
+			rect.Width = width;
+		if( Math.Abs( rect.Height - height ) > 0.01 )
+			rect.Height = height;
+		if( !ReferenceEquals( rect.Fill, brush ) )
+			rect.Fill = brush;
+		if( Math.Abs( rect.Opacity - opacity ) > 0.005 )
+			rect.Opacity = opacity;
+		if( Math.Abs( GetLeft( rect ) - left ) > 0.01 )
+			SetLeft( rect, left );
+		if( Math.Abs( GetTop( rect ) - top ) > 0.01 )
+			SetTop( rect, top );
 	}
 
 	private static FrameworkElement? FindDescendantByName( DependencyObject root, string name )

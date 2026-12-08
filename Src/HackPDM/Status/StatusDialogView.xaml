@@ -233,7 +233,10 @@
 						Click="CopyDiagnosticsBtn_Click"
 						Content="Copy Diagnostics"
 						ToolTipService.ToolTip="Copy redacted client/server diagnostic summary to clipboard" />
-					<Button Click="StatusSettings_Click" Content="Configure Settings" />
+					<Button
+						Click="StatusSettings_Click"
+						Content="Configure Settings"
+						IsEnabled="{x:Bind ViewModel.IsNotOperationLocked, Mode=OneWay}" />
 					<CheckBox Content="Close When Complete" IsChecked="{x:Bind ViewModel.AutoClose, Mode=TwoWay}" />
 					<Button
 						Command="{x:Bind ViewModel.TogglePauseCommand}"

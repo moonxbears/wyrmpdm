@@ -111,6 +111,7 @@ public sealed partial class EntryTableView : TableView
 	private readonly HashSet<TableViewRow> _realizedRows = [];
 	private readonly HashSet<object> _justAddedByTableView = [];
 	private TableViewRow? _hoveredRow;
+	private object? _lastHoverSource;
 	private bool _isTableLoaded;
 	private bool _themeSubscribed;
 	private int _anchorIndex = -1;
@@ -214,14 +215,12 @@ public sealed partial class EntryTableView : TableView
 
 	private void ApplyLeanTemplates()
 	{
-#if !WINDOWS
 		if( Application.Current?.Resources is not { } resources )
 			return;
 		if( resources.TryGetValue( "LeanTableViewRowStyle", out object? row ) && row is Style rowStyle )
 			ItemContainerStyle = rowStyle;
 		if( resources.TryGetValue( "LeanTableViewCellStyle", out object? cell ) && cell is Style cellStyle )
 			Resources[ typeof( TableViewCell ) ] = CellStyle = cellStyle;
-#endif
 	}
 
 	private void SetThemeSubscription( bool subscribe )
@@ -251,6 +250,7 @@ public sealed partial class EntryTableView : TableView
 	private void OnEntryTableUnloaded( object sender, RoutedEventArgs e )
 	{
 		_isTableLoaded = false;
+		_lastHoverSource = null;
 		SetThemeSubscription( false );
 		SetHoveredRow( null );
 		foreach( TableViewRow row in _realizedRows )
@@ -395,9 +395,24 @@ public sealed partial class EntryTableView : TableView
 	}
 
 	private void OnRowPointerMoved( object sender, PointerRoutedEventArgs e )
-		=> SetHoveredRow( SelectionMode == ListViewSelectionMode.None ? null : FindAncestorRow( e.OriginalSource as DependencyObject ) );
+	{
+		if( SelectionMode == ListViewSelectionMode.None )
+		{
+			_lastHoverSource = null;
+			SetHoveredRow( null );
+			return;
+		}
+		if( ReferenceEquals( e.OriginalSource, _lastHoverSource ) )
+			return;
+		_lastHoverSource = e.OriginalSource;
+		SetHoveredRow( FindAncestorRow( e.OriginalSource as DependencyObject ) );
+	}
 
-	private void OnTablePointerExited( object sender, PointerRoutedEventArgs e ) => SetHoveredRow( null );
+	private void OnTablePointerExited( object sender, PointerRoutedEventArgs e )
+	{
+		_lastHoverSource = null;
+		SetHoveredRow( null );
+	}
 
 	private void OnRowPointerReleased( object sender, PointerRoutedEventArgs e )
 	{
@@ -489,7 +504,10 @@ public sealed partial class EntryTableView : TableView
 		_repairRetryCounts.Remove( row );
 #endif
 		if( ReferenceEquals( _hoveredRow, row ) )
+		{
 			_hoveredRow = null;
+			_lastHoverSource = null;
+		}
 		ResetRowHighlight( row );
 	}
 
@@ -672,7 +690,8 @@ public sealed partial class EntryTableView : TableView
 		host.DeferredGeneration++;
 		host.DeferredRetries = 0;
 		ClearDeferredHooks( row, host );
-		DetachHostElements( host );
+		// Keep AlternateStripe and Overlay attached to the recycled container's Grid to avoid visual-tree
+		// Children.Remove/Insert layout churn on every scrolled row; only hide them until reuse.
 		ApplyOverlayVisuals( host, selected: false, hovered: false, alternate: false, palette: null );
 	}
 
@@ -862,10 +881,11 @@ public sealed partial class EntryTableView : TableView
 		=> host.IsAttached
 			&& host.AttachedPresenter is { } attachedPresenter
 			&& host.AttachedGrid is { } attachedGrid
-			&& ( row.RowPresenter is null || ReferenceEquals( row.RowPresenter, attachedPresenter ) )
 			&& ReferenceEquals( host.Overlay.Parent, attachedGrid )
 			&& ReferenceEquals( host.AlternateStripe.Parent, attachedGrid )
-			&& IsDescendantOf( attachedGrid, row );
+			&& ( row.RowPresenter is { } currentPresenter
+				? ReferenceEquals( currentPresenter, attachedPresenter )
+				: IsDescendantOf( attachedGrid, row ) );
 
 	private bool TryEnsureHostAttached( TableViewRow row, RowHighlightHost host )
 	{

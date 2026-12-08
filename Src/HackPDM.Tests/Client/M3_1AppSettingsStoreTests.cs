@@ -269,6 +269,32 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 	public void UnwrapLocalSettingValue_DecodesTypedWinRtPayloads( string raw, object expected )
 		=> Assert.Equal( expected, AppSettingsBackend.UnwrapLocalSettingValue( raw ) );
 
+	[Fact]
+	public async Task FlushDuringPendingDebounce_CancelsDebounceCleanlyAndPersistsLatestSnapshot()
+	{
+		AppSettingsBackend backend = CreateBackend( debounceMs: 5_000 );
+		await backend.PreloadAsync();
+
+		AppUiConfig queued = new();
+		queued.WorkspaceLayout.FoldersPaneWidth = 222;
+		backend.QueueSaveUiConfig( queued );
+
+		// Give the debounced worker a moment to enter WaitForDebounceDeadlineAsync.
+		await Task.Delay( 25 );
+
+		AppUiConfig flushed = new();
+		flushed.WorkspaceLayout.FoldersPaneWidth = 444;
+		System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+		await backend.FlushUiConfigAsync( flushed );
+		sw.Stop();
+
+		Assert.True( sw.ElapsedMilliseconds < 2_000, $"Expected immediate flush without waiting for debounce, took {sw.ElapsedMilliseconds}ms." );
+
+		AppSettingsBackend reloaded = CreateBackend();
+		await reloaded.PreloadAsync();
+		Assert.Equal( 444, reloaded.GlobalData.WorkspaceLayout.FoldersPaneWidth );
+	}
+
 	/// <summary>Dedicated single-threaded dispatcher simulating a UI owner thread.</summary>
 	private sealed class UiThreadHost : IDisposable
 	{

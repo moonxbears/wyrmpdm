@@ -35,6 +35,7 @@ public sealed partial class HackApp : Application
 		AppSettingsStore.StartPreload();
 #if !WINDOWS
 		Uno.UI.FeatureConfiguration.Font.DefaultTextFontFamily = AccessibilityService.FontUriFor( UiFontFamily.Inter );
+		CompositionProgressRingVisualSourceProvider.Install();
 #endif
 		InitializeComponent();
 #if !WINDOWS

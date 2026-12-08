@@ -66,8 +66,7 @@ public sealed class RangeObservableCollection<T> : ObservableCollection<T>
 		CancellationToken token = default )
 	{
 		ArgumentNullException.ThrowIfNull( source );
-		token.ThrowIfCancellationRequested();
-		if( shouldContinue?.Invoke() == false )
+		if( token.IsCancellationRequested || shouldContinue?.Invoke() == false )
 			return false;
 
 		int safeSeed = Math.Max( 0, initialSeedCount );
@@ -89,11 +88,11 @@ public sealed class RangeObservableCollection<T> : ObservableCollection<T>
 		if( fitsInSeed )
 			return true;
 
-		await UiDispatcher.YieldSliceAsync( token );
+		if( !await UiDispatcher.TryYieldSliceAsync( token ) )
+			return false;
 		for( int offset = safeSeed; offset < source.Count; )
 		{
-			token.ThrowIfCancellationRequested();
-			if( shouldContinue?.Invoke() == false )
+			if( token.IsCancellationRequested || shouldContinue?.Invoke() == false )
 				return false;
 
 			Stopwatch sw = Stopwatch.StartNew();
@@ -111,8 +110,8 @@ public sealed class RangeObservableCollection<T> : ObservableCollection<T>
 				onSliceApplied?.Invoke( sliceBuffer, false );
 			} );
 
-			if( offset < source.Count )
-				await UiDispatcher.YieldSliceAsync( token );
+			if( offset < source.Count && !await UiDispatcher.TryYieldSliceAsync( token ) )
+				return false;
 		}
 		return true;
 

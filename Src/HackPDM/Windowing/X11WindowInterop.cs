@@ -173,13 +173,11 @@ internal static partial class X11WindowInterop
 		{
 			foreach( int delayMs in (int[])[ 120, 400 ] )
 			{
-				await Task.Delay( delayMs, token );
-				if( state.Closed || token.IsCancellationRequested )
+				if( !await CtsHelper.DelayAsync( delayMs, token ) || state.Closed )
 					return;
 				SyncRenderChild( window );
 			}
 		}
-		catch( OperationCanceledException ) { }
 		catch( Exception ex )
 		{
 			HackLogger.Warn( nameof( X11WindowInterop ), $"Failed to sync X11 render child: {ex.Message}", ex );

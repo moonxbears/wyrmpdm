@@ -42,6 +42,7 @@
 					<SolidColorBrush x:Key="HackSurfaceContainerBrush" Color="#1E1F25" />
 					<SolidColorBrush x:Key="HackSurfaceContainerLowBrush" Color="#1A1B21" />
 					<SolidColorBrush x:Key="HackSurfaceContainerHighBrush" Color="#282A2F" />
+					<SolidColorBrush x:Key="HackUiLockScrimBrush" Color="#48000000" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundAlternate" Color="#0BE2E2E9" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundPointerOver" Color="#24FFFFFF" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundPressed" Color="#30FFFFFF" />
@@ -58,6 +59,7 @@
 					<SolidColorBrush x:Key="HackSurfaceContainerBrush" Color="#1E1F25" />
 					<SolidColorBrush x:Key="HackSurfaceContainerLowBrush" Color="#1A1B21" />
 					<SolidColorBrush x:Key="HackSurfaceContainerHighBrush" Color="#282A2F" />
+					<SolidColorBrush x:Key="HackUiLockScrimBrush" Color="#48000000" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundAlternate" Color="#0BE2E2E9" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundPointerOver" Color="#24FFFFFF" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundPressed" Color="#30FFFFFF" />
@@ -74,6 +76,7 @@
 					<SolidColorBrush x:Key="HackSurfaceContainerBrush" Color="#EEEDF4" />
 					<SolidColorBrush x:Key="HackSurfaceContainerLowBrush" Color="#F4F3FA" />
 					<SolidColorBrush x:Key="HackSurfaceContainerHighBrush" Color="#E8E7EF" />
+					<SolidColorBrush x:Key="HackUiLockScrimBrush" Color="#2E000000" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundAlternate" Color="#091A1B21" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundPointerOver" Color="#16000000" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundPressed" Color="#22000000" />
@@ -91,11 +94,12 @@
 			<Style BasedOn="{StaticResource CompactTableViewStyle}" TargetType="tv:TableView" />
 			<Style BasedOn="{StaticResource CompactTableViewStyle}" TargetType="ctrl:EntryTableView" />
 
-			<!--  Lean EntryTableView row/cell templates on Uno (EntryTableView draws hover and selection itself).  -->
+			<!--  Lean EntryTableView row/cell templates (EntryTableView draws hover and selection itself).  -->
 			<Style
 				x:Key="LeanTableViewRowStyle"
 				BasedOn="{StaticResource DefaultTableViewRowStyle}"
 				TargetType="tv:TableViewRow">
+				<Setter Property="Background" Value="Transparent" />
 				<Setter Property="Template">
 					<Setter.Value>
 						<ControlTemplate TargetType="tv:TableViewRow">
@@ -117,6 +121,7 @@
 				x:Key="LeanTableViewCellStyle"
 				BasedOn="{StaticResource DefaultTableViewCellStyle}"
 				TargetType="tv:TableViewCell">
+				<Setter Property="Background" Value="Transparent" />
 				<Setter Property="Template">
 					<Setter.Value>
 						<ControlTemplate TargetType="tv:TableViewCell">

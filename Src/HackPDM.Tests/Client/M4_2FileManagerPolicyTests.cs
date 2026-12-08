@@ -118,6 +118,11 @@ public sealed class M4_2FileManagerPolicyTests
 		Assert.Equal( 4, totalCount );
 		Assert.Equal( 3, shownCount );
 		Assert.Equal( @"Root\Alpha", TreeRules.FindNearestAncestorPath( @"Root\Alpha\MissingChild", plan ) );
+
+		using CancellationTokenSource canceled = new();
+		canceled.Cancel();
+		Assert.Null( TreeRules.TryBuildPlan( root, token: canceled.Token ) );
+		Assert.Null( TreeRules.TryFilterAndBuildPlan( root, "Brack", token: canceled.Token ).Plan );
 	}
 
 	[Fact]

@@ -277,8 +277,7 @@ public sealed partial class HackFileManagerView : Page
 	{
 		try
 		{
-			await Task.Delay( ViewModel.HasKeptTree ? 16 : 30, _leaveCts.Token );
-			if( _left )
+			if( !await CtsHelper.DelayAsync( ViewModel.HasKeptTree ? 16 : 30, _leaveCts.Token ) || _left )
 				return;
 			await ViewModel.LoadDirectoryTreeAsync();
 			if( pendingLocate is { } loc && !_left )
@@ -582,8 +581,7 @@ public sealed partial class HackFileManagerView : Page
 			int version = ++_copyFeedbackVersion;
 			CopyPathIcon.Glyph = "\uE8FB";
 			CopyPathLabel.Text = "Copied";
-			await Task.Delay( 1400, _leaveCts.Token );
-			if( _left || version != _copyFeedbackVersion )
+			if( !await CtsHelper.DelayAsync( 1400, _leaveCts.Token ) || _left || version != _copyFeedbackVersion )
 				return;
 			CopyPathIcon.Glyph = "\uE8C8";
 			CopyPathLabel.Text = "Copy path";
@@ -610,8 +608,10 @@ public sealed partial class HackFileManagerView : Page
 	{
 		try
 		{
-			var (page, window) = await WindowHelper.CreateWindowAndPageAsync<OdooFileTypeManagerView>(
+			var created = await WindowHelper.TryCreateWindowAndPageAsync<OdooFileTypeManagerView>(
 				presetName: WindowHelper.Presets.OdooFileTypeManagerView, ct: _leaveCts.Token );
+			if( created is not var (page, window) )
+				return;
 			window.Title = "File Types & Filters";
 			page.StoreWindowInstance( window );
 		}

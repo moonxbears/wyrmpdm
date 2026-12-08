@@ -66,11 +66,25 @@ public sealed partial class PaneSplitter : UserControl
 		PointerMoved += OnPointerMoved;
 		PointerReleased += OnPointerReleased;
 		PointerCaptureLost += OnPointerReleased;
+		IsEnabledChanged += OnIsEnabledChanged;
+	}
+
+	private void OnIsEnabledChanged( object sender, DependencyPropertyChangedEventArgs e )
+	{
+		if( IsEnabled )
+			return;
+		_hovered = false;
+		if( _dragging )
+		{
+			_dragging = false;
+			ReleasePointerCaptures();
+		}
+		UpdateVisualState();
 	}
 
 	private void SetHovered( bool hovered )
 	{
-		_hovered = hovered;
+		_hovered = hovered && IsEnabled;
 		UpdateVisualState();
 	}
 
@@ -105,7 +119,7 @@ public sealed partial class PaneSplitter : UserControl
 
 	private void OnPointerPressed( object sender, PointerRoutedEventArgs e )
 	{
-		if( !e.GetCurrentPoint( this ).Properties.IsLeftButtonPressed )
+		if( !IsEnabled || !e.GetCurrentPoint( this ).Properties.IsLeftButtonPressed )
 			return;
 		_dragging = true;
 		_lastPoint = e.GetCurrentPoint( null ).Position;

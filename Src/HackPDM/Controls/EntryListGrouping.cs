@@ -60,7 +60,8 @@ internal static class EntryListGrouping
 
 	public static void Apply( TableView grid, IList rows, Func<EntryRow, IComparable?>? groupKey )
 	{
-		if( !ReferenceEquals( grid.ItemsSource, rows ) )
+		bool sourceChanged = !ReferenceEquals( grid.ItemsSource, rows );
+		if( sourceChanged )
 			grid.ItemsSource = rows;
 #if WINDOWS
 		if( groupKey is null )
@@ -71,7 +72,10 @@ internal static class EntryListGrouping
 		}
 		if( grid.GroupDescriptions is [ SelectorGroupDescription current ] && ReferenceEquals( current.Selector, groupKey ) )
 		{
-			grid.RefreshGrouping();
+			// TableView's CollectionView already re-groups automatically on ItemsSource Reset/collection updates;
+			// skip redundant RefreshGrouping() teardown/rebuilds unless the ItemsSource itself changed.
+			if( sourceChanged )
+				grid.RefreshGrouping();
 			return;
 		}
 

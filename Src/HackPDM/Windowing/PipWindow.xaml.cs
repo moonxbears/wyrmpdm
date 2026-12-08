@@ -4,13 +4,17 @@ using HackPDM.Infrastructure;
 
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 
 namespace HackPDM.Windowing;
 
 /// <summary>Compact always-on-top Picture-in-Picture window for the file manager's image preview.</summary>
-public sealed partial class PipWindow : Window
+public sealed partial class PipWindow : Window, IUiLockableWindow
 {
+	private bool _isUiLocked;
+
 	public event EventHandler? ReturnRequested;
 
 	public PipWindow()
@@ -62,6 +66,17 @@ public sealed partial class PipWindow : Window
 		}
 		WindowHelper.ApplyAppIcon( this );
 		AppComposition.Theme.Attach( this );
+		UiLockCoordinator.TrackWindow( this, WindowHelper.Presets.PipWindow );
+	}
+
+	public void SetUiLocked( bool isLocked, string? activeOperation )
+	{
+		_isUiLocked = isLocked;
+		PipContentRoot.IsHitTestVisible = !isLocked;
+		ExitPipButton.IsEnabled = !isLocked;
+		ExitPipButton.IsHitTestVisible = !isLocked;
+		PipLockOverlay.Visibility = isLocked.ToVisibility();
+		ToolTipService.SetToolTip( PipLockOverlay, isLocked ? UiLockRules.FormatLockTooltip( activeOperation ) : null );
 	}
 
 	public void SetPreview( ImageSource? source, string? statusText = null, string? title = null )
@@ -76,5 +91,12 @@ public sealed partial class PipWindow : Window
 	}
 
 	private void OnExitPipClicked( object sender, RoutedEventArgs e )
-		=> ReturnRequested?.Invoke( this, EventArgs.Empty );
+	{
+		if( _isUiLocked )
+			return;
+		ReturnRequested?.Invoke( this, EventArgs.Empty );
+	}
+
+	private void OnLockOverlayPointer( object sender, PointerRoutedEventArgs e ) => e.Handled = true;
+	private void OnLockOverlayRightTapped( object sender, RightTappedRoutedEventArgs e ) => e.Handled = true;
 }

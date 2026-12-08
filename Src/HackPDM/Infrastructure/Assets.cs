@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
+#if !WINDOWS
+using System.Runtime.InteropServices.WindowsRuntime;
+#endif
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -15,6 +18,12 @@ using HackPDM.Windowing;
 
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+#if !WINDOWS
+
+using SkiaSharp;
+
+using Svg.Skia;
+#endif
 
 namespace HackPDM.Infrastructure;
 
@@ -169,16 +178,99 @@ public static class EntryIcons
 		ImageSource? image = Assets.TryGetUri( key, out string? uri )
 			? uri.EndsWith( ".svg", StringComparison.OrdinalIgnoreCase )
 				? CreateSvgSource( uri, ComputeRasterPixels( dipSize, scale ) )
-				: new BitmapImage( new Uri( uri ) ) { DecodePixelWidth = ComputeDecodePixels( dipSize, scale ) }
+				: CreateRasterSource( uri, ComputeDecodePixels( dipSize, scale ) )
 			: null;
 		return Cache[ cacheKey ] = image;
 	}
 
+#if WINDOWS
 	private static SvgImageSource CreateSvgSource( string uri, int rasterPixels ) => new( new Uri( uri ) )
 	{
 		RasterizePixelWidth = rasterPixels,
 		RasterizePixelHeight = rasterPixels,
 	};
+
+	private static ImageSource CreateRasterSource( string uri, int decodePixels )
+		=> new BitmapImage( new Uri( uri ) ) { DecodePixelWidth = decodePixels };
+#else
+	// Uno Skia's ImageSource.InvalidateSource eagerly starts an async Open() when SvgImageSource.UriSource
+	// is set, and the first Image.Subscribe() immediately calls Open() again and cancels the first task —
+	// emitting a first-chance TaskCanceledException per icon. Rasterizing local SVGs directly into a
+	// WriteableBitmap (which Uno opens synchronously via TryOpenSourceSync) avoids both the double-open
+	// and any async cancellation exceptions.
+	private static ImageSource? CreateSvgSource( string uri, int rasterPixels )
+	{
+		string? path = TryResolveLocalAssetPath( uri );
+		if( path is null || !File.Exists( path ) )
+			return null;
+
+		int minDesktopPixels = ComputeRasterPixels( DefaultTypeIconDipSize, GetDisplayScale() );
+		int size = Math.Clamp( Math.Max( rasterPixels, minDesktopPixels ), MinRasterPixels, MaxRasterPixels );
+		try
+		{
+			using FileStream fs = File.OpenRead( path );
+			using SKSvg svg = new();
+			SKPicture? picture = svg.Load( fs );
+			if( picture is null )
+				return null;
+
+			SKRect bounds = picture.CullRect;
+			if( bounds.Width <= 0 || bounds.Height <= 0 )
+				return null;
+
+			float scale = Math.Min( size / bounds.Width, size / bounds.Height );
+			float dx = ( size - bounds.Width * scale ) * 0.5f - bounds.Left * scale;
+			float dy = ( size - bounds.Height * scale ) * 0.5f - bounds.Top * scale;
+			SKMatrix matrix = SKMatrix.CreateScaleTranslation( scale, scale, dx, dy );
+
+			using SKBitmap skBitmap = new( new SKImageInfo( size, size, SKColorType.Bgra8888, SKAlphaType.Premul ) );
+			using( SKCanvas canvas = new( skBitmap ) )
+			{
+				canvas.Clear( SKColors.Transparent );
+				canvas.DrawPicture( picture, in matrix, null );
+			}
+
+			WriteableBitmap bitmap = new( size, size );
+			using( Stream pixels = bitmap.PixelBuffer.AsStream() )
+				pixels.Write( skBitmap.GetPixelSpan() );
+			bitmap.Invalidate();
+			return bitmap;
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Debug( nameof( EntryIcons ), $"SVG icon '{uri}' failed to rasterize: {ex.Message}", ex );
+			return null;
+		}
+	}
+
+	private static ImageSource CreateRasterSource( string uri, int decodePixels )
+	{
+		if( !uri.EndsWith( ".gif", StringComparison.OrdinalIgnoreCase )
+			&& TryResolveLocalAssetPath( uri ) is { } path
+			&& File.Exists( path ) )
+		{
+			int minDesktopPixels = ComputeDecodePixels( DefaultTypeIconDipSize, GetDisplayScale() );
+			int targetWidth = Math.Clamp( Math.Max( decodePixels, minDesktopPixels ), MinRasterPixels, MaxRasterPixels );
+			if( BitmapImageLoader.TryCreateWriteableBitmapFromFile( path, targetWidth ) is { } wb )
+				return wb;
+		}
+		return new BitmapImage( new Uri( uri ) ) { DecodePixelWidth = decodePixels };
+	}
+
+	private static string? TryResolveLocalAssetPath( string uri )
+	{
+		const string appXPrefix = "ms-appx:///";
+		if( uri.StartsWith( appXPrefix, StringComparison.OrdinalIgnoreCase ) )
+		{
+			string relative = Uri.UnescapeDataString( uri[ appXPrefix.Length.. ] )
+				.Replace( '/', Path.DirectorySeparatorChar );
+			return Path.Combine( AppContext.BaseDirectory, relative );
+		}
+		if( Uri.TryCreate( uri, UriKind.Absolute, out Uri? parsed ) && parsed.IsFile )
+			return parsed.LocalPath;
+		return null;
+	}
+#endif
 
 	private static int ResolveInitialTypeDipSize()
 	{
@@ -298,11 +390,17 @@ public static class EntryIcons
 			|| type.icon is not { Length: > 0 } bytes )
 			return Cache[ key ] = null;
 
+#if WINDOWS
 		BitmapImage image = new() { DecodePixelWidth = ComputeDecodePixels( _targetTypeDipSize, GetDisplayScale() ) };
 		_ = LoadBitmapBytesAsync( image, bytes );
 		return Cache[ key ] = image;
+#else
+		int decodePixels = ComputeDecodePixels( Math.Max( _targetTypeDipSize, DefaultTypeIconDipSize ), GetDisplayScale() );
+		return Cache[ key ] = BitmapImageLoader.TryCreateWriteableBitmap( bytes, decodePixels );
+#endif
 	}
 
+#if WINDOWS
 	private static async Task LoadBitmapBytesAsync( BitmapImage image, byte[] bytes )
 	{
 		try
@@ -314,6 +412,7 @@ public static class EntryIcons
 			HackLogger.Debug( nameof( EntryIcons ), $"Type icon failed to decode: {e.Message}", e );
 		}
 	}
+#endif
 }
 
 public sealed partial class TypeIconConverter : OneWayConverter

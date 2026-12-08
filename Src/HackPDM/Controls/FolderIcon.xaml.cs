@@ -38,6 +38,12 @@ public sealed partial class FolderIcon : UserControl
 			( (FolderIcon)d ).IconBox.Width = ( (FolderIcon)d ).IconBox.Height = size;
 		} ) );
 
+	public static readonly DependencyProperty IsLocalOriginProperty =
+		PageHelpers.RegisterBoolDp<FolderIcon>( nameof( IsLocalOrigin ) );
+
+	public static readonly DependencyProperty IsRemoteOriginProperty =
+		PageHelpers.RegisterBoolDp<FolderIcon>( nameof( IsRemoteOrigin ) );
+
 	private (FolderOriginKind Origin, bool IsRoot)? _appliedState;
 
 	public FolderOriginKind Origin
@@ -64,6 +70,18 @@ public sealed partial class FolderIcon : UserControl
 		set => SetValue( IconSizeProperty, value );
 	}
 
+	public bool IsLocalOrigin
+	{
+		get => (bool)GetValue( IsLocalOriginProperty );
+		private set => SetValue( IsLocalOriginProperty, value );
+	}
+
+	public bool IsRemoteOrigin
+	{
+		get => (bool)GetValue( IsRemoteOriginProperty );
+		private set => SetValue( IsRemoteOriginProperty, value );
+	}
+
 	public FolderIcon()
 	{
 		InitializeComponent();
@@ -76,10 +94,37 @@ public sealed partial class FolderIcon : UserControl
 			new( UiColors.ToUiColor( openBack ) ), new( UiColors.ToUiColor( openFront ) ),
 			new( UiColors.ToUiColor( stroke ) ) );
 
+	private FolderPalette ActivePalette()
+		=> IsRoot
+			? RootPalette
+			: Origin switch
+			{
+				FolderOriginKind.RemoteOnly => RemotePalette,
+				FolderOriginKind.LocalOnly => LocalPalette,
+				_ => SyncedPalette,
+			};
+
 	private void ApplyIsOpen( bool open )
 	{
 		ClosedGroup.Visibility = ( !open ).ToVisibility();
-		OpenGroup.Visibility = open.ToVisibility();
+		if( open )
+			ApplyOpenPalette( ActivePalette() );
+	}
+
+	private void OpenGroup_Loaded( object sender, RoutedEventArgs e ) => ApplyOpenPalette( ActivePalette() );
+
+	private void ApplyOpenPalette( FolderPalette palette )
+	{
+		if( OpenFolderBack is not null )
+		{
+			OpenFolderBack.Fill = palette.OpenBack;
+			OpenFolderBack.Stroke = palette.Stroke;
+		}
+		if( OpenFolderFront is not null )
+		{
+			OpenFolderFront.Fill = palette.OpenFront;
+			OpenFolderFront.Stroke = palette.Stroke;
+		}
 	}
 
 	private void ApplyVisualState()
@@ -90,24 +135,18 @@ public sealed partial class FolderIcon : UserControl
 			return;
 		_appliedState = (origin, isRoot);
 
-		RootAccent.Visibility = isRoot.ToVisibility();
-		LocalBadge.Visibility = ( origin == FolderOriginKind.LocalOnly ).ToVisibility();
-		RemoteBadge.Visibility = ( origin == FolderOriginKind.RemoteOnly ).ToVisibility();
+		bool isLocal = origin == FolderOriginKind.LocalOnly;
+		bool isRemote = origin == FolderOriginKind.RemoteOnly;
+		if( IsLocalOrigin != isLocal )
+			IsLocalOrigin = isLocal;
+		if( IsRemoteOrigin != isRemote )
+			IsRemoteOrigin = isRemote;
 
-		FolderPalette palette = isRoot
-			? RootPalette
-			: origin switch
-			{
-				FolderOriginKind.RemoteOnly => RemotePalette,
-				FolderOriginKind.LocalOnly => LocalPalette,
-				_ => SyncedPalette,
-			};
+		FolderPalette palette = ActivePalette();
 		ClosedFolderBody.Fill = palette.Closed;
 		ClosedFolderBody.Stroke = palette.Stroke;
 		ClosedFolderHighlight.Fill = palette.Highlight;
-		OpenFolderBack.Fill = palette.OpenBack;
-		OpenFolderBack.Stroke = palette.Stroke;
-		OpenFolderFront.Fill = palette.OpenFront;
-		OpenFolderFront.Stroke = palette.Stroke;
+		if( IsOpen )
+			ApplyOpenPalette( palette );
 	}
 }

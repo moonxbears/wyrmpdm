@@ -53,6 +53,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 
 	private DispatcherQueueTimer? _hoverCloseTimer;
 	private StatusMessage? _activeHoverKind;
+	private Border? _hoverCard;
 	private bool _allowClose;
 	private bool _isClosing;
 	private bool _isDocked;
@@ -77,7 +78,9 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		set => ParentWindow = value;
 	}
 
-	private bool IsHoverOpen => _isDocked ? HoverCard.Parent is not null : StatusHoverPopup.IsOpen;
+	private bool IsHoverOpen => _isDocked
+		? _hoverCard is { } hoverCard && hoverCard.Parent is not null
+		: StatusHoverPopup?.IsOpen == true;
 
 	public Window? ParentWindow
 	{
@@ -108,7 +111,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		_isMinimal = UIStorage.WorkspaceLayout.StatusMinimalMode;
 		IsFullMode = !_isMinimal;
 		InitializeComponent();
-		StatusHoverPopup.Child = null;
+		_hoverCard = HoverCard;
 		HoverItems.ItemsSource = _hoverMessages;
 		MinimalStatusRoot.Visibility = _isMinimal.ToVisibility();
 		WireFullStatusIfLoaded();
@@ -295,7 +298,8 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		{
 			Brush accent = ThemeBrush( MetaFor( kind ).AccentRole );
 			HoverIcon.Foreground = accent;
-			HoverCard.BorderBrush = accent;
+			if( _hoverCard is { } hoverCard )
+				hoverCard.BorderBrush = accent;
 		}
 	}
 
@@ -369,7 +373,8 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 			HoverIcon.Glyph = meta.Glyph;
 			Brush accent = ThemeBrush( meta.AccentRole );
 			HoverIcon.Foreground = accent;
-			HoverCard.BorderBrush = accent;
+			if( _hoverCard is { } hoverCard )
+				hoverCard.BorderBrush = accent;
 			HoverEmptyText.Text = meta.EmptyMessage;
 		}
 		HoverTitle.Text = $"{meta.Title} ({source.Count})";
@@ -385,20 +390,22 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 
 	private void PresentHoverCard( Border anchorPill, XamlRoot xamlRoot )
 	{
-		StatusHoverPopup.IsOpen = false;
-		HoverCard.Measure( new Size( HoverWidth, HoverMaxHeight ) );
-		double popupH = Math.Clamp( HoverCard.DesiredSize.Height, HoverMinHeight, HoverMaxHeight );
+		if( StatusHoverPopup is not { } popup || _hoverCard is not { } hoverCard )
+			return;
+		popup.IsOpen = false;
+		hoverCard.Measure( new Size( HoverWidth, HoverMaxHeight ) );
+		double popupH = Math.Clamp( hoverCard.DesiredSize.Height, HoverMinHeight, HoverMaxHeight );
 
 		if( _isDocked && HackApp.HomePage is { } home )
 		{
-			StatusHoverPopup.Child = null;
-			home.ShowOverlay( HoverCard, anchorPill, HoverWidth, popupH );
+			popup.Child = null;
+			home.ShowOverlay( hoverCard, anchorPill, HoverWidth, popupH );
 			return;
 		}
 
-		HackApp.HomePage?.HideOverlay( HoverCard );
-		if( !ReferenceEquals( StatusHoverPopup.Child, HoverCard ) )
-			StatusHoverPopup.Child = HoverCard;
+		HackApp.HomePage?.HideOverlay( hoverCard );
+		if( !ReferenceEquals( popup.Child, hoverCard ) )
+			popup.Child = hoverCard;
 		StatusHoverPopup.XamlRoot = xamlRoot;
 #if WINDOWS
 		StatusHoverPopup.ShouldConstrainToRootBounds = false;
@@ -412,9 +419,9 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 			pillInGrid, pillInWindow.Y, anchorPill.ActualHeight,
 			HoverWidth, popupH, rootW, rightMargin: 24, gapY: 6 );
 
-		StatusHoverPopup.HorizontalOffset = xOffset;
-		StatusHoverPopup.VerticalOffset = yOffset;
-		StatusHoverPopup.IsOpen = true;
+		popup.HorizontalOffset = xOffset;
+		popup.VerticalOffset = yOffset;
+		popup.IsOpen = true;
 	}
 
 	private void ScheduleHoverClose()
@@ -428,9 +435,13 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 	{
 		_hoverCloseTimer?.Stop();
 		_activeHoverKind = null;
-		StatusHoverPopup.IsOpen = false;
-		StatusHoverPopup.Child = null;
-		HackApp.HomePage?.HideOverlay( HoverCard );
+		if( StatusHoverPopup is { } popup )
+		{
+			popup.IsOpen = false;
+			popup.Child = null;
+		}
+		if( _hoverCard is { } hoverCard )
+			HackApp.HomePage?.HideOverlay( hoverCard );
 	}
 
 	private bool HasHoverMessagesChanged( ObservableRingBuffer<BasicStatusMessage> source, int take )
@@ -513,6 +524,8 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 
 	private void StatusSettings_Click( object sender, RoutedEventArgs arg )
 	{
+		if( ViewModel.IsOperationLocked )
+			return;
 		if( _settingsWindow is { } open )
 		{
 			open.Activate();

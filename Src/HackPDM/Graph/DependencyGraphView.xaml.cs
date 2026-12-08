@@ -192,8 +192,7 @@ public sealed partial class DependencyGraphView : Page
 		try
 		{
 			ViewModel.IsTreeLoading = true;
-			await Task.Delay( AppComposition.FileManagerState.Tree is null ? 30 : 16, _leaveCts.Token );
-			if( _left )
+			if( !await CtsHelper.DelayAsync( AppComposition.FileManagerState.Tree is null ? 30 : 16, _leaveCts.Token ) || _left )
 				return;
 			graphTask = StartInitialGraphTask( restoreGraphAfterTree );
 			await LoadTreeAsync();
@@ -229,8 +228,9 @@ public sealed partial class DependencyGraphView : Page
 		if( IsAborted( token ) || await ViewModel.LoadDirectoryTreeAsync() is not { } root || IsAborted( token ) )
 			return;
 
-		TreePlanNode plan = await Task.Run( () => TreeRules.BuildPlan( root, token: token ), token );
-		if( IsAborted( token ) )
+		TreePlanNode? plan = await Task.Run( () =>
+			token.IsCancellationRequested ? null : TreeRules.TryBuildPlan( root, token: token ) );
+		if( plan is null || IsAborted( token ) )
 			return;
 		await DirectoryTreeBuilder.BuildSlicedAsync( FolderTree, plan, sliceBudgetMs: 4, token );
 		if( !await YieldIfTreeReadyAsync( token ) )
@@ -278,8 +278,7 @@ public sealed partial class DependencyGraphView : Page
 	{
 		if( IsAborted( token ) )
 			return false;
-		await UiDispatcher.YieldSliceAsync( token );
-		return !IsAborted( token );
+		return await UiDispatcher.TryYieldSliceAsync( token ) && !IsAborted( token );
 	}
 
 	private async Task<bool> YieldIfTreeReadyAsync( CancellationToken token )

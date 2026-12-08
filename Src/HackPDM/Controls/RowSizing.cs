@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 using HackPDM.Core.Configuration;
 using HackPDM.Infrastructure;
@@ -70,8 +71,17 @@ public static class RowSizing
 	private const double DefaultNonTextWidth = ColumnChromeOverhead + 12.0;
 	private const int PruneInterval = 256;
 
+	private sealed class AppliedStyleState
+	{
+		public int Revision;
+		public double RowHeight = double.NaN;
+		public int CellCount = -1;
+	}
+
 	private static readonly List<WeakReference<FrameworkElement>> Rows = [];
 	private static readonly List<WeakReference<GroupedEntryColumnWidths>> GroupedColumnSets = [];
+	private static readonly ConditionalWeakTable<DependencyObject, AppliedStyleState> StyledContainers = new();
+	private static int _settingsRevision = 1;
 	private static int _registrationsSincePrune;
 
 	public static readonly DependencyProperty BaseHeightProperty = DependencyProperty.RegisterAttached(
@@ -180,13 +190,17 @@ public static class RowSizing
 	/// <summary>Resizes every list, tree, icon, and table row on screen to the current settings.</summary>
 	public static void RefreshAll()
 	{
+		_settingsRevision++;
 		AccessibilitySettings settings = Settings;
 		double scale = ColumnScale;
 		double groupedIconWidth = ComputeGroupedIconColumnWidth( settings );
 		double entryRowH = settings.RowHeight( Math.Clamp( UIStorage.ColumnsInfo.RowHeight, AccessibilitySettings.MinRowHeight, AccessibilitySettings.MaxRowHeight ) );
 		EntryIcons.UpdateTargetDipSize( ComputeIconHeight( entryRowH ) );
 		ForEachAlive( GroupedColumnSets, widths => widths.UpdateScale( scale, groupedIconWidth ) );
-		ForEachAlive( Rows, Apply );
+		HashSet<TreeView> treesToRefresh = [];
+		ForEachAlive( Rows, element => Apply( element, treesToRefresh ) );
+		foreach( TreeView tree in treesToRefresh )
+			TreeBranchGuides.RefreshTree( tree );
 	}
 
 	private static void ForEachAlive<T>( List<WeakReference<T>> list, Action<T> action ) where T : class
@@ -231,18 +245,18 @@ public static class RowSizing
 					if( !(bool)container.GetValue( RegisteredProperty ) )
 					{
 						container.SetValue( RegisteredProperty, true );
-						container.Loaded += ( s, _ ) => ApplyTableRowDeferred( (FrameworkElement)s, tv );
+						container.Loaded += ( s, _ ) => ApplyTableRowIfStale( (FrameworkElement)s, tv );
 					}
 					if( container.IsLoaded )
-						ApplyTableRowDeferred( container, tv );
+						ApplyTableRowIfStale( container, tv );
 				};
 			}
 			else if( element is TreeViewItem item )
-				item.Loaded += static ( sender, _ ) => ApplyTreeItemVisuals( (TreeViewItem)sender, Settings );
+				item.Loaded += static ( sender, _ ) => ApplyTreeItemVisualsIfStale( (TreeViewItem)sender, Settings );
 			else if( element is Grid grid )
 				grid.Loaded += static ( sender, _ ) => { if( GetScalesColumns( (Grid)sender ) ) ScaleGridColumns( (Grid)sender ); };
 		}
-		Apply( element );
+		Apply( element, treesToRefresh: null );
 	}
 
 	private static void ScaleGridColumns( Grid grid )
@@ -259,7 +273,7 @@ public static class RowSizing
 		}
 	}
 
-	private static void Apply( FrameworkElement element )
+	private static void Apply( FrameworkElement element, HashSet<TreeView>? treesToRefresh )
 	{
 		AccessibilitySettings settings = Settings;
 		if( GetScalesIcon( element ) )
@@ -273,10 +287,16 @@ public static class RowSizing
 		double baseFont = GetBaseFontSize( element );
 		if( !double.IsNaN( baseFont ) && element is Control control )
 		{
-			control.FontSize = Math.Max( MinFontSize, settings.EffectiveListFontSize );
-			control.FontFamily = AccessibilityService.CurrentFontFamily;
+			double targetFont = Math.Max( MinFontSize, settings.EffectiveListFontSize );
+			FontFamily targetFamily = AccessibilityService.CurrentFontFamily;
+			if( Math.Abs( control.FontSize - targetFont ) > 0.05 )
+				control.FontSize = targetFont;
+			if( !ReferenceEquals( control.FontFamily, targetFamily ) )
+				control.FontFamily = targetFamily;
 #if WINDOWS
-			control.CharacterSpacing = settings.CharacterSpacing;
+			int spacing = settings.CharacterSpacing;
+			if( control.CharacterSpacing != spacing )
+				control.CharacterSpacing = spacing;
 #endif
 		}
 
@@ -287,12 +307,18 @@ public static class RowSizing
 		if( element is TableView table )
 		{
 			double height = settings.RowHeight( baseHeight );
-			table.RowMinHeight = Math.Max( 0, height - TableMinGap );
-			table.RowHeight = height;
+			double minHeight = Math.Max( 0, height - TableMinGap );
+			if( Math.Abs( table.RowMinHeight - minHeight ) > 0.05 )
+				table.RowMinHeight = minHeight;
+			if( Math.Abs( table.RowHeight - height ) > 0.05 )
+				table.RowHeight = height;
 			EntryIcons.UpdateTargetDipSize( ComputeIconHeight( height ) );
 			double headerH = Math.Clamp( Math.Round( settings.EffectiveChromeFontSize + 14 ), 22, 46 );
-			table.HeaderRowHeight = headerH;
-			table.HeaderRowMinHeight = Math.Max( 0, headerH - TableMinGap );
+			double headerMinH = Math.Max( 0, headerH - TableMinGap );
+			if( Math.Abs( table.HeaderRowHeight - headerH ) > 0.05 )
+				table.HeaderRowHeight = headerH;
+			if( Math.Abs( table.HeaderRowMinHeight - headerMinH ) > 0.05 )
+				table.HeaderRowMinHeight = headerMinH;
 			if( table.IsLoaded )
 			{
 				ScaleColumns( table );
@@ -301,16 +327,31 @@ public static class RowSizing
 		}
 		else if( element is TreeViewItem treeItem )
 		{
-			treeItem.MinHeight = settings.EffectiveTreeHeight();
+			double treeH = settings.EffectiveTreeHeight();
+			if( Math.Abs( treeItem.MinHeight - treeH ) > 0.05 )
+				treeItem.MinHeight = treeH;
 			if( treeItem.IsLoaded )
-				ApplyTreeItemVisuals( treeItem, settings );
+			{
+				ApplyTreeItemVisualsIfStale( treeItem, settings );
+				if( treesToRefresh is not null && treeItem.FindAncestor<TreeView>() is { } tree )
+					treesToRefresh.Add( tree );
+			}
 		}
 		else
 		{
 			double height = Math.Max( AccessibilitySettings.MinRowHeight, settings.RowHeight( baseHeight ) );
-			element.MinHeight = height;
+			if( Math.Abs( element.MinHeight - height ) > 0.05 )
+				element.MinHeight = height;
 			if( element.IsLoaded )
-				ApplySubtreeVisuals( element, settings, includeHeaders: false, height );
+			{
+				AppliedStyleState state = StyledContainers.GetOrCreateValue( element );
+				if( state.Revision != _settingsRevision || Math.Abs( state.RowHeight - height ) > 0.05 )
+				{
+					ApplySubtreeVisuals( element, settings, includeHeaders: false, height );
+					state.Revision = _settingsRevision;
+					state.RowHeight = height;
+				}
+			}
 		}
 	}
 
@@ -318,8 +359,11 @@ public static class RowSizing
 	{
 		double rowH = containerRowHeight ?? ResolveIconContainerRowHeight( element, settings );
 		double h = ComputeIconHeight( rowH );
-		element.Height = h;
-		element.Width = Math.Round( h * IconBaseRatio );
+		double w = Math.Round( h * IconBaseRatio );
+		if( Math.Abs( element.Height - h ) > 0.05 )
+			element.Height = h;
+		if( Math.Abs( element.Width - w ) > 0.05 )
+			element.Width = w;
 	}
 
 	private static double ResolveIconContainerRowHeight( FrameworkElement element, AccessibilitySettings settings )
@@ -340,11 +384,30 @@ public static class RowSizing
 		return settings.RowHeight( AccessibilitySettings.DefaultRowHeight );
 	}
 
-	private static void ApplyTableRowDeferred( FrameworkElement row, TableView? table )
+	private static void ApplyTableRowIfStale( FrameworkElement row, TableView? table )
 	{
-		double? rowH = table is { RowHeight: > 0 } ? table.RowHeight : null;
-		ApplySubtreeVisuals( row, Settings, includeHeaders: false, rowH );
-		row.DispatcherQueue?.TryEnqueue( () => ApplySubtreeVisuals( row, Settings, includeHeaders: false, table is { RowHeight: > 0 } ? table.RowHeight : null ) );
+		AccessibilitySettings settings = Settings;
+		double rowH = table is { RowHeight: > 0 }
+			? table.RowHeight
+			: settings.RowHeight( AccessibilitySettings.DefaultRowHeight );
+		int cellCount = row is TableViewRow tableRow ? tableRow.Cells.Count : -1;
+
+		AppliedStyleState state = StyledContainers.GetOrCreateValue( row );
+		if( state.Revision == _settingsRevision
+			&& Math.Abs( state.RowHeight - rowH ) < 0.05
+			&& ( cellCount < 0 || ( cellCount > 0 && state.CellCount == cellCount ) ) )
+		{
+			return;
+		}
+
+		ApplySubtreeVisuals( row, settings, includeHeaders: false, rowH );
+		state.Revision = _settingsRevision;
+		state.RowHeight = rowH;
+		state.CellCount = cellCount;
+
+		// Only enqueue a single follow-up when a brand-new row hasn't materialized its cells yet.
+		if( cellCount == 0 )
+			row.DispatcherQueue?.TryEnqueue( () => ApplyTableRowIfStale( row, table ) );
 	}
 
 	private static void ApplySubtreeVisuals( DependencyObject root, AccessibilitySettings settings, bool includeHeaders, double? containerRowHeight = null )
@@ -360,25 +423,37 @@ public static class RowSizing
 			switch( node )
 			{
 				case TableViewColumnHeader header when includeHeaders:
-					header.FontFamily = font;
-					header.FontSize = headerFont;
+					if( !ReferenceEquals( header.FontFamily, font ) )
+						header.FontFamily = font;
+					if( Math.Abs( header.FontSize - headerFont ) > 0.05 )
+						header.FontSize = headerFont;
 #if WINDOWS
-					header.CharacterSpacing = spacing;
+					if( header.CharacterSpacing != spacing )
+						header.CharacterSpacing = spacing;
 #endif
-					header.Padding = cellPad;
+					if( header.Padding != cellPad )
+						header.Padding = cellPad;
 					return true;
 				case TableViewRow row:
-					row.FontFamily = font;
-					row.FontSize = listFont;
+					if( !ReferenceEquals( row.FontFamily, font ) )
+						row.FontFamily = font;
+					if( Math.Abs( row.FontSize - listFont ) > 0.05 )
+						row.FontSize = listFont;
 					return true;
 				case TableViewCell cell:
-					cell.Padding = cellPad;
-					cell.FontSize = listFont;
+					if( cell.Padding != cellPad )
+						cell.Padding = cellPad;
+					if( Math.Abs( cell.FontSize - listFont ) > 0.05 )
+						cell.FontSize = listFont;
 					return true;
 				case TextBlock tb when !AccessibilityService.IsIconFont( tb.FontFamily ):
-					tb.FontFamily = font;
-					tb.CharacterSpacing = spacing;
-					tb.FontSize = includeHeaders && tb.FindAncestor<TableViewColumnHeader>() is not null ? headerFont : listFont;
+					if( !ReferenceEquals( tb.FontFamily, font ) )
+						tb.FontFamily = font;
+					if( tb.CharacterSpacing != spacing )
+						tb.CharacterSpacing = spacing;
+					double targetSize = includeHeaders && tb.FindAncestor<TableViewColumnHeader>() is not null ? headerFont : listFont;
+					if( Math.Abs( tb.FontSize - targetSize ) > 0.05 )
+						tb.FontSize = targetSize;
 					return true;
 				case FrameworkElement fe when GetScalesIcon( fe ):
 					ApplyIconScale( fe, settings, containerRowHeight );
@@ -389,9 +464,13 @@ public static class RowSizing
 		} );
 	}
 
-	private static void ApplyTreeItemVisuals( TreeViewItem item, AccessibilitySettings settings )
+	private static void ApplyTreeItemVisualsIfStale( TreeViewItem item, AccessibilitySettings settings )
 	{
 		double treeH = settings.EffectiveTreeHeight();
+		AppliedStyleState state = StyledContainers.GetOrCreateValue( item );
+		if( state.Revision == _settingsRevision && Math.Abs( state.RowHeight - treeH ) < 0.05 )
+			return;
+
 		double listFont = settings.EffectiveListFontSize;
 		double badgeFont = Math.Max( 8.5, listFont - 2.5 );
 		double iconSize = Math.Max( 12, Math.Round( treeH - FolderIconVerticalPadTotal ) );
@@ -405,21 +484,28 @@ public static class RowSizing
 			switch( node )
 			{
 				case FrameworkElement fe when fe is ListViewItemPresenter || fe.Name is "ContentPresenterGrid" or "ContentPresenter":
-					fe.MinHeight = treeH;
+					if( Math.Abs( fe.MinHeight - treeH ) > 0.05 )
+						fe.MinHeight = treeH;
 					return true;
 				case FolderIcon icon:
-					icon.IconSize = iconSize;
+					if( Math.Abs( icon.IconSize - iconSize ) > 0.05 )
+						icon.IconSize = iconSize;
 					return false;
 				case TextBlock tb when !AccessibilityService.IsIconFont( tb.FontFamily ):
-					tb.FontFamily = font;
-					tb.CharacterSpacing = spacing;
-					tb.FontSize = tb.Parent is Border ? badgeFont : listFont;
+					if( !ReferenceEquals( tb.FontFamily, font ) )
+						tb.FontFamily = font;
+					if( tb.CharacterSpacing != spacing )
+						tb.CharacterSpacing = spacing;
+					double targetFont = tb.Parent is Border ? badgeFont : listFont;
+					if( Math.Abs( tb.FontSize - targetFont ) > 0.05 )
+						tb.FontSize = targetFont;
 					return true;
 				default:
 					return true;
 			}
 		} );
-		if( item.FindAncestor<TreeView>() is { } tree )
-			TreeBranchGuides.RefreshTree( tree );
+
+		state.Revision = _settingsRevision;
+		state.RowHeight = treeH;
 	}
 }

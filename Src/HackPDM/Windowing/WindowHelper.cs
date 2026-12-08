@@ -118,27 +118,40 @@ public static partial class WindowHelper
 		window = CreateWindowForExistingPage( page, activated, presetName, persistBounds );
 	}
 
-	public static async Task<(T Page, Window Window)> CreateWindowAndPageAsync<T>(
+	public static async Task<(T Page, Window Window)?> TryCreateWindowAndPageAsync<T>(
 		string? presetName = null,
 		bool persistBounds = true,
 		CancellationToken ct = default ) where T : Page, new()
 	{
 		T page = new();
-		await UiDispatcher.YieldSliceAsync( ct );
+		if( !await UiDispatcher.TryYieldSliceAsync( ct ) )
+			return null;
 
 		Window window = new();
 		WindowPreset preset = InitializeWindowCore(
 			window, presetName ?? PresetKeyFor( page ), withFrame: true, page: null, persistBounds );
 
-		await UiDispatcher.YieldSliceAsync( ct );
+		if( !await UiDispatcher.TryYieldSliceAsync( ct ) )
+		{
+			window.Close();
+			return null;
+		}
 		if( window.Content is Frame frame )
 			frame.Content = page;
 		PageWindows.AddOrUpdate( page, window );
 		Automation.AutomationWindows.Track( window );
 
-		await UiDispatcher.YieldSliceAsync( ct );
+		if( !await UiDispatcher.TryYieldSliceAsync( ct ) )
+		{
+			window.Close();
+			return null;
+		}
 		window.Activate();
-		await UiDispatcher.YieldSliceAsync( ct );
+		if( !await UiDispatcher.TryYieldSliceAsync( ct ) )
+		{
+			window.Close();
+			return null;
+		}
 		FinishActivation( window, preset );
 		return ( page, window );
 	}
@@ -298,6 +311,7 @@ public static partial class WindowHelper
 			WindowStateTracker.TrackWindow( window, resolvedKey );
 		ApplyPreset( window, preset );
 		AppComposition.Theme.Attach( window );
+		UiLockCoordinator.TrackWindow( window, resolvedKey );
 		return preset;
 	}
 

@@ -366,7 +366,7 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 
 	private void SearchOdooView_KeyDown( object sender, KeyRoutedEventArgs e )
 	{
-		if( e.Key != VirtualKey.Escape )
+		if( e.Key != VirtualKey.Escape || ViewModel.IsOperationLocked )
 			return;
 		e.Handled = true;
 		OdooCancel_Click( sender, e );
