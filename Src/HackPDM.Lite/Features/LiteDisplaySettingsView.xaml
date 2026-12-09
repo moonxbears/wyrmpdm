@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+	x:Class="HackPDM.Lite.Features.LiteDisplaySettingsView"
+	xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+	Background="{ThemeResource BackgroundBrush}"
+	mc:Ignorable="d">
+	<ScrollViewer>
+		<StackPanel
+			MaxWidth="720"
+			Margin="24,20"
+			HorizontalAlignment="Left"
+			Spacing="16">
+			<StackPanel Spacing="4">
+				<TextBlock Style="{StaticResource TitleLarge}" Text="Appearance" />
+				<TextBlock
+					Foreground="{ThemeResource OnSurfaceVariantBrush}"
+					Style="{StaticResource BodyMedium}"
+					Text="Lite edition automatically follows your operating system light or dark theme and native typeface."
+					TextWrapping="Wrap" />
+			</StackPanel>
+
+			<Border Style="{StaticResource HackSettingsCardStyle}">
+				<StackPanel Spacing="12">
+					<ToggleSwitch
+						x:Name="HighContrastToggle"
+						Header="High-contrast text"
+						OffContent="Standard contrast"
+						OnContent="High contrast"
+						Toggled="HighContrastToggle_Toggled" />
+					<ToggleSwitch
+						x:Name="RowSpacingToggle"
+						Header="Comfortable row spacing"
+						OffContent="Standard spacing"
+						OnContent="Extra row padding"
+						Toggled="RowSpacingToggle_Toggled" />
+				</StackPanel>
+			</Border>
+		</StackPanel>
+	</ScrollViewer>
+</Page>

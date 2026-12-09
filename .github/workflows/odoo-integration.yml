@@ -1,0 +1,155 @@
+name: Odoo integration
+
+# Pulls the pinned wyrmpdm-odoo OCI image (defined in .github/odoo-image.env) alongside
+# PostgreSQL 15, runs HackPDM.Tests (unit + live JSON-RPC integration tests), and launches
+# HackPDM.Lite under Xvfb in smoke-test mode against the same server.
+
+on:
+  push:
+    paths:
+      - "Src/**"
+      - "global.json"
+      - "Directory.Build.props"
+      - ".github/odoo-image.env"
+      - ".github/workflows/odoo-integration.yml"
+  pull_request:
+    paths:
+      - "Src/**"
+      - "global.json"
+      - "Directory.Build.props"
+      - ".github/odoo-image.env"
+      - ".github/workflows/odoo-integration.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: odoo-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  odoo-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: odoo
+          POSTGRES_PASSWORD: odoo
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U odoo"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      ODOO_DB: hackpdm_ci
+      ODOO_URL: http://localhost:8069
+      ODOO_USER: admin
+      ODOO_PASSWORD: admin
+      PGPASSWORD: odoo
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve pinned wyrmpdm-odoo CI image
+        shell: bash
+        run: |
+          set -euo pipefail
+          set -a
+          source .github/odoo-image.env
+          set +a
+          if [[ "$ODOO_IMAGE_REF" == *"@sha256:0000000000000000000000000000000000000000000000000000000000000000" ]]; then
+            RESOLVED="${ODOO_IMAGE_REF%@sha256:*}-ci"
+          else
+            RESOLVED="$ODOO_IMAGE_REF"
+          fi
+          echo "ODOO_IMAGE=${RESOLVED}" >> "$GITHUB_ENV"
+          echo "Using Odoo image: ${RESOLVED}"
+          docker pull "${RESOLVED}"
+
+      - name: Create database and install baked hackpdm addon
+        run: |
+          docker run --rm --network host \
+            -e HOST=localhost -e USER=odoo -e PASSWORD=odoo \
+            "$ODOO_IMAGE" \
+            odoo -d "$ODOO_DB" -i hackpdm --without-demo=all --stop-after-init
+          state=$(psql -h localhost -U odoo -d "$ODOO_DB" -tAc "select state from ir_module_module where name = 'hackpdm'")
+          echo "hackpdm module state: $state"
+          test "$state" = "installed"
+
+      - name: Start Odoo server
+        id: odoo
+        run: |
+          docker run -d --name odoo --network host \
+            -e HOST=localhost -e USER=odoo -e PASSWORD=odoo \
+            "$ODOO_IMAGE" \
+            odoo -d "$ODOO_DB" --db-filter="^${ODOO_DB}\$"
+          for i in $(seq 1 60); do
+            if curl -fsS "$ODOO_URL/web/health" >/dev/null 2>&1; then
+              echo "Odoo is up"; exit 0
+            fi
+            sleep 2
+          done
+          echo "Odoo did not become healthy"; docker logs odoo; exit 1
+
+      - name: Seed client test data from image
+        run: |
+          docker run --rm --network host "$ODOO_IMAGE" \
+            python3 /opt/hackpdm/seed_smoke_data.py "$ODOO_URL" "$ODOO_DB" "$ODOO_USER" "$ODOO_PASSWORD"
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Run tests against Odoo
+        run: >-
+          dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj
+          --logger "console;verbosity=normal"
+          --logger "trx;LogFileName=test-results.trx"
+          --results-directory TestResults
+
+      - name: Build desktop Lite client
+        id: client
+        if: ${{ !cancelled() && steps.odoo.outcome == 'success' }}
+        run: dotnet build Src/HackPDM.Lite/HackPDM.Lite.csproj -f net10.0-desktop -p:Platform=x64 -p:EnableSmokeTests=true -c Debug
+
+      - name: Client smoke test (login -> file manager -> tree -> entries -> history)
+        if: ${{ !cancelled() && steps.client.outcome == 'success' }}
+        env:
+          HACKPDM_SMOKE_TEST: "1"
+          HACKPDM_ODOO_ADDRESS: localhost
+          HACKPDM_ODOO_PORT: "8069"
+          HACKPDM_ODOO_DB: ${{ env.ODOO_DB }}
+          HACKPDM_ODOO_USER: ${{ env.ODOO_USER }}
+          HACKPDM_ODOO_PASSWORD: ${{ env.ODOO_PASSWORD }}
+          HACKPDM_SMOKE_DIRECTORY: Parts
+          HACKPDM_SMOKE_MIN_ENTRIES: "3"
+          HACKPDM_SMOKE_REPORT: ${{ github.workspace }}/TestResults/smoke-report.json
+          HACKPDM_SMOKE_TIMEOUT: "240"
+          HACKPDM_CONFIG_DIR: ${{ runner.temp }}/hackpdm/config
+          HACKPDM_DATA_DIR: ${{ runner.temp }}/hackpdm/data
+          HACKPDM_CREDENTIAL_STORE: file
+        run: |
+          command -v xvfb-run >/dev/null || { sudo apt-get update && sudo apt-get install -y xvfb; }
+          mkdir -p TestResults
+          timeout 300 xvfb-run -a -s "-screen 0 1600x1000x24" \
+            dotnet Src/HackPDM.Lite/bin/x64/Debug/net10.0-desktop/HackPDM.Lite.dll 2>&1 | tee TestResults/smoke.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: Odoo server log
+        if: always()
+        run: docker logs odoo 2>&1 | tail -n 300 || true
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: TestResults
+          if-no-files-found: ignore

@@ -1,0 +1,25 @@
+using HackPDM.Infrastructure;
+using HackPDM.UI.Kernel.Hosting;
+
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+
+namespace HackPDM.Settings;
+
+public sealed partial class OdooSettingsView : Page
+{
+	public OdooSettingsViewModel ViewModel { get; } = KernelModule.CreateOdooSettings( HackAppHost.Services );
+
+	public OdooSettingsView()
+	{
+		InitializeComponent();
+		OperationLockedViewModelBase.BindLifecycle(
+			this,
+			ViewModel,
+			onLoaded: () => _ = ViewModel.LoadCredentialsAsync(),
+			onUnloaded: ViewModel.CancelPendingLoads );
+	}
+
+	private async void TxtOdooPass_KeyDown( object sender, KeyRoutedEventArgs e )
+		=> await PageHelpers.ExecuteOnEnterAsync( e, ViewModel.SubmitCommand, "OdooSettings", "Submitting Odoo settings" );
+}

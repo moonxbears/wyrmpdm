@@ -1,0 +1,80 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <MSBuildAllProjects Condition="'$(MSBuildVersion)' == '' Or '$(MSBuildVersion)' &lt; '16.0'">$(MSBuildAllProjects);$(MSBuildThisFileFullPath)</MSBuildAllProjects>
+    <HasSharedItems>true</HasSharedItems>
+    <SharedGUID>7D5F32C8-4E2A-4D79-8F34-0E4B6C91B410</SharedGUID>
+    <UiKernelDir>$(MSBuildThisFileDirectory)</UiKernelDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="$(UiKernelDir)**\*.cs"
+             Exclude="$(UiKernelDir)obj\**;$(UiKernelDir)bin\**"
+             Link="Kernel\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Page Include="$(UiKernelDir)**\*.xaml"
+          Exclude="$(UiKernelDir)obj\**;$(UiKernelDir)bin\**;$(UiKernelDir)App.xaml"
+          Link="%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup Condition="!Exists('$(MSBuildProjectDirectory)\App.xaml')">
+    <ApplicationDefinition Remove="App.xaml" />
+    <ApplicationDefinition Include="$(UiKernelDir)App.xaml" Link="App.xaml">
+      <Generator>MSBuild:Compile</Generator>
+    </ApplicationDefinition>
+  </ItemGroup>
+
+  <!-- Asset overlay: head-local Assets\**\*.* win on matching relative path; Kernel SVGs fill the rest (zero PRI collisions) -->
+  <ItemGroup>
+    <_HeadOverlayRoot Include="Assets\*.*" />
+    <_HeadOverlayIcons Include="Assets\Icons\*.svg" />
+    <_HeadOverlayStatusIcons Include="Assets\StatusIcons\*.svg" />
+
+    <Content Include="$(UiKernelDir)Assets\*.*"
+             Exclude="@(_HeadOverlayRoot->'$(UiKernelDir)Assets\%(Filename)%(Extension)')">
+      <Link>Assets\%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="$(UiKernelDir)Assets\Icons\*.svg"
+             Exclude="@(_HeadOverlayIcons->'$(UiKernelDir)Assets\Icons\%(Filename)%(Extension)')">
+      <Link>Assets\Icons\%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="$(UiKernelDir)Assets\StatusIcons\*.svg"
+             Exclude="@(_HeadOverlayStatusIcons->'$(UiKernelDir)Assets\StatusIcons\%(Filename)%(Extension)')">
+      <Link>Assets\StatusIcons\%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Remove="Assets\**\*.*" />
+    <Content Include="Assets\**\*.*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <!-- Unified cross-repo GenerateAssetMap: scans BOTH $(UiKernelDir)Assets\ and head Assets\, head wins per filename -->
+  <Target Name="GenerateAssetMap" BeforeTargets="CoreCompile;XamlPreCompile">
+    <PropertyGroup>
+      <_AssetMapFile>$(IntermediateOutputPath)AssetMap.g.cs</_AssetMapFile>
+    </PropertyGroup>
+    <ItemGroup>
+      <_HeadRootAsset Include="Assets\*.png;Assets\*.ico" Folder="" />
+      <_HeadIconSvg Include="Assets\Icons\*.svg" Folder="Icons/" />
+      <_HeadStatusSvg Include="Assets\StatusIcons\*.svg" Folder="StatusIcons/" />
+
+      <_KernelRootAsset Include="$(UiKernelDir)Assets\*.png;$(UiKernelDir)Assets\*.ico"
+                        Exclude="@(_HeadRootAsset->'$(UiKernelDir)Assets\%(Filename)%(Extension)')" Folder="" />
+      <_KernelIconSvg Include="$(UiKernelDir)Assets\Icons\*.svg"
+                      Exclude="@(_HeadIconSvg->'$(UiKernelDir)Assets\Icons\%(Filename)%(Extension)')" Folder="Icons/" />
+      <_KernelStatusSvg Include="$(UiKernelDir)Assets\StatusIcons\*.svg"
+                        Exclude="@(_HeadStatusSvg->'$(UiKernelDir)Assets\StatusIcons\%(Filename)%(Extension)')" Folder="StatusIcons/" />
+
+      <_AssetMapEntry Include="@(_KernelRootAsset);@(_HeadRootAsset);@(_KernelIconSvg);@(_HeadIconSvg);@(_KernelStatusSvg);@(_HeadStatusSvg)" />
+      <_AssetMapLine Include="@(_AssetMapEntry->'		( &quot;%(Filename)&quot;, &quot;%(Folder)%(Filename)%(Extension)&quot; ),')" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_AssetMapFile)" Overwrite="true" WriteOnlyWhenDifferent="true"
+      Lines="// &lt;auto-generated /&gt; by GenerateAssetMap in HackPDM.UI.Kernel.projitems;namespace HackPDM.Infrastructure%3B;public static partial class Assets;{;	private static readonly (string Key, string Path)[] BundledImages =;	[;@(_AssetMapLine);	]%3B;}" />
+    <ItemGroup>
+      <Compile Remove="$(_AssetMapFile)" />
+      <Compile Include="$(_AssetMapFile)" />
+      <FileWrites Include="$(_AssetMapFile)" />
+    </ItemGroup>
+  </Target>
+</Project>

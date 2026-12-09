@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=HackPDM Lite
+GenericName=Product Data Management Client (Lite)
+Comment=Open-source local-first Product Data Management (PDM) desktop client for CAD & Odoo (Lite edition)
+Exec=HackPDM.Lite
+Icon=hackpdm-lite
+Terminal=false
+Categories=Development;Engineering;Office;
+Keywords=PDM;CAD;Odoo;SolidWorks;Vault;
+StartupWMClass=HackPDM.Lite

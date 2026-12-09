@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />
+    <PackageReference Include="NetArchTest.eNhancedEdition" Version="1.4.5" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <Using Include="HackPDM.Core.Application" />
+    <Using Include="HackPDM.Core.Configuration" />
+    <Using Include="HackPDM.Core.Contracts" />
+    <Using Include="HackPDM.Core.Credentials" />
+    <Using Include="HackPDM.Core.Odoo" />
+    <Using Include="HackPDM.Core.Odoo.Models" />
+    <Using Include="HackPDM.Core.Ops" />
+    <Using Include="HackPDM.Core.Pdm" />
+    <Using Include="HackPDM.Core.Primitives" />
+    <Using Include="HackPDM.Core.Queries" />
+    <Using Include="HackPDM.Core.Services" />
+    <Using Include="HackPDM.Core.SolidWorks" />
+    <Using Include="HackPDM.Core.SolidWorks.Format" />
+    <Using Include="HackPDM.Presentation.Configuration" />
+    <Using Include="HackPDM.Presentation.Contracts" />
+    <Using Include="HackPDM.Presentation.Dialogs" />
+    <Using Include="HackPDM.Presentation.FileManager" />
+    <Using Include="HackPDM.Presentation.Login" />
+    <Using Include="HackPDM.Presentation.Navigation" />
+    <Using Include="HackPDM.Presentation.Search" />
+    <Using Include="HackPDM.Presentation.Settings" />
+    <Using Include="HackPDM.Presentation.State" />
+    <Using Include="HackPDM.Presentation.Status" />
+    <Using Include="HackPDM.Presentation.Windowing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HackPDM.Core\HackPDM.Core.csproj" />
+    <ProjectReference Include="..\HackPDM.Presentation\HackPDM.Presentation.csproj" />
+  </ItemGroup>
+
+</Project>

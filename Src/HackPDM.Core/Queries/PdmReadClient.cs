@@ -1,0 +1,728 @@
+using System.Text.Json;
+
+using HackPDM.Core.Application;
+using HackPDM.Core.Configuration;
+using HackPDM.Core.Contracts;
+using HackPDM.Core.Odoo;
+using HackPDM.Core.Odoo.Models;
+using HackPDM.Core.Pdm;
+using HackPDM.Core.Primitives;
+using HackPDM.Core.Services;
+
+namespace HackPDM.Core.Queries;
+
+/// <summary>
+/// Canonical sealed implementation of <see cref="IPdmReadClient"/>.
+/// Performs 100% read-only queries and strictly never invokes server or workspace writes.
+/// </summary>
+public sealed class PdmReadClient(
+	IQueryTree? queryTree = null,
+	IQueryEntryList? queryEntries = null,
+	IQueryEntryDetails? queryDetails = null,
+	IQuerySearch? querySearch = null,
+	IOdooReadOnlyGateway? readOnlyGateway = null,
+	Func<DownloadResumeDto?>? readResumeState = null ) : IPdmReadClient
+{
+	private readonly IQueryTree _tree = queryTree ?? new QueryTree();
+	private readonly IQueryEntryList _entries = queryEntries ?? new QueryEntryList();
+	private readonly IQueryEntryDetails _details = queryDetails ?? new QueryEntryDetails();
+	private readonly IQuerySearch _search = querySearch ?? new QuerySearch();
+
+	public IOdooReadOnlyGateway ReadOnlyGateway { get; } = readOnlyGateway ?? new OdooReadOnlyGateway();
+
+	public async Task<PdmResult<ServerProbeDto>> ProbeServerAsync(
+		ProbeServerQuery query, CancellationToken ct = default )
+	{
+		ArgumentNullException.ThrowIfNull( query );
+		ct.ThrowIfCancellationRequested();
+
+		PdmResult<JsonElement> res = await OdooRpc.ProbeCommonVersionAsync( query.Url, query.AllowPlainHttp, token: ct ).ConfigureAwait( false );
+		if( !res.IsSuccess )
+			return PdmResult<ServerProbeDto>.Failure( res.Error! );
+
+		JsonElement el = res.Value;
+		string? serverVer = JsonObjectCloner.OptionalString( el, "server_version" )
+			?? JsonObjectCloner.OptionalString( el, "server_serie" );
+		int? proto = el.ValueKind == JsonValueKind.Object
+			&& el.TryGetProperty( "protocol_version", out JsonElement pv )
+			&& pv.ValueKind == JsonValueKind.Number
+			&& pv.TryGetInt32( out int p )
+				? p : null;
+
+		return PdmResult<ServerProbeDto>.Success( new ServerProbeDto( query.Url, Reachable: true, ServerVersion: serverVer, ProtocolVersion: proto ) );
+	}
+
+	public async Task<PdmResult<SessionStatusDto>> GetSessionStatusAsync( CancellationToken ct = default )
+	{
+		ct.ThrowIfCancellationRequested();
+		OdooDefaults odoo = OdooDefaults.Instance;
+		bool isAuth = odoo.OdooId > 0;
+		bool isAdmin = isAuth && await IsCurrentUserPdmAdminCoreAsync( ct ).ConfigureAwait( false );
+
+		return PdmResult<SessionStatusDto>.Success( new SessionStatusDto(
+			IsAuthenticated: isAuth,
+			UserId: odoo.OdooId,
+			Username: odoo.OdooUser,
+			Database: odoo.OdooDb,
+			OdooUrl: odoo.OdooUrl,
+			NodeId: odoo.MyNode?.id,
+			NodeName: odoo.MyNode?.name,
+			RootDirectoryId: odoo.HpDirectoryRoot?.id,
+			VaultRootPath: HackDefaults.Instance.PwaPathAbsolute,
+			TempRootPath: PdmConstants.TemporaryPath,
+			VersionMismatchMessage: null,
+			IsPdmAdmin: isAdmin ) );
+	}
+
+	public async Task<PdmResult<LookupTablesDto>> GetLookupTablesAsync(
+		LookupTablesQuery query, CancellationToken ct = default )
+	{
+		ArgumentNullException.ThrowIfNull( query );
+		ct.ThrowIfCancellationRequested();
+		try
+		{
+			OdooLookupCache cache = query.ForceReload || OdooDefaults.Instance.Lookups.HpTypes is null
+				? await OdooLookupCache.LoadReadOnlyAsync( ct ).ConfigureAwait( false )
+				: OdooDefaults.Instance.Lookups;
+
+			EntryFilterDto[] filters = [ .. ( cache.HpEntryNameFilters ?? [] ).Select( static f =>
+				new EntryFilterDto( f.id ?? 0, f.name_proto ?? "", f.name_regex, Ignored: !string.IsNullOrEmpty( f.name_regex ) ) ) ];
+			FileTypeDto[] types = [ .. ( cache.HpTypes ?? [] ).Select( static t =>
+				new FileTypeDto( t.id ?? 0, t.description ?? t.file_ext ?? "", t.file_ext, null, t.cat_id?.id, Ignored: false ) ) ];
+			PropertyDefDto[] props = [ .. ( cache.HpProperties ?? [] ).Select( static p =>
+				new PropertyDefDto( p.id ?? 0, p.name ?? "", p.prop_type ?? "text" ) ) ];
+			CategoryDto[] cats = [ .. ( cache.HpCategories ?? [] ).Select( static c =>
+				new CategoryDto( c.id ?? 0, c.name ?? "" ) ) ];
+
+			return PdmResult<LookupTablesDto>.Success( new LookupTablesDto( filters, types, props, cats ) );
+		}
+		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
+		{
+			return PdmResult<LookupTablesDto>.Failure( PdmErrorCode.Cancelled, "Cancelled loading lookup tables." );
+		}
+		catch( Exception ex )
+		{
+			return PdmResult<LookupTablesDto>.Failure( OdooTransport.ClassifyException( ex, ct ) );
+		}
+	}
+
+	public async Task<PdmResult<bool>> IsCurrentUserPdmAdminAsync( CancellationToken ct = default )
+	{
+		ct.ThrowIfCancellationRequested();
+		if( OdooDefaults.Instance.OdooId <= 0 )
+			return PdmResult<bool>.Success( false );
+		try
+		{
+			return PdmResult<bool>.Success( await IsCurrentUserPdmAdminCoreAsync( ct ).ConfigureAwait( false ) );
+		}
+		catch( Exception ex )
+		{
+			return PdmResult<bool>.Failure( OdooTransport.ClassifyException( ex, ct ) );
+		}
+	}
+
+	public async Task<PdmResult<DirectoryTreeNodeDto>> GetDirectoryTreeAsync(
+		DirectoryTreeQuery query, IProgress<PdmProgressEvent>? progress = null, CancellationToken ct = default )
+	{
+		ArgumentNullException.ThrowIfNull( query );
+		ct.ThrowIfCancellationRequested();
+		try
+		{
+			string opId = Guid.NewGuid().ToString( "N" );
+			IProgress<string>? strProgress = progress is null
+				? null
+				: new Progress<string>( msg => progress.Report( new PdmProgressEvent(
+					opId, "pdm.directory_tree", PdmProgressKind.Log, Message: msg, TimestampUtc: DateTimeOffset.UtcNow ) ) );
+
+			DirectoryNode? root = await _tree.LoadAsync( strProgress, ct ).ConfigureAwait( false );
+			if( root is null )
+				return PdmResult<DirectoryTreeNodeDto>.Failure( PdmErrorCode.NotFound, "Directory tree could not be loaded." );
+
+			static DirectoryTreeNodeDto MapNode( DirectoryNode node, string? parentPath, int? parentId )
+			{
+				string path = parentPath is null ? node.Name : $"{parentPath}{PwaPaths.DirectorySeparator}{node.Name}";
+				return new DirectoryTreeNodeDto(
+					Id: node.DirectoryId,
+					Name: node.Name,
+					CompleteName: path,
+					ParentId: parentId,
+					EntryCount: 0,
+					Children: [ .. node.Children.Select( c => MapNode( c, path, node.DirectoryId ) ) ] );
+			}
+
+			return PdmResult<DirectoryTreeNodeDto>.Success( MapNode( root, parentPath: null, parentId: null ) );
+		}
+		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
+		{
+			return PdmResult<DirectoryTreeNodeDto>.Failure( PdmErrorCode.Cancelled, "Cancelled." );
+		}
+		catch( Exception ex )
+		{
+			return PdmResult<DirectoryTreeNodeDto>.Failure( OdooTransport.ClassifyException( ex, ct ) );
+		}
+	}
+
+	public async Task<PdmResult<IReadOnlyList<DirectorySummaryDto>>> FindDirectoriesAsync(
+		FindDirectoriesQuery query, CancellationToken ct = default )
+	{
+		ArgumentNullException.ThrowIfNull( query );
+		ct.ThrowIfCancellationRequested();
+		try
+		{
+			if( query.Ids is { Count: > 0 } ids )
+			{
+				Result<IReadOnlyList<OdooRow>> res = await OdooRpc.ReadAsync(
+					HpDirectory.ModelName,
+					[ .. ids.Where( static id => id > 0 ).Distinct() ],
+					[ nameof( HpDirectory.id ), nameof( HpDirectory.name ), "complete_name", nameof( HpDirectory.parent_id ) ],
+					token: ct ).ConfigureAwait( false );
+				if( !res.Ok )
+					return PdmResult<IReadOnlyList<DirectorySummaryDto>>.Failure( PdmErrorCode.UpstreamError, res.Error );
+
+				return PdmResult<IReadOnlyList<DirectorySummaryDto>>.Success(
+					[ .. ( res.Value ?? [] ).Select( MapDirectorySummary ) ] );
+			}
+
+			OdooDomain domain = string.IsNullOrWhiteSpace( query.PathPrefix )
+				? OdooDomain.All
+				: OdooDomain.Where( "complete_name", Operators.ILike, PwaPaths.EscapeLikeLiteral( query.PathPrefix ) );
+
+			Result<IReadOnlyList<OdooRow>> searchRes = await OdooRpc.SearchReadAsync(
+				HpDirectory.ModelName,
+				domain,
+				[ nameof( HpDirectory.id ), nameof( HpDirectory.name ), "complete_name", nameof( HpDirectory.parent_id ) ],
+				limit: 500,
+				token: ct ).ConfigureAwait( false );
+
+			if( !searchRes.Ok )
+				return PdmResult<IReadOnlyList<DirectorySummaryDto>>.Failure( PdmErrorCode.UpstreamError, searchRes.Error );
+
+			return PdmResult<IReadOnlyList<DirectorySummaryDto>>.Success(
+				[ .. ( searchRes.Value ?? [] ).Select( MapDirectorySummary ) ] );
+		}
+		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
+		{
+			return PdmResult<IReadOnlyList<DirectorySummaryDto>>.Failure( PdmErrorCode.Cancelled, "Cancelled." );
+		}
+		catch( Exception ex )
+		{
+			return PdmResult<IReadOnlyList<DirectorySummaryDto>>.Failure( OdooTransport.ClassifyException( ex, ct ) );
+		}
+	}
+
+	public async Task<PdmResult<IReadOnlyList<int>>> GetDirectoryEntryIdsAsync(
+		DirectoryEntryIdsQuery query, CancellationToken ct = default )
+	{
+		ArgumentNullException.ThrowIfNull( query );
+		ct.ThrowIfCancellationRequested();
+		if( query.DirectoryId <= 0 )
+			return PdmResult<IReadOnlyList<int>>.Failure( PdmErrorCode.InvalidInput, "DirectoryId must be positive." );
+
+		Result<IReadOnlyList<int>> res = await HpDirectory.GetDirectoryEntryIDsAsync(
+			query.DirectoryId, withSubEntries: query.Recursive, withDeleted: false, token: ct ).ConfigureAwait( false );
+		return res.Ok
+			? PdmResult<IReadOnlyList<int>>.Success( res.Value ?? [] )
+			: PdmResult<IReadOnlyList<int>>.Failure( PdmErrorCode.UpstreamError, res.Error );
+	}
+
+	public async Task<PdmResult<EntryListPageDto>> ListDirectoryEntriesAsync(
+		ListEntriesQuery query, IProgress<PdmProgressEvent>? progress = null, CancellationToken ct = default )
+	{
+		ArgumentNullException.ThrowIfNull( query );
+		ct.ThrowIfCancellationRequested();
+		try
+		{
+			string? treePath = query.DirectoryCompleteName is { Length: > 0 }
+				? query.DirectoryCompleteName
+				: query.LocalFolderPath is { Length: > 0 }
+					? PwaPaths.ToTreeFolderPath( query.LocalFolderPath )
+					: null;
+			string opId = Guid.NewGuid().ToString( "N" );
+			IProgress<EntryLoadProgress>? loadProgress = progress is null
+				? null
+				: new Progress<EntryLoadProgress>( p => progress.Report( new PdmProgressEvent(
+					opId, "pdm.list_entries", PdmProgressKind.ItemProcessed,
+					Phase: p.Phase, Processed: p.Completed, Total: p.Total, TimestampUtc: DateTimeOffset.UtcNow ) ) );
+
+			EntryListResult result = await _entries.LoadAsync(
+				query.DirectoryId,
+				treePath,
+				query.IncludeDeleted,
+				filterUnknownTypes: !query.IncludeFiltered,
+				loadProgress,
+				ct ).ConfigureAwait( false );
+
+			List<EntryDto> entries = new( result.Rows.Count );
+			foreach( EntryRow row in result.Rows )
+			{
+				if( !query.IncludeLocalOnly && row.ReprType == EntryReprType.Local )
+					continue;
+				entries.Add( MapEntryDto( row ) );
+			}
+
+			return PdmResult<EntryListPageDto>.Success( new EntryListPageDto(
+				entries, result.RemoteCount, result.LocalOnlyCount, result.LocalAndRemoteCount ) );
+		}
+		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
+		{
+			return PdmResult<EntryListPageDto>.Failure( PdmErrorCode.Cancelled, "Cancelled." );
+		}
+		catch( Exception ex )
+		{
+			return PdmResult<EntryListPageDto>.Failure( OdooTransport.ClassifyException( ex, ct ) );
+		}
+	}
+
+	public async Task<PdmResult<EntryDto?>> RefreshEntryStatusAsync(
+		RefreshEntryQuery query, CancellationToken ct = default )
+	{
+		ArgumentNullException.ThrowIfNull( query );
+		ct.ThrowIfCancellationRequested();
+		if( query.EntryId <= 0 )
+			return PdmResult<EntryDto?>.Failure( PdmErrorCode.InvalidInput, "EntryId must be positive." );
+		try
+		{
+			HpEntry? entry = await HpEntry.GetRecordByIdAsync( query.EntryId, token: ct ).ConfigureAwait( false );
+			if( entry is null )
+				return PdmResult<EntryDto?>.Success( null );
+			string? localPath = PwaPaths.ToAbsolute( entry.windows_complete_name );
+			EntryRow row = new()
+			{
+				Id = entry.id,
+				Name = entry.name,
+				FullName = entry.windows_complete_name,
+				LatestId = entry.latest_version_id?.id,
+			};
+			if( localPath is null )
+				return PdmResult<EntryDto?>.Success( MapEntryDto( row ) );
+			EntryRow? refreshed = await _entries.RefreshRowAsync( row, localPath, filterUnknownTypes: false, ct ).ConfigureAwait( false );
+			return PdmResult<EntryDto?>.Success( refreshed is null ? null : MapEntryDto( refreshed ) );
+		}
+		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
+		{
+			return PdmResult<EntryDto?>.Failure( PdmErrorCode.Cancelled, "Cancelled." );
+		}
+		catch( Exception ex )
+		{
+			return PdmResult<EntryDto?>.Failure( OdooTransport.ClassifyException( ex, ct ) );
+		}
+	}
+
+	public async Task<PdmResult<IReadOnlyList<VersionHistoryDto>>> GetEntryHistoryAsync(
+		EntryDetailQuery query, CancellationToken ct = default )
+	{
+		ArgumentNullException.ThrowIfNull( query );
+		ct.ThrowIfCancellationRequested();
+		if( query.EntryId <= 0 )
+			return PdmResult<IReadOnlyList<VersionHistoryDto>>.Failure( PdmErrorCode.InvalidInput, "EntryId must be positive." );
+		try
+		{
+			List<HistoryRow> rows = await _details.GetHistoryAsync( new EntryRow { Id = query.EntryId, LatestId = query.VersionId }, ct ).ConfigureAwait( false );
+			return PdmResult<IReadOnlyList<VersionHistoryDto>>.Success(
+				[ .. rows.Select( r => new VersionHistoryDto(
+					VersionId: r.Version,
+					EntryId: query.EntryId,
+					Name: r.Name ?? "",
+					Revision: 0,
+					AttachmentId: 0,
+					FileSize: r.Size ?? 0,
+					Checksum: null,
+					FileModifyStamp: r.ModDate,
+					CreatedByName: r.ModUser?.name,
+					CreatedDate: r.RelDate,
+					FullName: null,
+					DirectoryCompleteName: null,
+					HasPreview: false ) ) ] );
+		}
+		catch( Exception ex )
+		{
+			return PdmResult<IReadOnlyList<VersionHistoryDto>>.Failure( OdooTransport.ClassifyException( ex, ct ) );
+		}
+	}
+
+	public async Task<PdmResult<IReadOnlyList<VersionRelationDto>>> GetEntryParentsAsync(
+		EntryDetailQuery query, CancellationToken ct = default )
+	{
+		ArgumentNullException.ThrowIfNull( query );
+		ct.ThrowIfCancellationRequested();
+		try
+		{
+			List<ParentRow> rows = await _details.GetParentsAsync( new EntryRow { Id = query.EntryId, LatestId = query.VersionId }, ct ).ConfigureAwait( false );
+			return PdmResult<IReadOnlyList<VersionRelationDto>>.Success(
+				[ .. rows.Select( r => new VersionRelationDto(
+					ChildVersionId: query.VersionId ?? 0,
+					ParentVersionId: r.Version,
+					EntryId: query.EntryId,
+					EntryName: r.Name ?? "",
+					Revision: 0,
+					FullName: r.BasePath,
+					VersionName: r.Name,
+					FileTypeName: null,
+					Count: 1,
+					Checksum: null ) ) ] );
+		}
+		catch( Exception ex )
+		{
+			return PdmResult<IReadOnlyList<VersionRelationDto>>.Failure( OdooTransport.ClassifyException( ex, ct ) );
+		}
+	}
+
+	public async Task<PdmResult<IReadOnlyList<VersionRelationDto>>> GetEntryChildrenAsync(
+		EntryDetailQuery query, CancellationToken ct = default )
+	{
+		ArgumentNullException.ThrowIfNull( query );
+		ct.ThrowIfCancellationRequested();
+		try
+		{
+			List<ChildrenRow> rows = await _details.GetChildrenAsync( new EntryRow { Id = query.EntryId, LatestId = query.VersionId }, ct ).ConfigureAwait( false );
+			return PdmResult<IReadOnlyList<VersionRelationDto>>.Success(
+				[ .. rows.Select( r => new VersionRelationDto(
+					ChildVersionId: r.Version,
+					ParentVersionId: query.VersionId ?? 0,
+					EntryId: query.EntryId,
+					EntryName: r.Name ?? "",
+					Revision: 0,
+					FullName: r.BasePath,
+					VersionName: r.Name,
+					FileTypeName: null,
+					Count: 1,
+					Checksum: null ) ) ] );
+		}
+		catch( Exception ex )
+		{
+			return PdmResult<IReadOnlyList<VersionRelationDto>>.Failure( OdooTransport.ClassifyException( ex, ct ) );
+		}
+	}
+
+	public async Task<PdmResult<IReadOnlyList<VersionPropertyDto>>> GetEntryPropertiesAsync(
+		EntryDetailQuery query, CancellationToken ct = default )
+	{
+		ArgumentNullException.ThrowIfNull( query );
+		ct.ThrowIfCancellationRequested();
+		try
+		{
+			List<PropertiesRow> rows = await _details.GetPropertiesAsync( new EntryRow { Id = query.EntryId, LatestId = query.VersionId }, ct ).ConfigureAwait( false );
+			return PdmResult<IReadOnlyList<VersionPropertyDto>>.Success(
+				[ .. rows.Select( static r => new VersionPropertyDto(
+					Id: r.Property ?? 0,
+					Name: r.Name ?? "",
+					Value: r.ValueData?.ToString() ?? "",
+					PropType: r.Type ?? PropertyType.None ) ) ] );
+		}
+		catch( Exception ex )
+		{
+			return PdmResult<IReadOnlyList<VersionPropertyDto>>.Failure( OdooTransport.ClassifyException( ex, ct ) );
+		}
+	}
+
+	public async Task<PdmResult<IReadOnlyDictionary<int, VersionDetailDto>>> GetVersionsBatchAsync(
+		IReadOnlyList<int> versionIds, CancellationToken ct = default )
+	{
+		ArgumentNullException.ThrowIfNull( versionIds );
+		ct.ThrowIfCancellationRequested();
+		int[] ids = [ .. versionIds.Where( static id => id > 0 ).Distinct() ];
+		if( ids.Length == 0 )
+			return PdmResult<IReadOnlyDictionary<int, VersionDetailDto>>.Success( new Dictionary<int, VersionDetailDto>() );
+		try
+		{
+			Dictionary<int, HpVersion> map = await OdooVersionQueries.FetchVersionsMapAsync(
+				ids,
+				[
+					nameof( HpVersion.id ), nameof( HpVersion.name ), nameof( HpVersion.entry_id ),
+					nameof( HpVersion.file_size ), nameof( HpVersion.checksum ), nameof( HpVersion.file_modify_stamp ),
+					nameof( HpVersion.windows_complete_name ), nameof( HpVersion.dir_id ), nameof( HpVersion.checkout_user ),
+				],
+				chunkSize: 500, pause: null, maxParallelism: null, throwErrorPrefix: null, ct ).ConfigureAwait( false );
+
+			int me = OdooDefaults.Instance.OdooId;
+			Dictionary<int, VersionDetailDto> result = new( map.Count );
+			foreach( var (vid, v) in map )
+			{
+				result[ vid ] = new VersionDetailDto(
+					VersionId: vid,
+					EntryId: v.entry_id?.id ?? 0,
+					Name: v.name ?? "",
+					Revision: 0,
+					FileSize: v.file_size ?? 0,
+					Checksum: v.checksum,
+					FileModifyStamp: v.file_modify_stamp,
+					WindowsCompleteName: v.windows_complete_name,
+					DirectoryCompleteName: v.dir_id?.name,
+					CheckedOutToCurrentUser: ( v.checkout_user?.id is int cu && cu == me ) || v.IsEntryCheckedOutToCurrentUser is true,
+					CheckoutUserName: v.checkout_user?.name );
+			}
+			return PdmResult<IReadOnlyDictionary<int, VersionDetailDto>>.Success( result );
+		}
+		catch( Exception ex )
+		{
+			return PdmResult<IReadOnlyDictionary<int, VersionDetailDto>>.Failure( OdooTransport.ClassifyException( ex, ct ) );
+		}
+	}
+
+	public async Task<PdmResult<IReadOnlyDictionary<int, EntryDetailsBundleDto>>> GetEntryDetailsBatchAsync(
+		BatchEntryDetailsQuery query, CancellationToken ct = default )
+	{
+		ArgumentNullException.ThrowIfNull( query );
+		ct.ThrowIfCancellationRequested();
+		int[] entryIds = [ .. query.EntryIds.Where( static id => id > 0 ).Distinct() ];
+		if( entryIds.Length == 0 )
+			return PdmResult<IReadOnlyDictionary<int, EntryDetailsBundleDto>>.Success( new Dictionary<int, EntryDetailsBundleDto>() );
+
+		Dictionary<int, EntryDetailsBundleDto> result = new( entryIds.Length );
+		foreach( int id in entryIds )
+		{
+			ct.ThrowIfCancellationRequested();
+			EntryDetailQuery single = new( id );
+			IReadOnlyList<VersionHistoryDto> history = query.IncludeHistory
+				? ( await GetEntryHistoryAsync( single, ct ).ConfigureAwait( false ) ).Value ?? []
+				: [];
+			IReadOnlyList<VersionRelationDto> parents = query.IncludeParents
+				? ( await GetEntryParentsAsync( single, ct ).ConfigureAwait( false ) ).Value ?? []
+				: [];
+			IReadOnlyList<VersionRelationDto> children = query.IncludeChildren
+				? ( await GetEntryChildrenAsync( single, ct ).ConfigureAwait( false ) ).Value ?? []
+				: [];
+			IReadOnlyList<VersionPropertyDto> props = query.IncludeProperties
+				? ( await GetEntryPropertiesAsync( single, ct ).ConfigureAwait( false ) ).Value ?? []
+				: [];
+			result[ id ] = new EntryDetailsBundleDto( id, history, parents, children, props );
+		}
+		return PdmResult<IReadOnlyDictionary<int, EntryDetailsBundleDto>>.Success( result );
+	}
+
+	public async Task<PdmResult<SearchResultsDto>> SearchEntriesAsync(
+		SearchEntriesQuery query, CancellationToken ct = default )
+	{
+		ArgumentNullException.ThrowIfNull( query );
+		ct.ThrowIfCancellationRequested();
+		try
+		{
+			List<SearchPropertiesRow> propRows = [];
+			if( !string.IsNullOrWhiteSpace( query.PropertyName ) )
+			{
+				propRows.Add( new SearchPropertiesRow
+				{
+					Name = query.PropertyName,
+					Value = query.PropertyValue ?? "",
+					Comparer = Operators.ILike,
+				} );
+			}
+			EntrySearchQuery legacyQuery = new(
+				FileName: query.NamePattern ?? "",
+				NameComparer: "ilike",
+				CheckedOutToMe: false,
+				DeletedRemotely: query.IncludeDeleted,
+				LocalOnly: false,
+				MaxResults: Math.Clamp( query.Limit, 1, 5000 ),
+				Properties: propRows );
+
+			Result<List<SearchRow>> res = await _search.SearchWithStatusAsync( legacyQuery, ct ).ConfigureAwait( false );
+			if( !res.Ok )
+				return PdmResult<SearchResultsDto>.Failure( PdmErrorCode.UpstreamError, res.Error );
+
+			List<SearchRow> rows = res.Value ?? [];
+			int offset = Math.Max( 0, query.Offset );
+			SearchResultItemDto[] items = [ .. rows.Skip( offset ).Take( query.Limit ).Select( static r => new SearchResultItemDto(
+				EntryId: r.Id ?? 0,
+				LatestVersionId: 0,
+				Name: r.Name ?? "",
+				FullName: string.IsNullOrEmpty( r.Directory ) ? ( r.Name ?? "" ) : $"{r.Directory}\\{r.Name}",
+				Revision: 0,
+				FileSize: 0,
+				DirectoryCompleteName: r.Directory,
+				FileTypeName: null,
+				CheckoutUserName: null,
+				Deleted: false ) ) ];
+
+			return PdmResult<SearchResultsDto>.Success( new SearchResultsDto( items, rows.Count, offset + items.Length < rows.Count ) );
+		}
+		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
+		{
+			return PdmResult<SearchResultsDto>.Failure( PdmErrorCode.Cancelled, "Search cancelled." );
+		}
+		catch( Exception ex )
+		{
+			return PdmResult<SearchResultsDto>.Failure( OdooTransport.ClassifyException( ex, ct ) );
+		}
+	}
+
+	public Task<PdmResult<IReadOnlyList<SearchablePropertyDto>>> GetSearchablePropertiesAsync( CancellationToken ct = default )
+	{
+		ct.ThrowIfCancellationRequested();
+		SearchablePropertyDto[] items = [ .. _search.GetSearchableProperties().Select( static p => new SearchablePropertyDto(
+			Id: p.ID,
+			Name: p.Name ?? "",
+			PropType: p.IsTextOrDate ? "text" : "number" ) ) ];
+		return Task.FromResult( PdmResult<IReadOnlyList<SearchablePropertyDto>>.Success( items ) );
+	}
+
+	public async Task<PdmResult<PreviewImageDto?>> GetPreviewImageAsync(
+		PreviewImageQuery query, CancellationToken ct = default )
+	{
+		ArgumentNullException.ThrowIfNull( query );
+		ct.ThrowIfCancellationRequested();
+		try
+		{
+			int? versionId = query.VersionId;
+			if( versionId is not > 0 && query.EntryId is int eid && eid > 0 )
+			{
+				HpEntry? entry = await HpEntry.GetRecordByIdAsync( eid, includedFields: [ nameof( HpEntry.latest_version_id ) ], token: ct ).ConfigureAwait( false );
+				versionId = entry?.latest_version_id?.id;
+			}
+			if( versionId is not int vid || vid <= 0 )
+				return PdmResult<PreviewImageDto?>.Success( null );
+
+			byte[]? bytes = await _details.GetPreviewImageAsync( vid, ct ).ConfigureAwait( false );
+			return PdmResult<PreviewImageDto?>.Success( bytes is { Length: > 0 } ? new PreviewImageDto( vid, bytes ) : null );
+		}
+		catch( Exception ex )
+		{
+			return PdmResult<PreviewImageDto?>.Failure( OdooTransport.ClassifyException( ex, ct ) );
+		}
+	}
+
+	public async Task<PdmResult<VersionContentStream>> OpenVersionContentStreamAsync(
+		ReadVersionContentQuery query, CancellationToken ct = default )
+	{
+		ArgumentNullException.ThrowIfNull( query );
+		ct.ThrowIfCancellationRequested();
+		if( query.VersionId <= 0 )
+			return PdmResult<VersionContentStream>.Failure( PdmErrorCode.InvalidInput, "VersionId must be positive." );
+
+		try
+		{
+			HpVersion? version = await HpVersion.GetRecordByIdAsync(
+				query.VersionId,
+				includedFields: [ nameof( HpVersion.id ), nameof( HpVersion.name ), nameof( HpVersion.file_size ), nameof( HpVersion.checksum ) ],
+				token: ct ).ConfigureAwait( false );
+			if( version is null )
+				return PdmResult<VersionContentStream>.Failure( PdmErrorCode.NotFound, $"Version {query.VersionId} was not found." );
+
+			Result<byte[]> bytesRes = await ContentTransfer.DownloadBytesAsync( version, ct ).ConfigureAwait( false );
+			if( !bytesRes.Ok )
+				return PdmResult<VersionContentStream>.Failure( PdmErrorCode.UpstreamError, bytesRes.Error );
+
+			byte[] bytes = bytesRes.Value ?? [];
+			MemoryStream ms = new( bytes, writable: false );
+			return PdmResult<VersionContentStream>.Success( new VersionContentStream(
+				VersionId: query.VersionId,
+				FileName: version.name ?? $"version-{query.VersionId}",
+				ContentLength: bytes.Length,
+				Checksum: version.checksum,
+				Stream: ms ) );
+		}
+		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
+		{
+			return PdmResult<VersionContentStream>.Failure( PdmErrorCode.Cancelled, "Cancelled." );
+		}
+		catch( Exception ex )
+		{
+			return PdmResult<VersionContentStream>.Failure( OdooTransport.ClassifyException( ex, ct ) );
+		}
+	}
+
+	public Task<PdmResult<DownloadResumeDto?>> GetResumableDownloadAsync( CancellationToken ct = default )
+	{
+		ct.ThrowIfCancellationRequested();
+		if( readResumeState is not null )
+			return Task.FromResult( PdmResult<DownloadResumeDto?>.Success( readResumeState() ) );
+
+		if( !( HackDefaults.Instance?.PersistDownloadResume ?? true ) )
+			return Task.FromResult( PdmResult<DownloadResumeDto?>.Success( null ) );
+
+		string path = Path.Combine( AppDataPaths.Data, "download-resume.json" );
+		if( !File.Exists( path ) )
+			return Task.FromResult( PdmResult<DownloadResumeDto?>.Success( null ) );
+
+		try
+		{
+			using FileStream stream = File.OpenRead( path );
+			using JsonDocument doc = JsonDocument.Parse( stream );
+			JsonElement root = doc.RootElement;
+			if( root.ValueKind != JsonValueKind.Object )
+				return Task.FromResult( PdmResult<DownloadResumeDto?>.Success( null ) );
+
+			OdooConnectionSettings? conn = OdooDefaults.Instance?.Connection;
+			string expectedKey = $"{conn?.OdooUrl ?? ""}|{conn?.OdooDb ?? ""}|{conn?.OdooUser ?? ""}|{HackDefaults.Instance?.PwaPathAbsolute ?? ""}";
+			string accountKey = JsonObjectCloner.OptionalString( root, "AccountKey" ) ?? "";
+			if( !string.Equals( accountKey, expectedKey, StringComparison.OrdinalIgnoreCase ) )
+				return Task.FromResult( PdmResult<DownloadResumeDto?>.Success( null ) );
+
+			int[] remaining = ReadIntArray( root, "RemainingVersionIds" );
+			int[] pendingEntries = ReadIntArray( root, "PendingEntryIds" );
+			if( remaining.Length == 0 && pendingEntries.Length == 0 )
+				return Task.FromResult( PdmResult<DownloadResumeDto?>.Success( null ) );
+
+			string opKind = JsonObjectCloner.OptionalString( root, "OperationKind" ) ?? "GetLatest";
+			DateTimeOffset updated = root.TryGetProperty( "UpdatedUtc", out JsonElement upEl ) && upEl.TryGetDateTimeOffset( out DateTimeOffset dt )
+				? dt : DateTimeOffset.UtcNow;
+			int total = root.TryGetProperty( "TotalCount", out JsonElement tEl ) && tEl.TryGetInt32( out int t ) ? t : remaining.Length;
+			long bytes = root.TryGetProperty( "DownloadedBytes", out JsonElement bEl ) && bEl.TryGetInt64( out long b ) ? b : 0;
+
+			return Task.FromResult( PdmResult<DownloadResumeDto?>.Success( new DownloadResumeDto(
+				OperationName: opKind,
+				SavedAtUtc: updated,
+				RemainingVersionIds: remaining,
+				CompletedVersionIds: [],
+				TotalCount: total,
+				DownloadedBytes: bytes,
+				IsValid: true ) ) );
+		}
+		catch
+		{
+			return Task.FromResult( PdmResult<DownloadResumeDto?>.Success( null ) );
+		}
+	}
+
+	private static async Task<bool> IsCurrentUserPdmAdminCoreAsync( CancellationToken ct )
+	{
+		Result<bool> res = await OdooRpc.ExecuteAsync<bool>(
+			"res.users", "has_group", [ "hackpdm.group_pdm_admin" ], token: ct ).ConfigureAwait( false );
+		return res.ValueOr( false );
+	}
+
+	private static DirectorySummaryDto MapDirectorySummary( OdooRow row )
+	{
+		string complete = row.Text( "complete_name" ) ?? row.Text( nameof( HpDirectory.name ) ) ?? "";
+		return new DirectorySummaryDto(
+			Id: row.Int( nameof( HpDirectory.id ) ) ?? 0,
+			Name: row.Text( nameof( HpDirectory.name ) ) ?? "",
+			CompleteName: complete,
+			ParentId: row.RefId( nameof( HpDirectory.parent_id ) ),
+			PathSegments: PwaPaths.SegmentsBelowRoot( complete ) );
+	}
+
+	private static EntryDto MapEntryDto( EntryRow row ) => new(
+		Name: row.Name ?? "",
+		FullName: row.FullName ?? "",
+		Extension: row.Type,
+		FileTypeName: row.Type,
+		CategoryName: row.Category?.name,
+		CheckoutUserName: row.Checkout?.name,
+		LocalPath: row.ResolveLocalPath(),
+		EntryId: row.Id,
+		DirectoryId: row.Remote?.Id,
+		LatestVersionId: row.LatestId,
+		Revision: null,
+		SizeBytes: row.Size,
+		Checksum: row.Remote?.LatestChecksum,
+		LocalDate: row.LocalDate,
+		RemoteDate: row.RemoteDate,
+		Status: row.Status,
+		Deleted: row.Status == FileStatus.Dt || row.Remote?.Deleted is true,
+		LocalOnly: row.ReprType == EntryReprType.Local,
+		CheckedOutToCurrentUser: row.Status == FileStatus.Cm );
+
+	private static int[] ReadIntArray( JsonElement root, string prop )
+	{
+		if( !JsonObjectCloner.TryKind( root, prop, JsonValueKind.Array, out JsonElement arr ) || arr.GetArrayLength() == 0 )
+			return [];
+		List<int> list = new( arr.GetArrayLength() );
+		foreach( JsonElement el in arr.EnumerateArray() )
+		{
+			if( el.ValueKind == JsonValueKind.Number && el.TryGetInt32( out int n ) )
+				list.Add( n );
+		}
+		return [ .. list ];
+	}
+}

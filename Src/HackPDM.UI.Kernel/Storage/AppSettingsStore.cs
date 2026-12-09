@@ -1,0 +1,98 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+
+using HackPDM.Core.Configuration;
+using HackPDM.Infrastructure;
+using HackPDM.Presentation.Configuration;
+using HackPDM.Presentation.Contracts;
+
+namespace HackPDM.Storage;
+
+/// <summary>Opens unified settings.json in <see cref="AppDataPaths.Config"/>, migrating legacy settings.</summary>
+public static class AppSettingsStore
+{
+	public const string UiConfigKey = AppSettingsBackend.UiConfigKey;
+	public static string FilePath => Path.Combine( AppDataPaths.Config, "settings.json" );
+
+	private static string LegacyAppConfigPath => Path.Combine(
+		AppDataPaths.IsConfigOverridden
+			? AppDataPaths.Config
+			: Environment.GetFolderPath( Environment.SpecialFolder.Personal ),
+		"AppConfig.json" );
+
+	internal static readonly AppSettingsBackend Backend = new(
+		settingsFilePath: FilePath,
+		legacyAppConfigPath: LegacyAppConfigPath,
+		isConfigOverridden: static () => AppDataPaths.IsConfigOverridden,
+		hasUiThreadAccess: static () => UiDispatcher.Current.HasThreadAccess,
+		runOnUiThreadAsync: static ( action, ct ) => UiDispatcher.Current.RunAsync( action, ct ),
+		importPackagedSettings: ImportPackagedSettings,
+		onGlobalDataChanged: StatusBrushes.InvalidateCache );
+
+	public static void StartPreload() => Backend.StartPreload();
+	public static Task<JsonFileSettingsProvider> EnsureLoadedAsync( CancellationToken ct = default )
+		=> Backend.EnsureLoadedAsync( ct );
+	public static JsonFileSettingsProvider GetOrOpen() => Backend.GetOrOpen();
+	internal static AppUiConfig LoadUiConfig() => Backend.LoadUiConfig();
+	internal static Task BeginFlushFromUiThread( CancellationToken ct = default )
+		=> Backend.BeginFlushFromUiThread( Backend.GlobalData, ct );
+
+	private static void ImportPackagedSettings( JsonFileSettingsProvider settings )
+	{
+		try
+		{
+			List<KeyValuePair<string, object?>> values = Windows.Storage.ApplicationData.Current.LocalSettings.Values
+				.Where( v => !v.Key.StartsWith( "__UNO__", StringComparison.Ordinal )
+					&& !v.Key.StartsWith( "__Uno.", StringComparison.Ordinal ) )
+				.Select( v => new KeyValuePair<string, object?>(
+					v.Key, AppSettingsBackend.UnwrapLocalSettingValue( v.Value ) ) )
+				.ToList();
+			int imported = settings.ImportMissing( values );
+			if( imported > 0 )
+			{
+				HackLogger.Info(
+					"Settings", $"Imported {imported} value(s) from packaged app settings to '{settings.FilePath}'" );
+			}
+		}
+		catch( Exception e )
+		{
+			HackLogger.Debug( "Settings", $"No packaged settings to import: {e.Message}" );
+		}
+	}
+}
+
+/// <summary>Adapter exposing <see cref="AppSettingsStore.Backend"/> via <see cref="IUiConfigStore"/>.</summary>
+public sealed class UiConfigStore : IUiConfigStore
+{
+	public bool IsLoaded => AppSettingsStore.Backend.IsUiConfigLoaded;
+
+	public AppUiConfig GlobalData
+	{
+		get => AppSettingsStore.Backend.GlobalData;
+		set => AppSettingsStore.Backend.GlobalData = value;
+	}
+
+	public void Save() => AppSettingsStore.Backend.SaveUiConfig( GlobalData );
+
+	public Task SaveAsync( CancellationToken ct = default )
+		=> AppSettingsStore.Backend.SaveUiConfigAsync( GlobalData, ct );
+
+	public Task FlushAsync( CancellationToken ct = default )
+		=> AppSettingsStore.Backend.FlushUiConfigAsync( GlobalData, ct );
+
+	public void SaveSafe()
+	{
+		try
+		{
+			AppSettingsStore.Backend.QueueSaveUiConfig( GlobalData );
+		}
+		catch( Exception e )
+		{
+			HackLogger.Warn( "Settings", $"Could not save UI config: {e.Message}", e );
+		}
+	}
+}

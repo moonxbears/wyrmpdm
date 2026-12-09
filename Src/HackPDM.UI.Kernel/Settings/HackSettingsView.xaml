@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+	x:Class="HackPDM.Settings.HackSettingsView"
+	xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+	Background="Transparent"
+	mc:Ignorable="d">
+	<Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" RowDefinitions="Auto,Auto,Auto" RowSpacing="12">
+		<TextBox
+			Grid.Row="0"
+			Header="PWA folder"
+			PlaceholderText="Working vault folder path"
+			Style="{StaticResource OutlinedTextBoxStyle}"
+			Text="{x:Bind ViewModel.PwaPath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+		<Button
+			Grid.Row="0"
+			Grid.Column="1"
+			VerticalAlignment="Center"
+			Command="{x:Bind ViewModel.BrowsePwaCommand}"
+			Content="Browse…"
+			Style="{StaticResource OutlinedButtonStyle}" />
+
+		<TextBox
+			Grid.Row="1"
+			Header="Temporary folder"
+			PlaceholderText="Temporary preview folder path"
+			Style="{StaticResource OutlinedTextBoxStyle}"
+			Text="{x:Bind ViewModel.TempFolderPath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+		<Button
+			Grid.Row="1"
+			Grid.Column="1"
+			VerticalAlignment="Center"
+			Command="{x:Bind ViewModel.BrowseTempCommand}"
+			Content="Browse…"
+			Style="{StaticResource OutlinedButtonStyle}" />
+
+		<Button
+			Grid.Row="2"
+			Grid.ColumnSpan="2"
+			Margin="0,4,0,0"
+			HorizontalAlignment="Right"
+			Command="{x:Bind ViewModel.SubmitCommand}"
+			Content="Save"
+			Style="{StaticResource FilledButtonStyle}" />
+	</Grid>
+</Page>

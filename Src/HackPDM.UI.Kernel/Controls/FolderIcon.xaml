@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+	x:Class="HackPDM.Controls.FolderIcon"
+	xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+	IsHitTestVisible="False">
+	<Viewbox
+		x:Name="IconBox"
+		Width="18"
+		Height="18"
+		Stretch="Uniform">
+		<Grid Width="32" Height="32">
+			<Grid x:Name="ClosedGroup">
+				<Path
+					x:Name="ClosedFolderBody"
+					Data="M 2.5,6.2 C 2.5,4.9 3.5,3.8 4.8,3.8 L 12.1,3.8 C 12.9,3.8 13.6,4.2 14.0,4.8 L 15.9,7.4 L 27.2,7.4 C 28.5,7.4 29.5,8.4 29.5,9.7 L 29.5,25.2 C 29.5,26.5 28.5,27.5 27.2,27.5 L 4.8,27.5 C 3.5,27.5 2.5,26.5 2.5,25.2 Z"
+					Fill="#F0AD32"
+					Stroke="#7A4E08"
+					StrokeLineJoin="Round"
+					StrokeThickness="1.6" />
+				<Path
+					x:Name="ClosedFolderHighlight"
+					Data="M 3.6,10.0 L 28.4,10.0 L 28.4,12.0 L 3.6,12.0 Z"
+					Fill="#FFE08C"
+					Opacity="0.82" />
+			</Grid>
+			<Grid x:Name="OpenGroup" x:Load="{x:Bind IsOpen, Mode=OneWay}" Loaded="OpenGroup_Loaded">
+				<Path
+					x:Name="OpenFolderBack"
+					Data="M 2.8,6.2 C 2.8,4.9 3.8,3.8 5.1,3.8 L 12.1,3.8 C 12.9,3.8 13.6,4.2 14.0,4.8 L 15.9,7.4 L 26.8,7.4 C 28.0,7.4 29.0,8.4 29.0,9.6 L 29.0,14.2 L 2.8,14.2 Z"
+					Fill="#C78418"
+					Stroke="#7A4E08"
+					StrokeLineJoin="Round"
+					StrokeThickness="1.5" />
+				<Path
+					Data="M 4.4,10.6 L 27.4,10.6 L 27.4,13.4 L 4.4,13.4 Z"
+					Fill="#1F1508"
+					Opacity="0.40" />
+				<Path
+					x:Name="OpenFolderFront"
+					Data="M 2.1,13.8 C 1.7,12.7 2.4,11.6 3.6,11.6 L 28.4,11.6 C 29.6,11.6 30.3,12.7 29.9,13.8 L 27.7,25.8 C 27.5,26.8 26.6,27.5 25.6,27.5 L 6.4,27.5 C 5.4,27.5 4.5,26.8 4.3,25.8 Z"
+					Fill="#F7BE4A"
+					Stroke="#7A4E08"
+					StrokeLineJoin="Round"
+					StrokeThickness="1.5" />
+			</Grid>
+			<Path
+				x:Name="RootAccent"
+				x:Load="{x:Bind IsRoot, Mode=OneWay}"
+				Data="M 20.8,10.8 L 25.4,10.8 L 20.0,26.2 L 15.4,26.2 Z"
+				Fill="#F5EEFF"
+				Opacity="0.86" />
+			<Grid
+				x:Name="LocalBadge"
+				x:Load="{x:Bind IsLocalOrigin, Mode=OneWay}"
+				Width="14"
+				Height="14"
+				HorizontalAlignment="Right"
+				VerticalAlignment="Bottom">
+				<Ellipse Fill="#10853B" Stroke="#FFFFFF" StrokeThickness="1.8" />
+				<Path
+					Data="M 7,3.8 L 7,10.2 M 3.8,7 L 10.2,7"
+					Stroke="#FFFFFF"
+					StrokeEndLineCap="Round"
+					StrokeStartLineCap="Round"
+					StrokeThickness="2.0" />
+			</Grid>
+			<Grid
+				x:Name="RemoteBadge"
+				x:Load="{x:Bind IsRemoteOrigin, Mode=OneWay}"
+				Width="14"
+				Height="14"
+				HorizontalAlignment="Right"
+				VerticalAlignment="Bottom">
+				<Ellipse Fill="#0369A1" Stroke="#FFFFFF" StrokeThickness="1.8" />
+				<Ellipse
+					Width="5.4"
+					Height="5.4"
+					HorizontalAlignment="Center"
+					VerticalAlignment="Center"
+					Fill="#FFFFFF" />
+			</Grid>
+		</Grid>
+	</Viewbox>
+</UserControl>

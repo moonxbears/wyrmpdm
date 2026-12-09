@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+	x:Class="HackPDM.Shell.HomeView"
+	xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+	xmlns:controls="using:HackPDM.Controls"
+	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+	mc:Ignorable="d">
+	<Page.Resources>
+		<Style x:Key="ShellDrawerStyle" TargetType="Border">
+			<Setter Property="Background" Value="{ThemeResource HackSurfaceContainerLowBrush}" />
+			<Setter Property="BorderBrush" Value="{StaticResource HackPanelStrokeBrush}" />
+			<Setter Property="Visibility" Value="Collapsed" />
+		</Style>
+		<Style x:Key="ShellDrawerHeaderStyle" TargetType="Border">
+			<Setter Property="Padding" Value="16,4,8,4" />
+			<Setter Property="BorderBrush" Value="{ThemeResource OutlineVariantBrush}" />
+			<Setter Property="BorderThickness" Value="0,0,0,1" />
+		</Style>
+		<Style x:Key="ShellDrawerHostStyle" TargetType="ContentControl">
+			<Setter Property="HorizontalAlignment" Value="Stretch" />
+			<Setter Property="VerticalAlignment" Value="Stretch" />
+			<Setter Property="HorizontalContentAlignment" Value="Stretch" />
+			<Setter Property="VerticalContentAlignment" Value="Stretch" />
+		</Style>
+		<Style x:Key="ShellDrawerIconStyle" TargetType="FontIcon">
+			<Setter Property="FontSize" Value="16" />
+			<Setter Property="Foreground" Value="{ThemeResource OnSurfaceVariantBrush}" />
+		</Style>
+		<Style x:Key="ShellIconBarStyle" TargetType="StackPanel">
+			<Setter Property="VerticalAlignment" Value="Center" />
+			<Setter Property="Orientation" Value="Horizontal" />
+			<Setter Property="Spacing" Value="2" />
+		</Style>
+		<Style x:Key="ShellMiniActionsStyle" BasedOn="{StaticResource ShellIconBarStyle}" TargetType="StackPanel">
+			<Setter Property="Margin" Value="0,0,8,0" />
+			<Setter Property="Visibility" Value="Collapsed" />
+		</Style>
+	</Page.Resources>
+
+	<Grid ColumnDefinitions="80,*" KeyDown="HomeView_KeyDown">
+		<!--  Navigation rail (items populated from UiSlotKeys.NavRailPages)  -->
+		<Grid x:Name="NavRail" Padding="0,8,0,12" RowDefinitions="Auto,*,Auto">
+			<Button
+				x:Name="RailBackButton"
+				Margin="0,0,0,8"
+				HorizontalAlignment="Center"
+				Click="RailBack_Click"
+				IsEnabled="False"
+				Style="{StaticResource PaneIconButtonStyle}"
+				ToolTipService.ToolTip="Back (Alt+Left)">
+				<FontIcon FontSize="16" Glyph="&#xE72B;" />
+			</Button>
+			<StackPanel x:Name="NavRailItemsPanel" Grid.Row="1" Spacing="8" />
+			<StackPanel x:Name="NavRailBottomPanel" Grid.Row="2" Spacing="8" />
+		</Grid>
+
+		<Grid Grid.Column="1">
+			<Grid.RowDefinitions>
+				<RowDefinition Height="*" />
+				<RowDefinition Height="Auto" />
+				<RowDefinition x:Name="StatusDrawerRow" Height="0" />
+			</Grid.RowDefinitions>
+
+			<!--  Primary Workspace Frame + Optional Side Search Drawer  -->
+			<Grid Grid.Row="0">
+				<ContentControl
+					x:Name="MainUiLockHost"
+					IsTabStop="False"
+					PreviewKeyDown="MainUiLockHost_PreviewKeyDown"
+					Style="{StaticResource ShellDrawerHostStyle}">
+					<Grid x:Name="MainAndSearchGrid">
+						<Frame x:Name="NavFrame" />
+
+						<controls:PaneSplitter
+							x:Name="SearchSplitter"
+							DragCompleted="ShellSplitter_DragCompleted"
+							DragDelta="SearchSplitter_DragDelta"
+							Orientation="Vertical"
+							Visibility="Collapsed" />
+
+						<Border
+							x:Name="DockedSearchDrawer"
+							BorderThickness="1,0,0,0"
+							Style="{StaticResource ShellDrawerStyle}">
+							<Grid RowDefinitions="Auto,*">
+								<Border x:Name="SearchDrawerHeader" Grid.Row="0" Style="{StaticResource ShellDrawerHeaderStyle}">
+									<Grid ColumnDefinitions="*,Auto">
+										<StackPanel
+											Grid.Column="0"
+											VerticalAlignment="Center"
+											Orientation="Horizontal"
+											Spacing="6">
+											<FontIcon
+												x:Name="SearchDrawerIcon"
+												Glyph="&#xE721;"
+												Style="{StaticResource ShellDrawerIconStyle}" />
+											<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Search Vault" />
+										</StackPanel>
+										<StackPanel
+											x:Name="SearchHeaderActions"
+											Grid.Column="1"
+											Style="{StaticResource ShellIconBarStyle}" />
+									</Grid>
+								</Border>
+								<Grid Grid.Row="1" ColumnDefinitions="*,Auto">
+									<ContentControl
+										x:Name="DockedSearchHost"
+										Grid.Column="0"
+										Style="{StaticResource ShellDrawerHostStyle}" />
+									<StackPanel
+										x:Name="MiniSearchHostActions"
+										Grid.Column="1"
+										Style="{StaticResource ShellMiniActionsStyle}" />
+								</Grid>
+							</Grid>
+						</Border>
+					</Grid>
+				</ContentControl>
+				<Border
+					x:Name="MainUiLockOverlay"
+					Background="{ThemeResource HackUiLockScrimBrush}"
+					IsHitTestVisible="True"
+					PointerPressed="MainUiLockOverlay_SwallowPointer"
+					PointerWheelChanged="MainUiLockOverlay_SwallowPointer"
+					RightTapped="MainUiLockOverlay_SwallowRightTapped"
+					Visibility="Collapsed" />
+			</Grid>
+
+			<controls:PaneSplitter
+				x:Name="StatusSplitter"
+				Grid.Row="1"
+				DragCompleted="ShellSplitter_DragCompleted"
+				DragDelta="StatusSplitter_DragDelta"
+				Orientation="Horizontal"
+				Visibility="Collapsed" />
+
+			<!--  Docked Bottom Status Log Extension  -->
+			<Border
+				x:Name="DockedStatusDrawer"
+				Grid.Row="2"
+				BorderThickness="0,1,0,0"
+				Style="{StaticResource ShellDrawerStyle}">
+				<Grid RowDefinitions="Auto,*">
+					<Border x:Name="StatusDrawerHeader" Grid.Row="0" Style="{StaticResource ShellDrawerHeaderStyle}">
+						<Grid ColumnDefinitions="*,Auto">
+							<StackPanel
+								Grid.Column="0"
+								VerticalAlignment="Center"
+								Orientation="Horizontal"
+								Spacing="8">
+								<FontIcon
+									x:Name="StatusDrawerIcon"
+									Glyph="&#xE9D9;"
+									Style="{StaticResource ShellDrawerIconStyle}" />
+								<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Status Log" />
+							</StackPanel>
+							<StackPanel
+								x:Name="StatusHeaderActions"
+								Grid.Column="1"
+								Style="{StaticResource ShellIconBarStyle}" />
+						</Grid>
+					</Border>
+					<Grid Grid.Row="1" ColumnDefinitions="*,Auto">
+						<ContentControl
+							x:Name="DockedStatusHost"
+							Grid.Column="0"
+							Style="{StaticResource ShellDrawerHostStyle}" />
+						<StackPanel
+							x:Name="MiniStatusHostActions"
+							Grid.Column="1"
+							Style="{StaticResource ShellMiniActionsStyle}" />
+					</Grid>
+				</Grid>
+			</Border>
+		</Grid>
+
+		<Canvas x:Name="ShellOverlayCanvas" Grid.ColumnSpan="2" />
+	</Grid>
+</Page>

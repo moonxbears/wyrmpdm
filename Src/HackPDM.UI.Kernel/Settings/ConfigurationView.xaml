@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+	x:Class="HackPDM.Settings.ConfigurationView"
+	xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+	Background="{ThemeResource BackgroundBrush}"
+	mc:Ignorable="d">
+	<ScrollViewer>
+		<StackPanel
+			MaxWidth="820"
+			Margin="24,20"
+			HorizontalAlignment="Stretch"
+			Spacing="16">
+			<StackPanel Spacing="4">
+				<TextBlock Style="{StaticResource HeadlineSmall}" Text="Configuration" />
+				<TextBlock
+					Foreground="{ThemeResource OnSurfaceVariantBrush}"
+					Style="{StaticResource BodyMedium}"
+					Text="Manage Odoo server credentials and local workspace folders." />
+			</StackPanel>
+
+			<Border Style="{StaticResource HackSettingsCardStyle}">
+				<StackPanel Spacing="16">
+					<StackPanel Spacing="2">
+						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Odoo Connection" />
+						<TextBlock Style="{StaticResource HackCaptionStyle}" Text="Endpoint host, database, and login account." />
+					</StackPanel>
+					<Frame x:Name="OdooFrame" />
+				</StackPanel>
+			</Border>
+
+			<Border Style="{StaticResource HackSettingsCardStyle}">
+				<StackPanel Spacing="16">
+					<StackPanel Spacing="2">
+						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Local Folders" />
+						<TextBlock Style="{StaticResource HackCaptionStyle}" Text="Local vault directory (PWA) and temporary preview/working folder." />
+					</StackPanel>
+					<Frame x:Name="HackFrame" />
+				</StackPanel>
+			</Border>
+		</StackPanel>
+	</ScrollViewer>
+</Page>

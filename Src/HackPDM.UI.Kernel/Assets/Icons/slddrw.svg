@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<defs>
+    <linearGradient id="paper" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="80%" stop-color="#F7FAFE"/>
+      <stop offset="100%" stop-color="#E6EFF8"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFEC59"/>
+      <stop offset="55%" stop-color="#FFCA0A"/>
+      <stop offset="100%" stop-color="#F2A000"/>
+    </linearGradient>
+    <linearGradient id="tblock" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#BAE6FD"/>
+      <stop offset="100%" stop-color="#7DD3FC"/>
+    </linearGradient>
+  </defs>
+  <!-- Crisp white paper sheet behind all drawing views -->
+  <rect x="1.0" y="2.2" width="22.0" height="19.6" rx="1.2" fill="url(#paper)" stroke="#182C4A" stroke-width="1.4" stroke-linejoin="round"/>
+  <!-- Top-left orthographic view -->
+  <rect x="3.2" y="4.4" width="9.2" height="5.1" rx="0.25" fill="url(#gold)" stroke="#6E3B00" stroke-width="1.0" stroke-linejoin="round"/>
+  <path d="M 4.0,5.2 H 11.6" stroke="#FFFAD0" stroke-width="0.7" stroke-linecap="round"/>
+  <!-- Top-right orthographic view -->
+  <rect x="14.2" y="4.4" width="6.5" height="5.1" rx="0.25" fill="url(#gold)" stroke="#6E3B00" stroke-width="1.0" stroke-linejoin="round"/>
+  <path d="M 15.0,5.2 H 19.9" stroke="#FFFAD0" stroke-width="0.7" stroke-linecap="round"/>
+  <!-- Bottom-left orthographic view (iconic inverted-T stepped block) -->
+  <path d="M 3.2,19.4 V 15.0 H 6.0 V 11.5 H 9.8 V 15.0 H 12.4 V 19.4 Z" fill="url(#gold)" stroke="#6E3B00" stroke-width="1.0" stroke-linejoin="round"/>
+  <path d="M 6.6,12.3 H 9.2" stroke="#FFFAD0" stroke-width="0.7" stroke-linecap="round"/>
+  <!-- Bottom-right sky-blue technical title block (faithful to original slddrw.svg sky-blue) -->
+  <rect x="14.2" y="11.6" width="7.8" height="9.2" fill="url(#tblock)" stroke="#182C4A" stroke-width="1.0" stroke-linejoin="round"/>
+  <rect x="14.2" y="11.6" width="7.8" height="2.8" fill="#38BDF8" stroke="#182C4A" stroke-width="1.0" stroke-linejoin="round"/>
+  <path d="M 15.4,13.0 H 20.6" stroke="#E0F7FF" stroke-width="0.7" stroke-linecap="round"/>
+  <path d="M 15.5,16.4 H 20.6 M 15.5,18.4 H 19.6" stroke="#0369A1" stroke-width="0.85" stroke-linecap="round"/>
+</svg>

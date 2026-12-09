@@ -1,0 +1,7 @@
+<Project>
+  <!-- Evaluated AFTER Uno.Sdk sets $(UsingUnoSdk) and Microsoft.NET.Test.Sdk sets $(IsTestProject).
+       Enforces strict non-transitive dependencies on pure net10.0 non-UI, non-test libraries. -->
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net10.0' And '$(UsingUnoSdk)' != 'true' And '$(IsTestProject)' != 'true'">
+    <DisableTransitiveProjectReferences>true</DisableTransitiveProjectReferences>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,34 @@
+<Project>
+  <!-- Allow any enclosing workspace/solution to supply shared build overrides (e.g., HackPdmVersion) -->
+  <Import Project="$(HackPdmOuterBuildProps)" Condition="'$(HackPdmOuterBuildProps)' != '' And Exists('$(HackPdmOuterBuildProps)')" />
+
+  <PropertyGroup>
+    <LangVersion>14</LangVersion>
+  </PropertyGroup>
+
+  <!-- The one HackPDM version: the client's assembly, file and package versions all come from it.
+       Release builds override it from the git tag (vX.Y.Z): dotnet publish -p:HackPdmVersion=X.Y.Z
+       The server's hp.settings "client_version" is the oldest client version it accepts. -->
+  <PropertyGroup>
+    <HackPdmVersion Condition="'$(HackPdmVersion)' == ''">1.2.0</HackPdmVersion>
+    <Version>$(HackPdmVersion)</Version>
+    <AssemblyVersion>$(HackPdmVersion).0</AssemblyVersion>
+    <FileVersion>$(HackPdmVersion).0</FileVersion>
+    <InformationalVersion>$(HackPdmVersion)</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <!-- Uno single project: the package (MSIX) manifest's version -->
+    <ApplicationDisplayVersion>$(HackPdmVersion)</ApplicationDisplayVersion>
+    <ApplicationVersion>1</ApplicationVersion>
+
+    <!-- Publishing & Windows Explorer File Properties metadata -->
+    <Product Condition="'$(Product)' == ''">HackPDM Lite</Product>
+    <Company>HackPDM</Company>
+    <Authors>Justin Johnson and HackPDM Contributors</Authors>
+    <Description>Open-source local-first Product Data Management (PDM) desktop client for CAD &amp; Odoo (Lite edition).</Description>
+    <Copyright>Copyright (c) HackPDM Contributors (GPL-3.0)</Copyright>
+    <PackageProjectUrl Condition="'$(PackageProjectUrl)' == ''">https://github.com/moonxbears/wyrmpdm</PackageProjectUrl>
+    <RepositoryUrl Condition="'$(RepositoryUrl)' == ''">https://github.com/moonxbears/wyrmpdm</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
+  </PropertyGroup>
+</Project>

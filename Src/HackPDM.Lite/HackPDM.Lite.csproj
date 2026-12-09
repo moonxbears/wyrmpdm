@@ -1,0 +1,116 @@
+<Project Sdk="Uno.Sdk">
+  <PropertyGroup>
+    <UnoSingleProject>true</UnoSingleProject>
+    <UnoFeatures>Svg;Material;Toolkit</UnoFeatures>
+    <UnoDisableResizetizer>true</UnoDisableResizetizer>
+    <UnoResizetizerEnabled>false</UnoResizetizerEnabled>
+    <DisableDefaultUnoResizetizerItems>true</DisableDefaultUnoResizetizerItems>
+    <NoWarn>$(NoWarn);NU1605;NU1903;NU1202;CA1416</NoWarn>
+    <PackageConflictResolution>false</PackageConflictResolution>
+    <OutputType Condition="$(TargetFramework.Contains('windows'))">WinExe</OutputType>
+    <OutputType Condition="!$(TargetFramework.Contains('windows'))">Exe</OutputType>
+    <TargetFrameworks>net10.0-windows10.0.26100.0;net10.0-desktop</TargetFrameworks>
+    <TargetPlatformMinVersion Condition="$(TargetFramework.Contains('windows'))">10.0.17763.0</TargetPlatformMinVersion>
+    <AssemblyName>HackPDM.Lite</AssemblyName>
+    <RootNamespace>HackPDM</RootNamespace>
+    <Product>HackPDM Lite</Product>
+    <ApplicationManifest Condition="$(TargetFramework.Contains('windows'))">app.manifest</ApplicationManifest>
+    <Platform>x64</Platform>
+    <Platforms>x86;x64;ARM64</Platforms>
+    <PublishProfile Condition="$(TargetFramework.Contains('windows'))">win-$(Platform).pubxml</PublishProfile>
+    <EnableMsixTooling Condition="$(TargetFramework.Contains('windows'))">true</EnableMsixTooling>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableWindowsTargeting Condition="$(TargetFramework.Contains('windows'))">true</EnableWindowsTargeting>
+    <WindowsTargetPlatformVersion Condition="$(TargetFramework.Contains('windows'))">10.0.26100.0</WindowsTargetPlatformVersion>
+    <WindowsAppSDKSelfContained Condition="$(TargetFramework.Contains('windows'))">true</WindowsAppSDKSelfContained>
+    <RuntimeIdentifier Condition="('$(Platform)' == 'AnyCPU' or '$(Platform)' == 'Any CPU') and '$(RuntimeIdentifier)' == '' and $(TargetFramework.Contains('windows'))">win-x64</RuntimeIdentifier>
+    <PublishReadyToRun Condition="'$(Configuration)' == 'Debug'">False</PublishReadyToRun>
+    <PublishReadyToRun Condition="'$(Configuration)' != 'Debug'">True</PublishReadyToRun>
+    <PublishTrimmed>False</PublishTrimmed>
+    <SupportedOSPlatformVersion Condition="$(TargetFramework.Contains('windows'))">10.0.17763.0</SupportedOSPlatformVersion>
+    <ApplicationIcon>Assets\hackpdm-icon.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(EnableSmokeTests)' == 'true'">
+    <DefineConstants>$(DefineConstants);SMOKE_TESTS</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(EnableSmokeTests)' == 'true'">
+    <Compile Include="..\HackPDM.SmokeTests.Core\**\*.cs" Link="SmokeTests\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <PropertyGroup Condition="'$(DisableHasPackageAndPublishMenuAddedByProject)'!='true' and '$(EnableMsixTooling)'=='true'">
+    <HasPackageAndPublishMenu>true</HasPackageAndPublishMenu>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="HackPdmEdition" Value="lite" />
+    <AssemblyMetadata Include="HackPdmGitHubRepo" Value="moonxbears/wyrmpdm" />
+    <AssemblyMetadata Include="HackPdmAssetPrefix" Value="HackPDM-Lite-" />
+    <AssemblyMetadata Include="HackPdmAllowLegacyScalarFallback" Value="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Microsoft.UI.Xaml.Controls" />
+    <Using Include="HackPDM.Core.Application" />
+    <Using Include="HackPDM.Core.Contracts" />
+    <Using Include="HackPDM.Core.Odoo" />
+    <Using Include="HackPDM.Core.Primitives" />
+    <Using Include="HackPDM.Presentation.Configuration" />
+    <Using Include="HackPDM.Presentation.Dialogs" />
+    <Using Include="HackPDM.Presentation.FileManager" />
+    <Using Include="HackPDM.Presentation.Login" />
+    <Using Include="HackPDM.Presentation.Navigation" />
+    <Using Include="HackPDM.Presentation.Search" />
+    <Using Include="HackPDM.Presentation.Settings" />
+    <Using Include="HackPDM.Presentation.State" />
+    <Using Include="HackPDM.Presentation.Status" />
+    <Using Include="HackPDM.Presentation.Windowing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HackPDM.Core\HackPDM.Core.csproj" />
+    <ProjectReference Include="..\HackPDM.Presentation\HackPDM.Presentation.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="$(TargetFramework.Contains('windows'))">
+    <Manifest Include="$(ApplicationManifest)" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(DisableMsixProjectCapabilityAddedByProject)'!='true' and '$(EnableMsixTooling)'=='true'">
+    <ProjectCapability Include="Msix" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0" PrivateAssets="all" />
+    <PackageReference Include="WinUI.TableView" Version="1.5.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AdditionalFiles Include="..\..\BannedSymbols.txt" Link="BannedSymbols.txt" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <UnoImage Remove="**\*.svg" />
+  </ItemGroup>
+
+  <ItemGroup Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'windows'">
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260529003" />
+  </ItemGroup>
+
+  <Target Name="RemoveTransitiveWindowsDesktopDependenciesForExe"
+          AfterTargets="ResolvePackageAssets"
+          BeforeTargets="_CheckForTransitiveWindowsDesktopDependencies"
+          Condition="!$(TargetFramework.Contains('windows'))">
+    <ItemGroup>
+      <TransitiveFrameworkReference Remove="@(TransitiveFrameworkReference)"
+        Condition="'%(Identity)' == 'Microsoft.WindowsDesktop.App' Or
+                   '%(Identity)' == 'Microsoft.WindowsDesktop.App.WPF' Or
+                   '%(Identity)' == 'Microsoft.WindowsDesktop.App.WindowsForms'" />
+    </ItemGroup>
+  </Target>
+
+  <Import Project="..\HackPDM.UI.Kernel\HackPDM.UI.Kernel.projitems" Label="Shared" />
+</Project>

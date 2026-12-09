@@ -1,15 +1,8 @@
 # files that will always have CRLF line endings on checkout
-*.cs eol=crlf
-*.resx eol=crlf
-*.rc eol=crlf
-*.csproj eol=crlf
-*.config eol=crlf
-*.sln eol=crlf
-*.settings eol=crlf
+* text=auto
 
-# files that will always have LF (Linux) line endings on checkout
-*.py text eol=lf
-*.sql text eol=lf
+# shell scripts must keep LF line endings
+*.sh text eol=lf
 
 # don't change binary files
 *.psd binary
@@ -20,5 +13,4 @@
 *.gif binary
 *.SLDPRT binary
 *.SLDASM binary
-*.dll
-
+*.dll binary

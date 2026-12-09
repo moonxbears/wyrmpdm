@@ -1,0 +1,7 @@
+T:System.Net.Http.HttpClient;Route all HTTP and Odoo RPC calls through HackPDM.Core application ports (IPdmReadClient / IPdmWorkflowService).
+T:System.Net.Http.HttpMessageInvoker;Route all HTTP and Odoo RPC calls through HackPDM.Core application ports.
+T:System.Net.Http.SocketsHttpHandler;Route all HTTP and Odoo RPC calls through HackPDM.Core application ports.
+T:System.Net.Http.HttpClientHandler;Route all HTTP and Odoo RPC calls through HackPDM.Core application ports.
+T:System.Net.WebClient;Route all HTTP and Odoo RPC calls through HackPDM.Core application ports.
+T:System.Net.WebRequest;Route all HTTP and Odoo RPC calls through HackPDM.Core application ports.
+T:System.Net.Sockets.TcpClient;Route all network calls through HackPDM.Core application ports.

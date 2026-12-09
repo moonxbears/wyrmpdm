@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Application
+	x:Class="HackPDM.HackApp"
+	xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+	xmlns:controls="using:Microsoft.UI.Xaml.Controls"
+	xmlns:ctrl="using:HackPDM.Controls"
+	xmlns:infra="using:HackPDM.Infrastructure"
+	xmlns:tv="using:WinUI.TableView">
+	<Application.Resources>
+		<ResourceDictionary>
+			<ResourceDictionary.MergedDictionaries>
+				<controls:XamlControlsResources />
+				<MaterialToolkitTheme xmlns="using:Uno.Toolkit.UI.Material" />
+				<ResourceDictionary Source="ms-appx:///Microsoft.UI.Xaml/DensityStyles/Compact.xaml" />
+				<ResourceDictionary Source="ms-appx:///WinUI.TableView/Themes/TableView.xaml" />
+				<ResourceDictionary Source="ms-appx:///WinUI.TableView/Themes/TableViewColumnHeader.xaml" />
+				<ResourceDictionary Source="ms-appx:///Styles/HackControls.xaml" />
+				<ResourceDictionary>
+					<infra:ValueTextConverter x:Key="ValueFormatter" />
+					<infra:FileSizeConverter x:Key="FileSizeFormatter" />
+					<infra:LocalDateTimeConverter x:Key="LocalDateFormatter" />
+					<infra:OperatorConverter x:Key="OperationConverter" />
+					<infra:HexToBrushConverter x:Key="HexToBrush" />
+					<infra:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+					<infra:TypeIconConverter x:Key="TypeIcon" />
+					<infra:StatusIconConverter x:Key="StatusIcon" />
+					<infra:FileStatusDescriptionConverter x:Key="StatusDescription" />
+					<infra:StatusRowBackgroundConverter x:Key="StatusRowBackground" />
+					<infra:StatusTextBrushConverter x:Key="StatusTextBrush" />
+				</ResourceDictionary>
+				<ctrl:DetailCellTemplates />
+			</ResourceDictionary.MergedDictionaries>
+			<!--  Default, Dark, and Light dictionaries may be recolored dynamically by the active theme controller.  -->
+			<ResourceDictionary.ThemeDictionaries>
+				<ResourceDictionary x:Key="Default">
+					<CornerRadius x:Key="HackPanelCornerRadius">10</CornerRadius>
+					<Thickness x:Key="HackPanelBorderThickness">3</Thickness>
+					<Color x:Key="HackSurfaceContainerColor">#1E1F25</Color>
+					<Color x:Key="HackSurfaceContainerLowColor">#1A1B21</Color>
+					<Color x:Key="HackSurfaceContainerHighColor">#282A2F</Color>
+					<SolidColorBrush x:Key="HackSurfaceContainerBrush" Color="#1E1F25" />
+					<SolidColorBrush x:Key="HackSurfaceContainerLowBrush" Color="#1A1B21" />
+					<SolidColorBrush x:Key="HackSurfaceContainerHighBrush" Color="#282A2F" />
+					<SolidColorBrush x:Key="HackUiLockScrimBrush" Color="#48000000" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundAlternate" Color="#0BE2E2E9" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundPointerOver" Color="#24FFFFFF" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundPressed" Color="#30FFFFFF" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundSelected" Color="#3D60CDFF" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundSelectedPointerOver" Color="#5460CDFF" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundSelectedPressed" Color="#3360CDFF" />
+				</ResourceDictionary>
+				<ResourceDictionary x:Key="Dark">
+					<CornerRadius x:Key="HackPanelCornerRadius">10</CornerRadius>
+					<Thickness x:Key="HackPanelBorderThickness">3</Thickness>
+					<Color x:Key="HackSurfaceContainerColor">#1E1F25</Color>
+					<Color x:Key="HackSurfaceContainerLowColor">#1A1B21</Color>
+					<Color x:Key="HackSurfaceContainerHighColor">#282A2F</Color>
+					<SolidColorBrush x:Key="HackSurfaceContainerBrush" Color="#1E1F25" />
+					<SolidColorBrush x:Key="HackSurfaceContainerLowBrush" Color="#1A1B21" />
+					<SolidColorBrush x:Key="HackSurfaceContainerHighBrush" Color="#282A2F" />
+					<SolidColorBrush x:Key="HackUiLockScrimBrush" Color="#48000000" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundAlternate" Color="#0BE2E2E9" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundPointerOver" Color="#24FFFFFF" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundPressed" Color="#30FFFFFF" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundSelected" Color="#3D60CDFF" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundSelectedPointerOver" Color="#5460CDFF" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundSelectedPressed" Color="#3360CDFF" />
+				</ResourceDictionary>
+				<ResourceDictionary x:Key="Light">
+					<CornerRadius x:Key="HackPanelCornerRadius">10</CornerRadius>
+					<Thickness x:Key="HackPanelBorderThickness">3</Thickness>
+					<Color x:Key="HackSurfaceContainerColor">#EEEDF4</Color>
+					<Color x:Key="HackSurfaceContainerLowColor">#F4F3FA</Color>
+					<Color x:Key="HackSurfaceContainerHighColor">#E8E7EF</Color>
+					<SolidColorBrush x:Key="HackSurfaceContainerBrush" Color="#EEEDF4" />
+					<SolidColorBrush x:Key="HackSurfaceContainerLowBrush" Color="#F4F3FA" />
+					<SolidColorBrush x:Key="HackSurfaceContainerHighBrush" Color="#E8E7EF" />
+					<SolidColorBrush x:Key="HackUiLockScrimBrush" Color="#2E000000" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundAlternate" Color="#091A1B21" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundPointerOver" Color="#16000000" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundPressed" Color="#22000000" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundSelected" Color="#2E005FB8" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundSelectedPointerOver" Color="#40005FB8" />
+					<SolidColorBrush x:Key="TableViewRowBackgroundSelectedPressed" Color="#24005FB8" />
+				</ResourceDictionary>
+			</ResourceDictionary.ThemeDictionaries>
+
+			<SolidColorBrush x:Key="HackPanelStrokeBrush" Color="DimGray" />
+			<CornerRadius x:Key="HackPanelCornerRadius">10</CornerRadius>
+			<Thickness x:Key="HackPanelBorderThickness">3</Thickness>
+
+			<Style BasedOn="{StaticResource CompactTableViewStyle}" TargetType="tv:TableView" />
+			<Style BasedOn="{StaticResource CompactTableViewStyle}" TargetType="ctrl:EntryTableView" />
+
+			<!--  Lean EntryTableView row/cell templates (EntryTableView draws hover and selection itself).  -->
+			<Style
+				x:Key="LeanTableViewRowStyle"
+				BasedOn="{StaticResource DefaultTableViewRowStyle}"
+				TargetType="tv:TableViewRow">
+				<Setter Property="Background" Value="Transparent" />
+				<Setter Property="Template">
+					<Setter.Value>
+						<ControlTemplate TargetType="tv:TableViewRow">
+							<Grid
+								x:Name="ContentBorder"
+								Background="{TemplateBinding Background}"
+								Control.IsTemplateFocusTarget="True">
+								<tv:TableViewRowPresenter
+									x:Name="RowPresenter"
+									Margin="{TemplateBinding Padding}"
+									HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+									VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+							</Grid>
+						</ControlTemplate>
+					</Setter.Value>
+				</Setter>
+			</Style>
+			<Style
+				x:Key="LeanTableViewCellStyle"
+				BasedOn="{StaticResource DefaultTableViewCellStyle}"
+				TargetType="tv:TableViewCell">
+				<Setter Property="Background" Value="Transparent" />
+				<Setter Property="Template">
+					<Setter.Value>
+						<ControlTemplate TargetType="tv:TableViewCell">
+							<Border x:Name="RootBorder" Background="{TemplateBinding Background}">
+								<ContentPresenter
+									x:Name="Content"
+									Margin="{TemplateBinding Padding}"
+									HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+									VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+							</Border>
+						</ControlTemplate>
+					</Setter.Value>
+				</Setter>
+			</Style>
+		</ResourceDictionary>
+	</Application.Resources>
+</Application>
