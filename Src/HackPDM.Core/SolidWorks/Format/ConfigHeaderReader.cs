@@ -2,6 +2,8 @@ using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
 
+using HackPDM.Core.Configuration;
+
 namespace HackPDM.Core.SolidWorks.Format;
 
 /// <summary>
@@ -38,6 +40,8 @@ public static class ConfigHeaderReader
 		catch( Exception e ) when( e is ArgumentOutOfRangeException or InvalidDataException )
 		{
 			// keep what was read before the stream stopped making sense
+			HackLogger.Warn( nameof( ConfigHeaderReader ),
+				$"Stopped reading configuration header (doc version {version}) after {names.Count} entries: {e.Message}" );
 		}
 		return names;
 	}

@@ -35,6 +35,8 @@ public sealed class PathConversionTests : IDisposable
 	{
 		// "a/b" without spaces is one segment in Odoo complete names
 		Assert.Equal( "a/b", PwaPaths.ToRelative( "root / a/b" ) );
+		Assert.Equal( [ "a/b" ], PwaPaths.Segments( "root / a/b" ) );
+		Assert.Equal( [ "a/b" ], PwaPaths.SegmentsBelowRoot( "root / a/b" ) );
 	}
 
 	// ---- server name / tree path ("root\a\b" or "root/a/b") -> local path

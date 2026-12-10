@@ -60,7 +60,7 @@ jobs:
             exit 1
           fi
 
-          # Strict zero-fonts & 96-SVG check
+          # Strict zero-fonts & 95-SVG check
           if [ -d publish/HackPDM-Lite/Assets/Fonts ]; then
             font_count="$(find publish/HackPDM-Lite/Assets/Fonts -type f | wc -l)"
             test "$font_count" -eq 0
@@ -69,7 +69,7 @@ jobs:
           status_count="$(find publish/HackPDM-Lite/Assets/StatusIcons -maxdepth 1 -type f -name '*.svg' | wc -l)"
           echo "Published SVG counts: Icons=$icon_count, StatusIcons=$status_count"
           test "$icon_count" -eq 86
-          test "$status_count" -eq 10
+          test "$status_count" -eq 9
 
       - uses: actions/upload-artifact@v4
         if: always()

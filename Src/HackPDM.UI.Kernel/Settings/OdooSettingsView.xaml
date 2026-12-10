@@ -7,8 +7,33 @@
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
 	Background="Transparent"
 	mc:Ignorable="d">
-	<Grid ColumnDefinitions="*,*" ColumnSpacing="12" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="12">
-		<Grid Grid.Row="0" Grid.ColumnSpan="2" ColumnDefinitions="*,160" ColumnSpacing="12">
+	<Grid ColumnDefinitions="*,*" ColumnSpacing="12" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="12">
+		<Border
+			Grid.Row="0"
+			Grid.ColumnSpan="2"
+			Style="{StaticResource HackBannerWarningStyle}"
+			Visibility="{x:Bind ViewModel.IsKeyringDegraded, Mode=OneWay}">
+			<Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+				<FontIcon
+					VerticalAlignment="Center"
+					FontSize="16"
+					Foreground="{ThemeResource OnTertiaryContainerBrush}"
+					Glyph="&#xE7BA;" />
+				<StackPanel Grid.Column="1" Spacing="2">
+					<TextBlock
+						Foreground="{ThemeResource OnTertiaryContainerBrush}"
+						Style="{StaticResource TitleSmall}"
+						Text="{x:Bind ViewModel.KeyringWarningTitle, Mode=OneWay}" />
+					<TextBlock
+						Foreground="{ThemeResource OnTertiaryContainerBrush}"
+						Style="{StaticResource BodySmall}"
+						Text="{x:Bind ViewModel.KeyringWarningMessage, Mode=OneWay}"
+						TextWrapping="Wrap" />
+				</StackPanel>
+			</Grid>
+		</Border>
+
+		<Grid Grid.Row="1" Grid.ColumnSpan="2" ColumnDefinitions="*,160" ColumnSpacing="12">
 			<TextBox
 				Header="Odoo Address"
 				PlaceholderText="localhost or pdm.example.com"
@@ -23,20 +48,20 @@
 		</Grid>
 
 		<CheckBox
-			Grid.Row="1"
+			Grid.Row="2"
 			Grid.ColumnSpan="2"
 			Content="Use HTTPS (recommended)"
 			IsChecked="{x:Bind ViewModel.OdooUseHttps, Mode=TwoWay}" />
 
 		<TextBox
-			Grid.Row="2"
+			Grid.Row="3"
 			Grid.Column="0"
 			Header="Database"
 			PlaceholderText="Database name (e.g. odoopdm)"
 			Style="{StaticResource OutlinedTextBoxStyle}"
 			Text="{x:Bind ViewModel.OdooDb, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
 		<TextBox
-			Grid.Row="2"
+			Grid.Row="3"
 			Grid.Column="1"
 			Header="User"
 			PlaceholderText="Username or email"
@@ -44,7 +69,7 @@
 			Text="{x:Bind ViewModel.OdooUser, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
 
 		<PasswordBox
-			Grid.Row="3"
+			Grid.Row="4"
 			Grid.ColumnSpan="2"
 			Header="Password or API key"
 			KeyDown="TxtOdooPass_KeyDown"
@@ -53,7 +78,7 @@
 			Style="{StaticResource OutlinedPasswordBoxStyle}" />
 
 		<Button
-			Grid.Row="4"
+			Grid.Row="5"
 			Grid.ColumnSpan="2"
 			Margin="0,4,0,0"
 			HorizontalAlignment="Right"

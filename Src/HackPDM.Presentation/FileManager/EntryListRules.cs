@@ -58,7 +58,7 @@ public static class EntryListRules
 					localPending.Add( r );
 					modifiedCount++;
 					break;
-				case FileStatus.Ro or FileStatus.Nv or FileStatus.Co or FileStatus.Dt:
+				case FileStatus.Ro or FileStatus.Nv or FileStatus.Co:
 					remotePending.Add( r );
 					break;
 			}

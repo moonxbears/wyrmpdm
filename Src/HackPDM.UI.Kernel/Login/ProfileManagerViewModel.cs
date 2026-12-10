@@ -66,6 +66,7 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 	private Task? _inspectTask;
 	private bool _batchingSessionLogs;
 	private StatusCounts _counts;
+	private string _activeProfileId = string.Empty;
 
 	public ProfileManagerViewModel(
 		LoginSession session,
@@ -97,6 +98,7 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 
 	public RangeObservableCollection<BasicStatusMessage> OStatus { get; } = [];
 	public RangeObservableCollection<BasicStatusMessage> FilteredStatus { get; } = [];
+	public RangeObservableCollection<SavedProfileEntry> SavedProfiles { get; } = [];
 	public string[] CategoryFilterOptions => SharedCategoryFilterOptions;
 	public string[] LevelFilterOptions => SharedLevelFilterOptions;
 
@@ -107,14 +109,23 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 	partial void OnIsLoggedInChanged( bool value ) => _session.IsLoggedIn = value;
 
 	[ObservableProperty]
-	[NotifyPropertyChangedFor( nameof( IsBusy ), nameof( IsIdle ), nameof( CanMutateSession ), nameof( LoginButtonText ) )]
-	[NotifyCanExecuteChangedFor( nameof( LoginCommand ), nameof( LogoutCommand ), nameof( LoadProfileCommand ), nameof( CancelOperationCommand ) )]
+	[NotifyPropertyChangedFor( nameof( IsBusy ), nameof( IsIdle ), nameof( CanMutateSession ), nameof( CanSwitchSavedProfile ), nameof( CanRemoveSavedProfile ), nameof( CanSaveCurrentProfile ), nameof( LoginButtonText ) )]
+	[NotifyCanExecuteChangedFor( nameof( LoginCommand ), nameof( LogoutCommand ), nameof( LoadProfileCommand ), nameof( SwitchSavedProfileCommand ), nameof( SaveCurrentProfileToListCommand ), nameof( RemoveSavedProfileCommand ), nameof( CancelOperationCommand ) )]
 	public partial bool IsLoggingIn { get; set; }
 
 	[ObservableProperty]
-	[NotifyPropertyChangedFor( nameof( IsBusy ), nameof( IsIdle ), nameof( CanMutateSession ), nameof( TestConnectionButtonText ) )]
-	[NotifyCanExecuteChangedFor( nameof( LoginCommand ), nameof( LogoutCommand ), nameof( LoadProfileCommand ), nameof( CancelOperationCommand ) )]
+	[NotifyPropertyChangedFor( nameof( IsBusy ), nameof( IsIdle ), nameof( CanMutateSession ), nameof( CanSwitchSavedProfile ), nameof( CanRemoveSavedProfile ), nameof( CanSaveCurrentProfile ), nameof( TestConnectionButtonText ) )]
+	[NotifyCanExecuteChangedFor( nameof( LoginCommand ), nameof( LogoutCommand ), nameof( LoadProfileCommand ), nameof( SwitchSavedProfileCommand ), nameof( SaveCurrentProfileToListCommand ), nameof( RemoveSavedProfileCommand ), nameof( CancelOperationCommand ) )]
 	public partial bool IsTestingConnection { get; set; }
+
+	[ObservableProperty]
+	[NotifyPropertyChangedFor( nameof( HasSelectedSavedProfile ), nameof( CanSwitchSavedProfile ), nameof( CanRemoveSavedProfile ), nameof( SelectedSavedProfileSummary ) )]
+	[NotifyCanExecuteChangedFor( nameof( SwitchSavedProfileCommand ), nameof( RemoveSavedProfileCommand ) )]
+	public partial SavedProfileEntry? SelectedSavedProfile { get; set; }
+
+	[ObservableProperty] public partial bool IsKeyringDegraded { get; set; }
+	[ObservableProperty] public partial string KeyringWarningTitle { get; set; } = string.Empty;
+	[ObservableProperty] public partial string KeyringWarningMessage { get; set; } = string.Empty;
 
 	[ObservableProperty] public partial string LoginStatusText { get; set; } = string.Empty;
 	[ObservableProperty] public partial string ConnectionTargetText { get; set; } = string.Empty;
@@ -137,6 +148,15 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 	public bool IsBusy => IsLoggingIn || IsTestingConnection;
 	public bool IsIdle => !IsBusy;
 	public bool CanMutateSession => IsIdle && !IsOperationLocked;
+	public bool HasSavedProfiles => SavedProfiles.Count > 0;
+	public bool HasSelectedSavedProfile => SelectedSavedProfile is not null;
+	public bool CanSwitchSavedProfile => ProfileStatusRules.CanSwitchToProfile( SelectedSavedProfile, _activeProfileId, CanMutateSession );
+	public bool CanRemoveSavedProfile => SelectedSavedProfile is not null && CanMutateSession;
+	public bool CanSaveCurrentProfile => ProfileStatusRules.CanSaveCurrentProfile(
+		OdooDefaults.Instance.OdooAddress, OdooDefaults.Instance.OdooDb, CanMutateSession );
+	public string SelectedSavedProfileSummary => SelectedSavedProfile is { } entry
+		? ProfileStatusRules.FormatSavedProfileSubtitle( entry )
+		: string.Empty;
 	public string LoginButtonText => IsLoggingIn ? "Signing in…" : "Odoo Login";
 	public string TestConnectionButtonText => IsTestingConnection ? "Testing…" : "Test Connection";
 	public string ConnectionBadgeText => IsLoggedIn ? "Signed In" : "Not Signed In";
@@ -154,6 +174,8 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		_session.MessageLogged += OnSessionMessageLogged;
 		_session.MessagesCleared += OnSessionMessagesCleared;
 		SyncFromSession();
+		RefreshKeyringWarning();
+		RefreshSavedProfiles();
 	}
 
 	protected override void OnDetached()
@@ -167,9 +189,66 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 	protected override void OnOperationLockChanged()
 	{
 		OnPropertyChanged( nameof( CanMutateSession ) );
+		OnPropertyChanged( nameof( CanSwitchSavedProfile ) );
+		OnPropertyChanged( nameof( CanRemoveSavedProfile ) );
+		OnPropertyChanged( nameof( CanSaveCurrentProfile ) );
 		LoginCommand.NotifyCanExecuteChanged();
 		LogoutCommand.NotifyCanExecuteChanged();
 		LoadProfileCommand.NotifyCanExecuteChanged();
+		SwitchSavedProfileCommand.NotifyCanExecuteChanged();
+		SaveCurrentProfileToListCommand.NotifyCanExecuteChanged();
+		RemoveSavedProfileCommand.NotifyCanExecuteChanged();
+	}
+
+	public void RefreshKeyringWarning()
+	{
+		KeyringWarningBanner banner = ProfileStatusRules.BuildKeyringWarning(
+			_session.CredentialStoreDegraded, _session.CredentialStoreDegradedWarning );
+		IsKeyringDegraded = banner.IsVisible;
+		KeyringWarningTitle = banner.Title;
+		KeyringWarningMessage = banner.Message;
+	}
+
+	public void RefreshSavedProfiles()
+	{
+		IReadOnlyList<SavedProfileEntry> profiles = ProfileStore.GetSavedProfiles();
+		OdooConnectionSettings conn = OdooDefaults.Instance.Connection;
+		_activeProfileId = ProfileStatusRules.ResolveCurrentProfileId( conn );
+		string? previousSelectedId = SelectedSavedProfile?.Id;
+
+		SavedProfiles.ReplaceAll( profiles );
+
+		SavedProfileEntry? nextSelected = null;
+		if( !string.IsNullOrEmpty( previousSelectedId ) )
+		{
+			for( int i = 0; i < profiles.Count; i++ )
+			{
+				if( string.Equals( profiles[ i ].Id, previousSelectedId, StringComparison.OrdinalIgnoreCase ) )
+				{
+					nextSelected = profiles[ i ];
+					break;
+				}
+			}
+		}
+		nextSelected ??= ProfileStatusRules.FindActiveSavedProfile(
+			profiles,
+			conn.OdooAddress,
+			conn.OdooPort,
+			conn.OdooUseHttps,
+			conn.OdooDb,
+			conn.OdooUser,
+			conn.OdooCredentialTarget );
+		nextSelected ??= profiles.Count > 0 ? profiles[ 0 ] : null;
+
+		SelectedSavedProfile = nextSelected;
+		OnPropertyChanged( nameof( HasSavedProfiles ) );
+		OnPropertyChanged( nameof( CanSwitchSavedProfile ) );
+		OnPropertyChanged( nameof( CanRemoveSavedProfile ) );
+		OnPropertyChanged( nameof( CanSaveCurrentProfile ) );
+		OnPropertyChanged( nameof( SelectedSavedProfileSummary ) );
+		SwitchSavedProfileCommand.NotifyCanExecuteChanged();
+		RemoveSavedProfileCommand.NotifyCanExecuteChanged();
+		SaveCurrentProfileToListCommand.NotifyCanExecuteChanged();
 	}
 
 	public void RefreshConnectionSummary() => _ = RefreshConnectionSummaryAsync();
@@ -372,12 +451,28 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		await RunWithLockAsync( _dialogs, "Load Profile", async () =>
 		{
 			bool targetChanged;
+			string? applyError = null;
 			try
 			{
-				targetChanged = await Task.Run( () => ApplyProfileAndDetectChange( profile ), token );
+				targetChanged = await Task.Run(
+					() => ProfileStatusRules.ApplyProfileDataAndResetSession(
+						_session, profile, saveToMru: true, settings: null, out _ ),
+					token );
 			}
 			catch( OperationCanceledException ) when( token.IsCancellationRequested )
 			{
+				return;
+			}
+			catch( ArgumentException ex )
+			{
+				applyError = ex.Message;
+				targetChanged = false;
+			}
+			if( applyError is not null )
+			{
+				LogError( ProfileStatusCategory.Configuration, $"Unable to apply profile '{fileName}': {applyError}" );
+				await _dialogs.ShowMessageAsync(
+					applyError, "Invalid Profile", MessageBoxButtons.OK, MessageBoxIcon.Warning );
 				return;
 			}
 
@@ -389,12 +484,104 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		if( !applied )
 			return;
 
+		RefreshSavedProfiles();
+		RefreshKeyringWarning();
 		string targetSummary = await Task.Run( FormatConnectionTarget, token );
 		LogBanner( StatusMessage.INFO, ProfileStatusCategory.Configuration, $"Loaded profile '{fileName}' ({targetSummary})." );
 		if( string.IsNullOrEmpty( profile.Password ) )
 			LogSession( StatusMessage.WARNING, ProfileStatusCategory.Configuration,
 				$"Profile '{fileName}' has no password; existing keyring or Configurations credentials will be used." );
 		await RefreshConnectionSummaryAsync();
+	} );
+
+	[RelayCommand( CanExecute = nameof( CanSwitchSavedProfile ) )]
+	private Task SwitchSavedProfileAsync() => GuardProfileAsync( "Switch profile", ProfileStatusCategory.Configuration, async () =>
+	{
+		if( SelectedSavedProfile is not { } target || !CanSwitchSavedProfile )
+			return;
+		if( !await LockGate.EnsureNotLockedAsync( _dialogs, "Switch Profile" ) )
+			return;
+
+		CancellationToken token = CtsHelper.Replace( ref _operationCts ).Token;
+		SavedProfileEntry? switched = null;
+		bool applied = false;
+		await RunWithLockAsync( _dialogs, "Switch Profile", async () =>
+		{
+			string? switchError = null;
+			try
+			{
+				applied = await Task.Run(
+					() => ProfileStatusRules.ApplyProfileSwitchAndResetSession(
+						_session, target.Id, settings: null, out switched ),
+					token );
+			}
+			catch( OperationCanceledException ) when( token.IsCancellationRequested )
+			{
+				return;
+			}
+			catch( ArgumentException ex )
+			{
+				switchError = ex.Message;
+			}
+			if( switchError is not null )
+			{
+				LogError( ProfileStatusCategory.Configuration, $"Unable to switch profile '{target.DisplayName}': {switchError}" );
+				await _dialogs.ShowMessageAsync(
+					switchError, "Invalid Profile", MessageBoxButtons.OK, MessageBoxIcon.Warning );
+				return;
+			}
+			if( !applied || switched is null )
+				return;
+
+			ResetSessionState( clearVersionMismatch: true );
+			await _accountChanged();
+		} );
+		if( !applied || switched is null )
+			return;
+
+		RefreshSavedProfiles();
+		RefreshKeyringWarning();
+		string targetSummary = await Task.Run( FormatConnectionTarget, token );
+		LogBanner( StatusMessage.INFO, ProfileStatusCategory.Configuration,
+			$"Switched to saved profile '{switched.DisplayName}' ({targetSummary})." );
+		await RefreshConnectionSummaryAsync();
+	} );
+
+	[RelayCommand( CanExecute = nameof( CanSaveCurrentProfile ) )]
+	private Task SaveCurrentProfileToListAsync() => GuardProfileAsync( "Save profile", ProfileStatusCategory.Configuration, async () =>
+	{
+		if( !CanSaveCurrentProfile )
+			return;
+		SavedProfileEntry? saved;
+		try
+		{
+			saved = await Task.Run( () => ProfileStore.SaveCurrentProfile() );
+		}
+		catch( ArgumentException ex )
+		{
+			LogError( ProfileStatusCategory.Configuration, $"Cannot save current profile: {ex.Message}" );
+			await _dialogs.ShowMessageAsync(
+				ex.Message, "Invalid Profile", MessageBoxButtons.OK, MessageBoxIcon.Warning );
+			return;
+		}
+
+		RefreshSavedProfiles();
+		SelectedSavedProfile = saved;
+		LogBanner( StatusMessage.INFO, ProfileStatusCategory.Configuration,
+			$"Saved '{saved.DisplayName}' to saved profiles (metadata and keyring reference only)." );
+	} );
+
+	[RelayCommand( CanExecute = nameof( CanRemoveSavedProfile ) )]
+	private Task RemoveSavedProfileAsync() => GuardProfileAsync( "Remove saved profile", ProfileStatusCategory.Configuration, async () =>
+	{
+		if( SelectedSavedProfile is not { } target )
+			return;
+		bool removed = await Task.Run( () => ProfileStore.RemoveSavedProfile( target.Id ) );
+		if( !removed )
+			return;
+		RefreshSavedProfiles();
+		LogBanner( StatusMessage.INFO, ProfileStatusCategory.Configuration,
+			$"Removed saved profile '{target.DisplayName}'." );
 	} );
 
 	[RelayCommand]
@@ -472,6 +659,7 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 	private async Task FinalizeSuccessfulLoginAsync( CancellationToken token )
 	{
 		OdooDefaults odoo = OdooDefaults.Instance;
+		_session.IsCurrentUserPdmAdmin = odoo.IsCurrentUserPdmAdmin;
 		string accountKey = $"{odoo.OdooUrl}|{odoo.OdooDb}|{odoo.OdooUser}|{HackDefaults.Instance.PwaPathAbsolute}";
 		if( _session.LoggedInAs( accountKey ) )
 		{
@@ -484,12 +672,26 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 		_search.LoadLookups();
 
 		bool savedCredentials = await Task.Run( () => odoo.SaveCredentials(), token );
+		try
+		{
+			await Task.Run( () => ProfileStore.SaveCurrentProfile(), token );
+		}
+		catch( ArgumentException ex )
+		{
+			HackLogger.Warn( "Profile", $"Skipped updating MRU saved profile on login: {ex.Message}", ex );
+		}
+		RefreshSavedProfiles();
+		RefreshKeyringWarning();
+
+		bool storedPersistently = savedCredentials && !IsKeyringDegraded;
 		LogSession(
-			savedCredentials ? StatusMessage.INFO : StatusMessage.WARNING,
+			storedPersistently ? StatusMessage.INFO : StatusMessage.WARNING,
 			ProfileStatusCategory.Settings,
-			savedCredentials
+			storedPersistently
 				? $"Credentials saved to keyring ({odoo.OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials})."
-				: "Credentials were not stored in the system keyring." );
+				: IsKeyringDegraded && KeyringWarningMessage.Length > 0
+					? KeyringWarningMessage
+					: "Credentials could not be stored in the system keyring; password is kept in memory for this session only." );
 		LogBanner( StatusMessage.SUCCESS, ProfileStatusCategory.Login,
 			$"Signed in as '{odoo.OdooUser}' (uid {odoo.OdooId}) on '{odoo.OdooDb}'." );
 		LoginStatusText = "Opening File Manager…";
@@ -593,19 +795,6 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 
 	// ------------------------------------------------------------------ profile IO & inspection
 
-	private static bool ApplyProfileAndDetectChange( SavedProfileData profile )
-	{
-		OdooDefaults d = OdooDefaults.Instance;
-		var before = (d.OdooUrl, d.OdooDb, d.OdooUser, d.OdooPass, d.OdooCredentialTarget, Pwa: HackDefaults.Instance.PwaPathAbsolute);
-		ProfileStore.Apply( profile );
-		return !string.Equals( before.Pwa, HackDefaults.Instance.PwaPathAbsolute, PwaPaths.PathComparison )
-			|| !string.Equals( before.OdooUrl, d.OdooUrl, StringComparison.OrdinalIgnoreCase )
-			|| !string.Equals( before.OdooDb, d.OdooDb, StringComparison.Ordinal )
-			|| !string.Equals( before.OdooUser, d.OdooUser, StringComparison.Ordinal )
-			|| !string.Equals( before.OdooPass, d.OdooPass, StringComparison.Ordinal )
-			|| !string.Equals( before.OdooCredentialTarget, d.OdooCredentialTarget, StringComparison.Ordinal );
-	}
-
 	private Task SaveAsync( Func<SavedProfileData> buildProfile, string label ) => GuardProfileAsync(
 		$"Save {label}", ProfileStatusCategory.Configuration, async () =>
 		{
@@ -647,6 +836,8 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 				return;
 
 			ConnectionTargetText = target;
+			RefreshKeyringWarning();
+			RefreshSavedProfiles();
 			string fingerprint = string.Join( '|', findings.Select( static f => $"{(int)f.Status}:{f.Category}:{f.Message}" ) );
 			if( forceLog || !string.Equals( _session.LastReadinessFingerprint, fingerprint, StringComparison.Ordinal ) )
 			{
@@ -717,6 +908,12 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 			var (secStatus, secMsg) = EvaluateEndpointSecurity( url, useHttps, forTest: false );
 			findings.Add( (secStatus, ProfileStatusCategory.Connection, secMsg) );
 		}
+		if( _session.CredentialStoreDegraded )
+		{
+			KeyringWarningBanner keyringBanner = ProfileStatusRules.BuildKeyringWarning(
+				isDegraded: true, _session.CredentialStoreDegradedWarning );
+			findings.Add( (StatusMessage.WARNING, ProfileStatusCategory.Settings, keyringBanner.Message) );
+		}
 		if( _inspectSettings() is { } settingsItems )
 			findings.AddRange( settingsItems );
 
@@ -776,9 +973,8 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 
 	private void ResetSessionState( bool clearVersionMismatch )
 	{
+		_session.ResetSessionState( clearVersionMismatch );
 		IsLoggedIn = false;
-		if( clearVersionMismatch )
-			_session.VersionMismatchMessage = null;
 		ClearCachedOdooAuth();
 		_onAuthStateChanged?.Invoke();
 		_search.ResetForSessionChange();

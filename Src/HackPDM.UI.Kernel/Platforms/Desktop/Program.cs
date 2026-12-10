@@ -32,6 +32,7 @@ public sealed class Program
 			{
 				HackLogger.WriteCrashDump( "Program.Main", ex, ClientUpdate.CurrentText );
 				HackLogger.Critical( "App", $"Unhandled exception in desktop host: {ex.Message}", ex );
+				HackLogger.FlushAsync().Wait( TimeSpan.FromSeconds( 1 ) );
 			}
 			catch { }
 			try
@@ -40,6 +41,15 @@ public sealed class Program
 			}
 			catch { }
 			Environment.Exit( 1 );
+		}
+		finally
+		{
+			try
+			{
+				HackAppHost.DisposeLocalFilesIfCreated();
+				HackLogger.FlushAsync().Wait( TimeSpan.FromSeconds( 1 ) );
+			}
+			catch { }
 		}
 	}
 

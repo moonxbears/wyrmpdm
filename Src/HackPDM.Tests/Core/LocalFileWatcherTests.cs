@@ -165,4 +165,59 @@ public class LocalFileWatcherTests
 		Assert.Equal( 2, h.Overflows );
 		await h.WriteAndWaitAsync( h.Root.Combine( "after-burst.txt" ), "ok" );
 	}
+
+	[Fact]
+	public async Task Watcher_Suspend_PreservesPreSuspendBufferedEvents_AndEmitsOnResume()
+	{
+		using WatcherHarness h = new( "watch-preserve" );
+		string prePath = h.Root.Combine( "pre-suspend.txt" );
+		string duringPath = h.Root.Combine( "during-suspend.txt" );
+
+		h.Watcher.SimulateChangeForTest( prePath, LocalChangeKind.Updated );
+		using( h.Watcher.Suspend() )
+		{
+			h.Watcher.SimulateChangeForTest( duringPath, LocalChangeKind.Created );
+			await Task.Delay( 600 );
+			Assert.Empty( h.Seen );
+		}
+
+		await h.WaitForAsync( prePath, LocalChangeKind.Updated );
+		Assert.DoesNotContain( h.Seen, c => string.Equals( c.FullPath, duringPath, PwaPaths.PathComparison ) );
+	}
+
+	[Fact]
+	public async Task Watcher_Suspend_WaitsForInFlightFlushDispatchToFinishBeforeReturning()
+	{
+		using TempDir root = new( "watch-flush-race" );
+		using LocalFileWatcher watcher = new();
+		using ManualResetEventSlim enteredChanged = new( false );
+		using ManualResetEventSlim releaseChanged = new( false );
+		bool changedFinished = false;
+
+		watcher.Changed += _ =>
+		{
+			enteredChanged.Set();
+			releaseChanged.Wait( TimeSpan.FromSeconds( 5 ) );
+			Volatile.Write( ref changedFinished, true );
+		};
+
+		watcher.Watch( root.Path );
+		try
+		{
+			watcher.SimulateChangeForTest( root.Combine( "part.sldprt" ), LocalChangeKind.Updated );
+			Assert.True( enteredChanged.Wait( TimeSpan.FromSeconds( 5 ) ), "Flush did not invoke Changed within timeout." );
+
+			Task<IDisposable> suspendTask = Task.Run( () => watcher.Suspend() );
+			await Task.Delay( 100 );
+			Assert.False( suspendTask.IsCompleted );
+
+			releaseChanged.Set();
+			using IDisposable guard = await suspendTask.Wait5s();
+			Assert.True( Volatile.Read( ref changedFinished ) );
+		}
+		finally
+		{
+			releaseChanged.Set();
+		}
+	}
 }

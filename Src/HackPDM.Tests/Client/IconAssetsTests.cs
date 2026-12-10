@@ -7,7 +7,7 @@ public sealed class IconAssetsTests
 {
 	private static readonly string[] Direct2DHazards = [ "transform-box", "bx:", "<image", "<filter", "<text" ];
 
-	private static readonly string[] ExpectedStatuses = [ "cm", "co", "ds", "dt", "ft", "if", "lm", "lo", "nv", "ro" ];
+	private static readonly string[] ExpectedStatuses = [ "cm", "co", "dt", "ft", "if", "lm", "lo", "nv", "ro" ];
 
 	/// <summary>All 85 active production database file extensions pinned for the Lite kernel icon set.</summary>
 	private static readonly string[] LiteDatabaseExtensions =
@@ -81,6 +81,10 @@ public sealed class IconAssetsTests
 	public void StatusIcons_CoverAllOverlayStates_OpaqueAndSquare()
 	{
 		string statusDir = Path.Combine( AssetsDir(), "StatusIcons" );
+		string[] statusFiles = Directory.GetFiles( statusDir, "*.svg" );
+		Assert.Equal( 9, statusFiles.Length );
+		Assert.False( File.Exists( Path.Combine( statusDir, "ds.svg" ) ), "Dead status icon ds.svg should be deleted" );
+
 		foreach( string code in ExpectedStatuses )
 		{
 			string path = Path.Combine( statusDir, $"{code}.svg" );

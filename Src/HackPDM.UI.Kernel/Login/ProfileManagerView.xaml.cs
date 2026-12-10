@@ -106,7 +106,9 @@ public sealed partial class ProfileManagerView : Page
 		};
 		if( Application.Current.Resources.TryGetValue( style, out object? s ) && s is Style bannerStyle )
 			ResultBanner.Style = bannerStyle;
-		Brush foreground = ThemeResources.TryGetBrush<Brush>( onContainer ) ?? NoBrush;
+		Brush foreground = KernelThemeBrushes.TryGetSolid( onContainer, fallback: this )
+			?? ThemeResources.TryGetBrush<Brush>( onContainer )
+			?? NoBrush;
 		BannerIcon.Glyph = glyph;
 		BannerIcon.Foreground = foreground;
 		BannerTitleText.Foreground = foreground;

@@ -34,6 +34,8 @@ public sealed partial class HackFileManagerView
 	private readonly HashSet<string> _expandedGroupKeys = new( StringComparer.Ordinal );
 	private readonly List<(TableViewColumn Column, long Token)> _columnWidthCallbacks = [];
 	private readonly HashSet<Control> _realizedGroupedContainers = [];
+	private readonly Dictionary<string, int> _groupedColIndexByProperty = new( StringComparer.Ordinal );
+	private IReadOnlyList<GroupedColumnLayoutItem> _groupedColumnLayout = ColumnRules.ResolveGroupedColumns( savedColumns: null );
 	private HashSet<EntryRow> _alternateGroupedRows = new( ReferenceEqualityComparer.Instance );
 	private List<EntryGroupHeader> _groups = [];
 	private bool? _groupDefaultCollapsed;
@@ -41,7 +43,9 @@ public sealed partial class HackFileManagerView
 	private bool _suppressEntrySelectionSync;
 	private bool _pendingHeaderToggle;
 	private bool _applyingColumns;
+	private bool _syncingGroupedColumns;
 	private bool _columnTrackingAttached;
+	private bool _groupedColumnsSubscribed;
 	private bool _groupByFlyoutHooksAttached;
 	private int _groupedUserSelectionVersion;
 	private CancellationTokenSource? _groupingCts;
@@ -88,6 +92,7 @@ public sealed partial class HackFileManagerView
 		GroupedEntryList.ContainerContentChanging += GroupedEntryList_ContainerContentChanging;
 		if( GroupByToolbarFlyout is { } toolbarFlyout )
 			toolbarFlyout.Opening += OnGroupByFlyoutOpening;
+		SyncGroupedColumnLayout();
 		return true;
 	}
 #endif
@@ -147,6 +152,11 @@ public sealed partial class HackFileManagerView
 
 	private void AttachColumns()
 	{
+		if( !_groupedColumnsSubscribed )
+		{
+			RowSizing.GroupedColumnsChanged += OnGroupedColumnsChanged;
+			_groupedColumnsSubscribed = true;
+		}
 		ApplyColumnSettings();
 		SetGroupByFlyoutHooks( attach: true );
 	}
@@ -207,6 +217,8 @@ public sealed partial class HackFileManagerView
 			}
 		} );
 
+		SyncGroupedColumnLayout();
+
 		if( migratedLegacyColumns )
 			ViewModel.ScheduleSettingsSave();
 	}
@@ -232,6 +244,11 @@ public sealed partial class HackFileManagerView
 
 	private void DetachColumns()
 	{
+		if( _groupedColumnsSubscribed )
+		{
+			RowSizing.GroupedColumnsChanged -= OnGroupedColumnsChanged;
+			_groupedColumnsSubscribed = false;
+		}
 		if( OdooEntryList is { } table && _columnTrackingAttached )
 		{
 			table.ColumnReordered -= OnColumnsReordered;
@@ -310,7 +327,111 @@ public sealed partial class HackFileManagerView
 		if( _applyingColumns || _left )
 			return;
 		SaveColumnSettings();
+		SyncGroupedColumnLayout();
 		ViewModel.ScheduleSettingsSave();
+	}
+
+	private void OnGroupedColumnsChanged()
+	{
+		if( _syncingGroupedColumns || _left )
+			return;
+		ApplyGroupedColumnVisuals();
+	}
+
+	private void SyncGroupedColumnLayout()
+	{
+		OdooEntryColumns info = _configStore.GlobalData.ColumnsSettings;
+		IReadOnlyList<GroupedColumnLayoutItem> layout = ColumnRules.ResolveGroupedColumns( info.Columns );
+		_groupedColumnLayout = layout;
+		_groupedColIndexByProperty.Clear();
+		for( int i = 0; i < layout.Count; i++ )
+			_groupedColIndexByProperty[ layout[ i ].Property ] = layout[ i ].GridColumnIndex;
+
+		UiGuards.RunSuppressed( ref _syncingGroupedColumns, () => RowSizing.ApplyGroupedColumns( layout ) );
+		ApplyGroupedColumnVisuals();
+		RestoreSortArrow();
+	}
+
+	private void ApplyGroupedColumnVisuals()
+	{
+		if( _groupedColumnLayout.Count == 0 )
+			return;
+		if( GroupedSortHeaderGrid is { } headerGrid )
+			ApplyGroupedGridLayout( headerGrid );
+		foreach( Control container in _realizedGroupedContainers )
+			ApplyGroupedRowColumnLayout( container );
+	}
+
+	private bool ApplyGroupedRowColumnLayout( Control container )
+	{
+		int expectedCols = ColumnRules.DefaultGroupedColumnOrder.Count + 1;
+		Grid? rowGrid = null;
+		VisualTreeWalker.Walk( container, node =>
+		{
+			if( rowGrid is not null )
+				return false;
+			if( node is Grid g && g.ColumnDefinitions.Count == expectedCols )
+			{
+				rowGrid = g;
+				return false;
+			}
+			return true;
+		} );
+		if( rowGrid is null )
+			return false;
+
+		StampDefaultGroupedCellTags( rowGrid );
+		ApplyGroupedGridLayout( rowGrid );
+		return true;
+	}
+
+	private void StampDefaultGroupedCellTags( Grid rowGrid )
+	{
+		IReadOnlyList<string> defaultOrder = ColumnRules.DefaultGroupedColumnOrder;
+		foreach( UIElement child in rowGrid.Children )
+		{
+			if( child is not FrameworkElement fe )
+				continue;
+			if( fe.Tag is string existing && _groupedColIndexByProperty.ContainsKey( existing ) )
+				continue;
+			int col = Grid.GetColumn( fe );
+			if( col >= 1 && col <= defaultOrder.Count )
+				fe.Tag = defaultOrder[ col - 1 ];
+		}
+	}
+
+	private void ApplyGroupedGridLayout( Grid grid )
+	{
+		if( grid.ColumnDefinitions.Count < _groupedColumnLayout.Count + 1 )
+			return;
+
+		double iconWidth = RowSizing.ComputeGroupedIconColumnWidth( RowSizing.Typography );
+		grid.ColumnDefinitions[ 0 ].Width = new GridLength( iconWidth );
+		for( int i = 0; i < _groupedColumnLayout.Count; i++ )
+		{
+			GroupedColumnLayoutItem item = _groupedColumnLayout[ i ];
+			ColumnDefinition colDef = grid.ColumnDefinitions[ item.GridColumnIndex ];
+			if( item.AutoSize )
+			{
+				colDef.MinWidth = Math.Max( 160, item.MinWidth );
+				colDef.Width = new GridLength( 1, GridUnitType.Star );
+			}
+			else
+			{
+				colDef.MinWidth = 0;
+				colDef.Width = new GridLength( RowSizing.ScaledColumnWidth( item.Width ) );
+			}
+		}
+
+		foreach( UIElement child in grid.Children )
+		{
+			if( child is FrameworkElement { Tag: string prop } fe
+				&& _groupedColIndexByProperty.TryGetValue( prop, out int targetCol )
+				&& Grid.GetColumn( fe ) != targetCol )
+			{
+				Grid.SetColumn( fe, targetCol );
+			}
+		}
 	}
 
 	private void EntryTable_ContainerContentChanging( ListViewBase sender, ContainerContentChangingEventArgs args )
@@ -340,7 +461,10 @@ public sealed partial class HackFileManagerView
 			return;
 		}
 		_realizedGroupedContainers.Add( container );
-		ApplyGroupedRowBackground( container, args.Item as EntryRow, EntryTableView.GetAlternateRowBrush( container ) );
+		EntryRow? entryRow = args.Item as EntryRow;
+		ApplyGroupedRowBackground( container, entryRow, EntryTableView.GetAlternateRowBrush( container ) );
+		if( entryRow is not null && !ApplyGroupedRowColumnLayout( container ) )
+			container.DispatcherQueue?.TryEnqueue( () => ApplyGroupedRowColumnLayout( container ) );
 	}
 
 	private void RefreshGroupedAlternateRows()
@@ -715,12 +839,13 @@ public sealed partial class HackFileManagerView
 		}
 		if( GroupedSortHeaderGrid is null )
 			return;
+		Dictionary<string, OdooEntryColumnID?> savedColumns = _configStore.GlobalData.ColumnsSettings.Columns;
 		foreach( UIElement child in GroupedSortHeaderGrid.Children )
 		{
 			if( child is not Button { Tag: string colField } btn )
 				continue;
-			string label = colField switch { "LocalDate" => "Local Date", "RemoteDate" => "Remote Date", _ => colField };
-			bool active = sort is var (activeField, _) && string.Equals( activeField, colField, StringComparison.Ordinal );
+			string label = ColumnRules.ResolveColumnHeader( colField, savedColumns );
+			bool active = sort is (string activeField, _) && string.Equals( activeField, colField, StringComparison.Ordinal );
 			btn.Content = active ? $"{label} {( sort!.Value.Descending ? "▼" : "▲" )}" : label;
 			btn.FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Medium;
 		}

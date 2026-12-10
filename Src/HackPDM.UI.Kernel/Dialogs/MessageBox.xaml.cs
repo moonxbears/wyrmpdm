@@ -26,6 +26,7 @@ public sealed partial class MessageBox : Page
 #if SMOKE_TESTS
 	internal static Action<MessageBox, MessageBoxButtons>? TestOpenedCallback;
 	internal Button? DefaultButtonForTest => _defaultButton;
+	internal CheckBox OptionCheckBoxForTest => OptionCheckBox;
 	internal void CloseForTest( DialogResult result ) => Close( result );
 #endif
 
@@ -36,7 +37,7 @@ public sealed partial class MessageBox : Page
 	private static readonly List<OpenDialog> Open = [];
 	private static int _nextDialogId;
 
-	private TaskCompletionSource<DialogResult>? _result;
+	private TaskCompletionSource<(DialogResult Result, bool OptionChecked)>? _result;
 	private Window? _window;
 	private Button? _defaultButton;
 
@@ -68,18 +69,20 @@ public sealed partial class MessageBox : Page
 
 	private void Populate(
 		string message, MessageBoxButtons buttons, MessageBoxIcon icon,
-		Window window, TaskCompletionSource<DialogResult> result, string caption )
+		Window window, TaskCompletionSource<(DialogResult Result, bool OptionChecked)> result, string caption,
+		string? optionLabel, bool defaultOptionChecked )
 	{
 		_window = window;
 		_result = result;
 		TrackOpenDialog( caption, message, buttons, result );
-		ApplyBody( message, icon );
+		ApplyBody( message, icon, optionLabel, defaultOptionChecked );
 		DialogResult defaultResult = BuildButtons( buttons );
 		WireFocusAndKeyboard( buttons, defaultResult );
 	}
 
 	private void TrackOpenDialog(
-		string caption, string message, MessageBoxButtons buttons, TaskCompletionSource<DialogResult> result )
+		string caption, string message, MessageBoxButtons buttons,
+		TaskCompletionSource<(DialogResult Result, bool OptionChecked)> result )
 	{
 		OpenDialog entry = new(
 			Interlocked.Increment( ref _nextDialogId ), caption, message, buttons, DateTimeOffset.Now, this );
@@ -90,14 +93,27 @@ public sealed partial class MessageBox : Page
 		{
 			lock( OpenGate )
 				Open.Remove( entry );
-			DialogResult? answer = t.IsCompletedSuccessfully ? t.Result : null;
+			DialogResult? answer = t.IsCompletedSuccessfully ? t.Result.Result : null;
 			UiDispatcher.RunOrPost( () => NotifyDialogChanged( entry, false, answer ) );
 		}, TaskScheduler.Default );
 	}
 
-	private void ApplyBody( string message, MessageBoxIcon icon )
+	private void ApplyBody( string message, MessageBoxIcon icon, string? optionLabel, bool defaultOptionChecked )
 	{
 		MessageText.Text = message;
+		if( !string.IsNullOrWhiteSpace( optionLabel ) )
+		{
+			OptionCheckBox.Content = optionLabel;
+			OptionCheckBox.IsChecked = defaultOptionChecked;
+			OptionCheckBox.Visibility = Visibility.Visible;
+		}
+		else
+		{
+			OptionCheckBox.Content = null;
+			OptionCheckBox.IsChecked = false;
+			OptionCheckBox.Visibility = Visibility.Collapsed;
+		}
+
 		(string glyph, string brushKey)? spec = icon switch
 		{
 			MessageBoxIcon.Error => ( "\uEA39", "ErrorBrush" ),
@@ -106,7 +122,7 @@ public sealed partial class MessageBox : Page
 			MessageBoxIcon.Information => ( "\uE946", "PrimaryBrush" ),
 			_ => null,
 		};
-		if( spec is not var (glyph, brushKey) )
+		if( spec is not (string glyph, string brushKey) )
 			return;
 		IconGlyph.Glyph = glyph;
 		if( ThemeResources.TryGetBrush<Brush>( brushKey ) is { } fg )
@@ -175,7 +191,8 @@ public sealed partial class MessageBox : Page
 
 	private void Close( DialogResult result )
 	{
-		_result?.TrySetResult( result );
+		bool optionChecked = OptionCheckBox.Visibility == Visibility.Visible && OptionCheckBox.IsChecked == true;
+		_result?.TrySetResult( ( result, optionChecked ) );
 		_window?.Close();
 	}
 
@@ -190,25 +207,37 @@ public sealed partial class MessageBox : Page
 
 	internal static async Task<DialogResult> ShowAsync(
 		string message, string? caption, MessageBoxButtons buttons, MessageBoxIcon icon )
+		=> ( await ShowWithOptionAsync( message, caption, buttons, icon, optionLabel: null, defaultOptionChecked: false ) ).Result;
+
+	internal static async Task<(DialogResult Result, bool OptionChecked)> ShowWithOptionAsync(
+		string message,
+		string? caption,
+		MessageBoxButtons buttons,
+		MessageBoxIcon icon,
+		string? optionLabel,
+		bool defaultOptionChecked = false )
 	{
-		TaskCompletionSource<DialogResult> result = new( TaskCreationOptions.RunContinuationsAsynchronously );
+		TaskCompletionSource<(DialogResult Result, bool OptionChecked)> result =
+			new( TaskCreationOptions.RunContinuationsAsynchronously );
 		try
 		{
-			await UiDispatcher.Current.RunAsync( () => OpenDialogWindow( message, caption, buttons, icon, result ) );
+			await UiDispatcher.Current.RunAsync( () =>
+				OpenDialogWindow( message, caption, buttons, icon, result, optionLabel, defaultOptionChecked ) );
 		}
 		catch( Exception ex )
 		{
 			HackLogger.Warn(
 				nameof( MessageBox ), $"XAML MessageBox failed; falling back to native dialog: {ex.Message}", ex );
-			result.TrySetResult(
-				ShowNative( message, caption ?? "Information", (uint)buttons | (uint)icon | 0x00040000u ) );
+			DialogResult nativeResult = ShowNative( message, caption ?? "Information", (uint)buttons | (uint)icon | 0x00040000u );
+			result.TrySetResult( ( nativeResult, false ) );
 		}
 		return await result.Task;
 	}
 
 	private static void OpenDialogWindow(
 		string message, string? caption, MessageBoxButtons buttons, MessageBoxIcon icon,
-		TaskCompletionSource<DialogResult> result )
+		TaskCompletionSource<(DialogResult Result, bool OptionChecked)> result,
+		string? optionLabel, bool defaultOptionChecked )
 	{
 		MessageBox page = new();
 		Window window = WindowHelper.CreateWindow<Window>(
@@ -225,13 +254,15 @@ public sealed partial class MessageBox : Page
 				}
 				catch { }
 			}
-			var (width, height) = DialogRules.ComputeDialogSize( message, icon != MessageBoxIcon.None );
+			(int width, int height) = DialogRules.ComputeDialogSize( message, icon != MessageBoxIcon.None );
+			if( !string.IsNullOrWhiteSpace( optionLabel ) )
+				height = Math.Min( 520, height + 36 );
 			WindowHelper.ResizeWindow( window, width, height );
 			if( window.Content is Frame frame )
 				frame.Content = page;
 			else
 				window.Content = page;
-			page.Populate( message, buttons, icon, window, result, window.Title );
+			page.Populate( message, buttons, icon, window, result, window.Title, optionLabel, defaultOptionChecked );
 			window.Activate();
 			WindowHelper.FinishActivation( window, WindowHelper.Preset( WindowPresetKeys.MessageBox ) with
 			{
@@ -240,7 +271,7 @@ public sealed partial class MessageBox : Page
 				Height = height,
 				IsMaximized = false,
 			} );
-			window.Closed += ( _, _ ) => result.TrySetResult( DialogResult.Cancel );
+			window.Closed += ( _, _ ) => result.TrySetResult( ( DialogResult.Cancel, false ) );
 		}
 		catch
 		{

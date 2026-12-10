@@ -18,21 +18,28 @@
 		ColumnSpacing="8"
 		RowDefinitions="*,2*,2*,Auto"
 		RowSpacing="16">
-		<Grid Grid.RowSpan="3" Grid.ColumnSpan="4" ColumnDefinitions="Auto,*">
+		<Grid Grid.RowSpan="3" Grid.ColumnSpan="4" ColumnDefinitions="Auto,*" RowDefinitions="*,Auto">
 			<FontIcon
 				x:Name="IconGlyph"
+				Grid.RowSpan="2"
 				Grid.Column="0"
 				Margin="0,2,16,0"
 				VerticalAlignment="Top"
 				FontSize="28"
 				Visibility="Collapsed" />
-			<ScrollView Grid.Column="1">
+			<ScrollView Grid.Row="0" Grid.Column="1">
 				<TextBlock
 					x:Name="MessageText"
-					FontSize="14"
 					IsTextSelectionEnabled="True"
+					Style="{StaticResource BodyMedium}"
 					TextWrapping="WrapWholeWords" />
 			</ScrollView>
+			<CheckBox
+				x:Name="OptionCheckBox"
+				Grid.Row="1"
+				Grid.Column="1"
+				Margin="0,12,0,0"
+				Visibility="Collapsed" />
 		</Grid>
 	</Grid>
 </Page>

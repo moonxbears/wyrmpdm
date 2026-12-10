@@ -8,6 +8,82 @@
 	xmlns:tv="using:WinUI.TableView"
 	xmlns:utu="using:Uno.Toolkit.UI">
 
+	<!--  ===== Theme-aware control brushes (real Lite defaults; dynamically recolored by FullThemeService in Full) =====  -->
+	<ResourceDictionary.ThemeDictionaries>
+		<ResourceDictionary x:Key="Default">
+			<SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#282A2F" />
+			<SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#282A2F" />
+			<SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#CAC4D0" />
+			<SolidColorBrush x:Key="TabViewItemHeaderForegroundPointerOver" Color="#E6E1E5" />
+			<SolidColorBrush x:Key="TabViewItemHeaderForegroundPressed" Color="#E6E1E5" />
+			<SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#D0BCFF" />
+			<SolidColorBrush x:Key="HackSecondaryTabForegroundSelectedBrush" Color="#E6E1E5" />
+			<SolidColorBrush x:Key="TabViewBorderBrush" Color="#49454F" />
+			<LinearGradientBrush x:Key="TabViewItemHeaderBackgroundSelected" StartPoint="0,0" EndPoint="0,1">
+				<GradientStop Offset="0" Color="Transparent" />
+				<GradientStop Offset="0.94" Color="Transparent" />
+				<GradientStop Offset="0.94" Color="#D0BCFF" />
+				<GradientStop Offset="1" Color="#D0BCFF" />
+			</LinearGradientBrush>
+			<SolidColorBrush x:Key="TableViewHeaderRowBackground" Color="#1A1B21" />
+			<SolidColorBrush x:Key="TableViewHeaderForeground" Color="#CAC4D0" />
+			<SolidColorBrush x:Key="TreeViewItemBackgroundSelected" Color="#4A4458" />
+			<SolidColorBrush x:Key="TreeViewItemBackgroundSelectedPointerOver" Color="#4A4458" />
+			<SolidColorBrush x:Key="TreeViewItemBackgroundSelectedPressed" Color="#4A4458" />
+			<SolidColorBrush x:Key="TreeViewItemForegroundSelected" Color="#E8DEF8" />
+			<SolidColorBrush x:Key="TreeViewItemForegroundSelectedPointerOver" Color="#E8DEF8" />
+			<SolidColorBrush x:Key="TreeViewItemForegroundSelectedPressed" Color="#E8DEF8" />
+		</ResourceDictionary>
+		<ResourceDictionary x:Key="Dark">
+			<SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#282A2F" />
+			<SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#282A2F" />
+			<SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#CAC4D0" />
+			<SolidColorBrush x:Key="TabViewItemHeaderForegroundPointerOver" Color="#E6E1E5" />
+			<SolidColorBrush x:Key="TabViewItemHeaderForegroundPressed" Color="#E6E1E5" />
+			<SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#D0BCFF" />
+			<SolidColorBrush x:Key="HackSecondaryTabForegroundSelectedBrush" Color="#E6E1E5" />
+			<SolidColorBrush x:Key="TabViewBorderBrush" Color="#49454F" />
+			<LinearGradientBrush x:Key="TabViewItemHeaderBackgroundSelected" StartPoint="0,0" EndPoint="0,1">
+				<GradientStop Offset="0" Color="Transparent" />
+				<GradientStop Offset="0.94" Color="Transparent" />
+				<GradientStop Offset="0.94" Color="#D0BCFF" />
+				<GradientStop Offset="1" Color="#D0BCFF" />
+			</LinearGradientBrush>
+			<SolidColorBrush x:Key="TableViewHeaderRowBackground" Color="#1A1B21" />
+			<SolidColorBrush x:Key="TableViewHeaderForeground" Color="#CAC4D0" />
+			<SolidColorBrush x:Key="TreeViewItemBackgroundSelected" Color="#4A4458" />
+			<SolidColorBrush x:Key="TreeViewItemBackgroundSelectedPointerOver" Color="#4A4458" />
+			<SolidColorBrush x:Key="TreeViewItemBackgroundSelectedPressed" Color="#4A4458" />
+			<SolidColorBrush x:Key="TreeViewItemForegroundSelected" Color="#E8DEF8" />
+			<SolidColorBrush x:Key="TreeViewItemForegroundSelectedPointerOver" Color="#E8DEF8" />
+			<SolidColorBrush x:Key="TreeViewItemForegroundSelectedPressed" Color="#E8DEF8" />
+		</ResourceDictionary>
+		<ResourceDictionary x:Key="Light">
+			<SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#E8E7EF" />
+			<SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#E8E7EF" />
+			<SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#49454F" />
+			<SolidColorBrush x:Key="TabViewItemHeaderForegroundPointerOver" Color="#1C1B1F" />
+			<SolidColorBrush x:Key="TabViewItemHeaderForegroundPressed" Color="#1C1B1F" />
+			<SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#6750A4" />
+			<SolidColorBrush x:Key="HackSecondaryTabForegroundSelectedBrush" Color="#1C1B1F" />
+			<SolidColorBrush x:Key="TabViewBorderBrush" Color="#CAC4D0" />
+			<LinearGradientBrush x:Key="TabViewItemHeaderBackgroundSelected" StartPoint="0,0" EndPoint="0,1">
+				<GradientStop Offset="0" Color="Transparent" />
+				<GradientStop Offset="0.94" Color="Transparent" />
+				<GradientStop Offset="0.94" Color="#6750A4" />
+				<GradientStop Offset="1" Color="#6750A4" />
+			</LinearGradientBrush>
+			<SolidColorBrush x:Key="TableViewHeaderRowBackground" Color="#F4F3FA" />
+			<SolidColorBrush x:Key="TableViewHeaderForeground" Color="#49454F" />
+			<SolidColorBrush x:Key="TreeViewItemBackgroundSelected" Color="#E8DEF8" />
+			<SolidColorBrush x:Key="TreeViewItemBackgroundSelectedPointerOver" Color="#E8DEF8" />
+			<SolidColorBrush x:Key="TreeViewItemBackgroundSelectedPressed" Color="#E8DEF8" />
+			<SolidColorBrush x:Key="TreeViewItemForegroundSelected" Color="#1D192B" />
+			<SolidColorBrush x:Key="TreeViewItemForegroundSelectedPointerOver" Color="#1D192B" />
+			<SolidColorBrush x:Key="TreeViewItemForegroundSelectedPressed" Color="#1D192B" />
+		</ResourceDictionary>
+	</ResourceDictionary.ThemeDictionaries>
+
 	<!--  ===== Panes & Cards =====  -->
 	<Style x:Key="HackPaneTintedStyle" TargetType="Border">
 		<Setter Property="Background" Value="{ThemeResource HackSurfaceContainerLowBrush}" />
@@ -180,12 +256,12 @@
 							<StackPanel VerticalAlignment="Center">
 								<ContentPresenter
 									x:Name="HeaderContentPresenter"
+									MinHeight="16"
 									Content="{TemplateBinding Header}"
 									ContentTemplate="{TemplateBinding HeaderTemplate}"
 									FontSize="12"
 									Foreground="{ThemeResource OnSurfaceVariantBrush}"
-									IsHitTestVisible="False"
-									LineHeight="16" />
+									IsHitTestVisible="False" />
 								<ContentPresenter
 									x:Name="ContentPresenter"
 									HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
@@ -295,38 +371,16 @@
 		<Setter Property="Foreground" Value="{ThemeResource OnSurfaceVariantBrush}" />
 	</Style>
 
-	<!--  ===== Tabs (placeholder brushes recolored by ThemeService) =====  -->
+	<!--  ===== Tabs =====  -->
 	<SolidColorBrush x:Key="TabViewBackground" Color="Transparent" />
 	<SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="Transparent" />
 	<SolidColorBrush x:Key="TabViewItemSeparator" Color="Transparent" />
 	<SolidColorBrush x:Key="TabViewSelectedItemBorderBrush" Color="Transparent" />
-	<SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#20808080" />
-	<SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#20808080" />
-	<SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="Gray" />
-	<SolidColorBrush x:Key="TabViewItemHeaderForegroundPointerOver" Color="Gray" />
-	<SolidColorBrush x:Key="TabViewItemHeaderForegroundPressed" Color="Gray" />
-	<SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="Gray" />
-	<SolidColorBrush x:Key="HackSecondaryTabForegroundSelectedBrush" Color="Gray" />
-	<SolidColorBrush x:Key="TabViewBorderBrush" Color="Gray" />
-	<LinearGradientBrush x:Key="TabViewItemHeaderBackgroundSelected" StartPoint="0,0" EndPoint="0,1">
-		<GradientStop Offset="0" Color="Transparent" />
-		<GradientStop Offset="0.94" Color="Transparent" />
-		<GradientStop Offset="0.94" Color="Gray" />
-		<GradientStop Offset="1" Color="Gray" />
-	</LinearGradientBrush>
 	<x:Double x:Key="TabViewItemHeaderFontSize">14</x:Double>
 	<x:Double x:Key="TabViewItemMinHeight">48</x:Double>
 	<Thickness x:Key="TabViewTopHeaderPadding">8,0,0,0</Thickness>
 
-	<!--  ===== Tables & Trees (placeholder brushes recolored by ThemeService) =====  -->
-	<SolidColorBrush x:Key="TableViewHeaderRowBackground" Color="Gray" />
-	<SolidColorBrush x:Key="TableViewHeaderForeground" Color="Gray" />
-	<SolidColorBrush x:Key="TreeViewItemBackgroundSelected" Color="Gray" />
-	<SolidColorBrush x:Key="TreeViewItemBackgroundSelectedPointerOver" Color="Gray" />
-	<SolidColorBrush x:Key="TreeViewItemBackgroundSelectedPressed" Color="Gray" />
-	<SolidColorBrush x:Key="TreeViewItemForegroundSelected" Color="Gray" />
-	<SolidColorBrush x:Key="TreeViewItemForegroundSelectedPointerOver" Color="Gray" />
-	<SolidColorBrush x:Key="TreeViewItemForegroundSelectedPressed" Color="Gray" />
+	<!--  ===== Tables & Trees =====  -->
 	<SolidColorBrush x:Key="TreeViewItemSelectionIndicatorForeground" Color="Transparent" />
 	<Thickness x:Key="TreeViewItemPresenterPadding">0,0,0,0</Thickness>
 	<Thickness x:Key="TreeViewItemPresenterMargin">0,0,0,0</Thickness>
@@ -384,7 +438,8 @@
 	</Style>
 	<Style x:Key="HackFolderTreeViewItemStyle" TargetType="TreeViewItem">
 		<Setter Property="Margin" Value="0" />
-		<Setter Property="Padding" Value="0" />
+		<Setter Property="Padding" Value="0,0,8,0" />
+		<Setter Property="MinHeight" Value="{ThemeResource TreeViewItemMinHeight}" />
 		<Setter Property="HorizontalContentAlignment" Value="Stretch" />
 		<Setter Property="VerticalContentAlignment" Value="Stretch" />
 	</Style>

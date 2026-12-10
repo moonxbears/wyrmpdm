@@ -19,6 +19,8 @@ public sealed record PromptSpec( string Message, string Caption );
 /// </summary>
 public static class ActionRules
 {
+	public const string DeleteUnmodifiedLocalFilesOptionLabel = "Also delete unmodified local files";
+
 	private static readonly Func<EntryRow, bool> IsRemoteEntry = static e => e.Id is > 0;
 	private static readonly Func<EntryRow, bool> HasLocalCopy = static e => e.ReprType is EntryReprType.Local or EntryReprType.Both;
 
@@ -68,6 +70,44 @@ public static class ActionRules
 	public static PromptSpec BuildLogicalDeleteSelectedPrompt( int count )
 		=> new( $"Mark {count} selected remote entry/entries as deleted?", "Logical Delete" );
 
+	public static PromptSpec BuildRestoreSelectedPrompt( int count )
+		=> new( $"Restore {count} logically deleted entry/entries on the server?", "Restore Entries" );
+
+	public static PromptSpec BuildForceGetLatestPrompt( int count )
+		=> new(
+			$"Overwrite local modifications for {count} selected file(s) with the latest server version?\n"
+			+ "Uncommitted local changes will be discarded.",
+			"Force Get Latest (Overwrite Local Changes)" );
+
+	public static PromptSpec? BuildGetLatestOverwritePrompt( IReadOnlyList<string> modifiedLocalPaths )
+	{
+		if( modifiedLocalPaths.Count == 0 )
+			return null;
+
+		int count = modifiedLocalPaths.Count;
+		string preview = string.Join( Environment.NewLine, modifiedLocalPaths.Take( 6 ).Select( Path.GetFileName ) );
+		string suffix = count > 6 ? $"{Environment.NewLine}…and {count - 6} more" : string.Empty;
+		return new PromptSpec(
+			$"{count} file(s) have uncommitted local modifications:\n{preview}{suffix}\n\n"
+			+ "Overwrite local modifications with the latest server version? (Choosing No keeps your local edits intact.)",
+			"Overwrite Modified Local Files?" );
+	}
+
+	public static PromptSpec BuildForceUndoOtherMachinePrompt( IReadOnlyList<EntryRow> entries )
+	{
+		int count = entries.Count;
+		string[] machines = [ .. entries
+			.Select( static e => !string.IsNullOrWhiteSpace( e.CheckoutNodeName )
+				? e.CheckoutNodeName.Trim()
+				: e.CheckoutNodeId is int nid and > 0 ? $"node #{nid}" : "another machine" )
+			.Distinct( StringComparer.OrdinalIgnoreCase ) ];
+		string machineSummary = machines.Length > 0 ? string.Join( ", ", machines ) : "another machine";
+		return new PromptSpec(
+			$"Force undo checkout for {count} file(s) currently checked out by you on {machineSummary}?\n\n"
+			+ "Any uncommitted edits on that workstation will remain stranded and will not be uploaded automatically.",
+			"Force Undo Checkout (Other Machine)" );
+	}
+
 	public static string? BuildOperationOutcomeMessage( bool wasCancelled, bool hasErrors, string successMessage = "Completed!" )
 		=> wasCancelled || hasErrors ? null : successMessage;
 
@@ -92,8 +132,32 @@ public static class ActionRules
 	public static bool CanLocalDeleteDirectory( DirectoryRef? dir, bool isOperationBusy = false )
 		=> IsLocalDirectoryIdle( dir, isOperationBusy );
 
+	public static bool IsCheckedOutByMeOnOtherNode(
+		EntryRow entry,
+		int? currentUserId = null,
+		int? currentNodeId = null )
+	{
+		if( entry.Id is not > 0 )
+			return false;
+		if( entry.IsCheckedOutByMeOnOtherNode )
+			return true;
+		if( entry.Checkout?.id is not int ownerId || ownerId <= 0 )
+			return false;
+		if( currentUserId is not int uid || uid <= 0 || ownerId != uid )
+			return false;
+		return entry.CheckoutNodeId is int nodeId and > 0
+			&& currentNodeId is int myNodeId and > 0
+			&& nodeId != myNodeId;
+	}
+
 	public static bool CanGetLatestSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
 		=> AnyIdle( selected, isOperationBusy, IsRemoteEntry );
+
+	public static bool CanForceGetLatest( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
+		=> AnyIdle( selected, isOperationBusy, static e =>
+			e.Id is > 0
+			&& e.Status != FileStatus.Dt
+			&& ( e.Status is FileStatus.Lm or FileStatus.Cm || HasLocalCopy( e ) ) );
 
 	public static bool CanCheckoutSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
 		=> AnyIdle( selected, isOperationBusy, static e => e.Id is > 0 && e.Checkout is null );
@@ -101,21 +165,42 @@ public static class ActionRules
 	public static bool CanUndoCheckoutSelected(
 		IReadOnlyList<EntryRow> selected,
 		int? currentUserId = null,
-		bool isOperationBusy = false )
+		bool isOperationBusy = false,
+		int? currentNodeId = null )
 		=> AnyIdle( selected, isOperationBusy, e =>
 			e.Id is > 0
 			&& e.Checkout is not null
+			&& !IsCheckedOutByMeOnOtherNode( e, currentUserId, currentNodeId )
 			&& e.Status != FileStatus.Co
 			&& ( currentUserId is null or <= 0 || e.Checkout.id is null or <= 0 || e.Checkout.id == currentUserId ) );
 
-	public static bool CanCommitSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, static e => e.Status is FileStatus.Lo or FileStatus.Lm or FileStatus.Cm );
+	public static bool CanForceUndoOtherMachine(
+		IReadOnlyList<EntryRow> selected,
+		int? currentUserId = null,
+		int? currentNodeId = null,
+		bool isOperationBusy = false )
+		=> AnyIdle( selected, isOperationBusy, e => IsCheckedOutByMeOnOtherNode( e, currentUserId, currentNodeId ) );
+
+	public static bool CanCommitSelected(
+		IReadOnlyList<EntryRow> selected,
+		bool isOperationBusy = false,
+		int? currentUserId = null,
+		int? currentNodeId = null )
+		=> AnyIdle( selected, isOperationBusy, e =>
+			!IsCheckedOutByMeOnOtherNode( e, currentUserId, currentNodeId )
+			&& e.Status is FileStatus.Lo or FileStatus.Lm or FileStatus.Cm );
 
 	public static bool CanLogicalDeleteSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
 		=> AnyIdle( selected, isOperationBusy, static e => e.Id is > 0 && e.Status != FileStatus.Dt );
 
-	public static bool CanPermanentDeleteSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, IsRemoteEntry );
+	public static bool CanRestoreSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
+		=> AnyIdle( selected, isOperationBusy, static e => e.Id is > 0 && e.Status == FileStatus.Dt );
+
+	public static bool CanPermanentDeleteSelected(
+		IReadOnlyList<EntryRow> selected,
+		bool isOperationBusy = false,
+		bool isPdmAdmin = true )
+		=> isPdmAdmin && AnyIdle( selected, isOperationBusy, IsRemoteEntry );
 
 	public static bool CanLocalDeleteSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
 		=> AnyIdle( selected, isOperationBusy, static e => HasLocalCopy( e ) || e.Status is not FileStatus.Ro and not FileStatus.Dt );
@@ -142,7 +227,10 @@ public static class ActionRules
 		IReadOnlyList<EntryRow> selected,
 		int? selectedHistoryVersionId = null,
 		bool isOperationBusy = false )
-		=> !isOperationBusy && selected.Count == 1 && ( selected[ 0 ].LatestId is > 0 || selectedHistoryVersionId is > 0 );
+		=> !isOperationBusy
+			&& selected.Count == 1
+			&& selected[ 0 ].Status != FileStatus.Dt
+			&& ( selected[ 0 ].LatestId is > 0 || selectedHistoryVersionId is > 0 );
 
 	public static bool CanRunHistoryAction( bool isOperationBusy = false ) => !isOperationBusy;
 

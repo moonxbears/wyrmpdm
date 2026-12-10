@@ -5,6 +5,7 @@
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
 	xmlns:controls="using:HackPDM.Controls"
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+	xmlns:local="using:HackPDM.Search"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
 	xmlns:rep="using:HackPDM.Core.Services"
 	xmlns:tv="using:WinUI.TableView"
@@ -17,14 +18,15 @@
 		<Style x:Key="SearchTableStyle" BasedOn="{StaticResource HackReadOnlyEntryTableStyle}" TargetType="controls:EntryTableView">
 			<Setter Property="SelectionMode" Value="Extended" />
 		</Style>
+		<local:SearchOperatorLabelConverter x:Key="SearchOperatorLabel" />
 		<DataTemplate x:Key="OperatorItemTemplate" x:DataType="rep:OperatorsRow">
-			<TextBlock Text="{x:Bind OpRepr}" />
+			<TextBlock Text="{x:Bind Text}" />
 		</DataTemplate>
 		<DataTemplate x:Key="PropNameCellTemplate" x:DataType="rep:SearchPropertiesRow">
 			<TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Name}" />
 		</DataTemplate>
 		<DataTemplate x:Key="PropComparerCellTemplate" x:DataType="rep:SearchPropertiesRow">
-			<TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Comparer, Converter={StaticResource OperationConverter}}" />
+			<TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Comparer, Converter={StaticResource SearchOperatorLabel}}" />
 		</DataTemplate>
 		<DataTemplate x:Key="PropValueCellTemplate" x:DataType="rep:SearchPropertiesRow">
 			<TextBlock Style="{StaticResource SearchCellTextStyle}" Text="{x:Bind Value}" />
@@ -65,7 +67,7 @@
 								Header="Match"
 								IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
 								ItemTemplate="{StaticResource OperatorItemTemplate}"
-								ItemsSource="{x:Bind ViewModel.OperatorList}"
+								ItemsSource="{x:Bind ViewModel.FileNameOperatorList}"
 								SelectedItem="{x:Bind ViewModel.SelectedComparer, Mode=TwoWay}"
 								Style="{StaticResource HackOutlinedComboBoxStyle}" />
 							<TextBox
@@ -85,22 +87,38 @@
 								Text="{x:Bind ViewModel.MaxResults, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
 						</Grid>
 
-						<StackPanel x:Name="CheckboxesPanel" Orientation="Horizontal" Spacing="16">
-							<CheckBox
-								MinWidth="0"
-								Content="Checked Out to Me"
-								IsChecked="{x:Bind ViewModel.CheckedOutMe, Mode=TwoWay}"
-								IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}" />
-							<CheckBox
-								MinWidth="0"
-								Content="Local Only"
-								IsChecked="{x:Bind ViewModel.LocalOnly, Mode=TwoWay}"
-								IsEnabled="{x:Bind ViewModel.IsLocalOnlyEnabled, Mode=OneWay}" />
-							<CheckBox
-								MinWidth="0"
-								Content="Deleted on Server"
-								IsChecked="{x:Bind ViewModel.DeletedRemotely, Mode=TwoWay}"
-								IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}" />
+						<StackPanel Spacing="4">
+							<StackPanel x:Name="CheckboxesPanel" Orientation="Horizontal" Spacing="16">
+								<CheckBox
+									MinWidth="0"
+									Content="Checked Out to Me"
+									IsChecked="{x:Bind ViewModel.CheckedOutMe, Mode=TwoWay}"
+									IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}" />
+								<CheckBox
+									MinWidth="0"
+									Content="Local Only"
+									IsChecked="{x:Bind ViewModel.LocalOnly, Mode=TwoWay}"
+									IsEnabled="{x:Bind ViewModel.IsLocalOnlyEnabled, Mode=OneWay}" />
+								<CheckBox
+									MinWidth="0"
+									Content="Deleted on Server"
+									IsChecked="{x:Bind ViewModel.DeletedRemotely, Mode=TwoWay}"
+									IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}" />
+							</StackPanel>
+							<StackPanel x:Name="ScopeCheckboxesPanel" Orientation="Horizontal" Spacing="16">
+								<CheckBox
+									MinWidth="0"
+									Content="All Versions"
+									IsChecked="{x:Bind ViewModel.AllVersions, Mode=TwoWay}"
+									IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
+									ToolTipService.ToolTip="Search across all historical versions instead of only the latest version" />
+								<CheckBox
+									MinWidth="0"
+									Content="Present Locally"
+									IsChecked="{x:Bind ViewModel.PresentLocally, Mode=TwoWay}"
+									IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
+									ToolTipService.ToolTip="Limit server results to files that also exist in your local working folder" />
+							</StackPanel>
 						</StackPanel>
 					</StackPanel>
 
@@ -136,7 +154,7 @@
 								Header="Comparer"
 								IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
 								ItemTemplate="{StaticResource OperatorItemTemplate}"
-								ItemsSource="{x:Bind ViewModel.OperatorList}"
+								ItemsSource="{x:Bind ViewModel.PropertyOperatorList}"
 								SelectedItem="{x:Bind ViewModel.SelectedPropertyOperator, Mode=TwoWay}"
 								Style="{StaticResource HackOutlinedComboBoxStyle}" />
 							<TextBox
@@ -144,9 +162,9 @@
 								Grid.Column="2"
 								HorizontalAlignment="Stretch"
 								Header="Value"
-								IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
+								IsEnabled="{x:Bind ViewModel.IsPropertyValueEnabled, Mode=OneWay}"
 								KeyDown="OdooSearchPropValue_KeyDown"
-								PlaceholderText="Property value…"
+								PlaceholderText="{x:Bind ViewModel.PropertyValuePlaceholder, Mode=OneWay}"
 								Style="{StaticResource OutlinedTextBoxStyle}"
 								Text="{x:Bind ViewModel.PropertyValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
 							<Button
@@ -329,7 +347,7 @@
 					Header="Match"
 					IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}"
 					ItemTemplate="{StaticResource OperatorItemTemplate}"
-					ItemsSource="{x:Bind ViewModel.OperatorList}"
+					ItemsSource="{x:Bind ViewModel.FileNameOperatorList}"
 					SelectedItem="{x:Bind ViewModel.SelectedComparer, Mode=TwoWay}"
 					Style="{StaticResource HackOutlinedComboBoxStyle}"
 					ToolTipService.ToolTip="Filename match operator" />
@@ -373,6 +391,16 @@
 									MinWidth="0"
 									Content="Deleted on Server"
 									IsChecked="{x:Bind ViewModel.DeletedRemotely, Mode=TwoWay}"
+									IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}" />
+								<CheckBox
+									MinWidth="0"
+									Content="All Versions"
+									IsChecked="{x:Bind ViewModel.AllVersions, Mode=TwoWay}"
+									IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}" />
+								<CheckBox
+									MinWidth="0"
+									Content="Present Locally"
+									IsChecked="{x:Bind ViewModel.PresentLocally, Mode=TwoWay}"
 									IsEnabled="{x:Bind ViewModel.AreRemoteFiltersEnabled, Mode=OneWay}" />
 								<Button
 									HorizontalAlignment="Right"

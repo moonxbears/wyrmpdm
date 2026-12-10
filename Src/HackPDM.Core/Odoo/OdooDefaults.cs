@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 
 using HackPDM.Core.Configuration;
@@ -162,6 +163,7 @@ public sealed record OdooLookupCache
 {
 	public const int DefaultBatchSize = 50;
 	public const int DefaultConcurrency = 2;
+	private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds( 250 );
 
 	public static OdooLookupCache Empty { get; } = new();
 
@@ -170,19 +172,30 @@ public sealed record OdooLookupCache
 	public HpDirectory? HpDirectoryRoot { get; init; }
 	public HpUser[]? HpUsers { get; init; }
 	public HpProperty[]? HpProperties { get; init; }
-	public HpType[]? HpTypes { get; init; }
+	public HpType[]? HpTypes
+	{
+		get;
+		init
+		{
+			field = value;
+			TypeRegexMatchers = BuildTypeRegexMatchers( value );
+		}
+	}
 	public HpCategory[]? HpCategories { get; init; }
 	public HpEntryNameFilter[]? HpEntryNameFilters { get; init; }
 	public HpSetting[]? HpSettings { get; init; }
 
 	public bool? RestrictTypes { get; init; }
 	public bool? RestrictProperties { get; init; }
-	public string? SwApi { get; init; }
+	public bool? EnforceSandboxIsolation { get; init; }
+	public bool IsCurrentUserPdmAdmin { get; init; }
 	public int? MaxBatchSize { get; init; }
 	public int? MaxConcurrency { get; init; }
 
 	public int DownloadBatchSize => MaxBatchSize is > 0 and int size ? size : DefaultBatchSize;
 	public int ConcurrencySize => MaxConcurrency is > 0 and int count ? count : DefaultConcurrency;
+	public bool IsSandboxIsolationEnforced => EnforceSandboxIsolation ?? true;
+	public string ServerRootName => HpDirectoryRoot?.name is { Length: > 0 } rootName ? rootName.Trim() : PwaPaths.DefaultRoot;
 
 	public string[] EntryFilterPatterns
 	{
@@ -194,13 +207,102 @@ public sealed record OdooLookupCache
 		}
 	} = [];
 	public Regex? EntryFilterRegex { get; init; }
+	internal IReadOnlyList<(Regex Pattern, HpType Type)> TypeRegexMatchers { get; private init; } = [];
 	public Dictionary<string, HpType> ExtToType { get; init; } = [];
 	public Dictionary<string, HpCategory> ExtToCat { get; init; } = [];
 	public Dictionary<string, HpProperty> ExtToProp { get; init; } = new( StringComparer.OrdinalIgnoreCase );
 	public Dictionary<int, HpProperty> IdToProp { get; init; } = [];
 	public Dictionary<int, HpUser> IdToUser { get; init; } = [];
+	public Dictionary<int, HpCategory> IdToCategory { get; init; } = [];
 	public FrozenDictionary<string, HpCategory> NameToCategory { get; init; } = FrozenDictionary<string, HpCategory>.Empty;
 	internal string? SettingsError { get; init; }
+
+	/// <summary>
+	/// Resolves an <see cref="HpType"/> for <paramref name="fileName"/> by evaluating compiled
+	/// <see cref="HpType.type_regex"/> patterns first (supporting multi-part extensions such as <c>.prt.25</c>)
+	/// and then falling back to the extension map.
+	/// </summary>
+	public bool TryResolveType( string? fileName, out HpType? type )
+	{
+		type = null;
+		if( string.IsNullOrWhiteSpace( fileName ) )
+			return false;
+
+		string name = fileName.IndexOfAny( PwaPaths.AnySeparator ) >= 0 ? Path.GetFileName( fileName ) : fileName;
+		if( string.IsNullOrEmpty( name ) )
+			return false;
+
+		IReadOnlyList<(Regex Pattern, HpType Type)> matchers = TypeRegexMatchers;
+		for( int i = 0; i < matchers.Count; i++ )
+		{
+			try
+			{
+				if( matchers[ i ].Pattern.IsMatch( name ) )
+				{
+					type = matchers[ i ].Type;
+					return true;
+				}
+			}
+			catch( RegexMatchTimeoutException )
+			{
+			}
+		}
+
+		string ext = Path.GetExtension( name );
+		if( ext.Length <= 1 )
+			return false;
+
+		if( ExtToType.TryGetValue( ext, out HpType? byExt ) )
+		{
+			type = byExt;
+			return true;
+		}
+
+		if( ExtToType.Count == 0 && HpTypes is { Length: > 0 } types )
+		{
+			for( int i = 0; i < types.Length; i++ )
+			{
+				if( Extension( types[ i ].file_ext ) is { } candidateExt
+					&& string.Equals( candidateExt, ext, StringComparison.OrdinalIgnoreCase ) )
+				{
+					type = types[ i ];
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	/// <summary>Resolves the <see cref="HpCategory"/> associated with <paramref name="fileName"/> via type regex or extension.</summary>
+	public bool TryResolveCategory( string? fileName, out HpCategory? category )
+	{
+		category = null;
+		if( TryResolveType( fileName, out HpType? resolved ) && resolved?.cat_id?.id is int catId )
+		{
+			if( IdToCategory.TryGetValue( catId, out HpCategory? byId ) )
+			{
+				category = byId;
+				return true;
+			}
+			if( HpCategories is { Length: > 0 } categories )
+			{
+				for( int i = 0; i < categories.Length; i++ )
+				{
+					if( categories[ i ].id == catId )
+					{
+						category = categories[ i ];
+						return true;
+					}
+				}
+			}
+		}
+
+		if( string.IsNullOrWhiteSpace( fileName ) )
+			return false;
+		string ext = Path.GetExtension( fileName );
+		return ext.Length > 1 && ExtToCat.TryGetValue( ext, out category );
+	}
 
 	public static Task<OdooLookupCache> LoadAsync( CancellationToken token ) => LoadAsync( progress: null, registerMissingNode: true, token );
 
@@ -224,8 +326,9 @@ public sealed record OdooLookupCache
 		Task<Result<HpCategory[]>> catsTask = LoadAllAsync<HpCategory>( token );
 		Task<Result<HpEntryNameFilter[]>> filtersTask = LoadAllAsync<HpEntryNameFilter>( token );
 		Task<Result<HpSetting[]>> settingsTask = LoadAllAsync<HpSetting>( token, logAsError: true );
+		Task<bool> adminTask = LoadIsPdmAdminAsync( token );
 
-		await Task.WhenAll( nodesTask, rootTask, usersTask, propsTask, typesTask, catsTask, filtersTask, settingsTask ).ConfigureAwait( false );
+		await Task.WhenAll( nodesTask, rootTask, usersTask, propsTask, typesTask, catsTask, filtersTask, settingsTask, adminTask ).ConfigureAwait( false );
 		token.ThrowIfCancellationRequested();
 
 		Result<HpNode[]> nodesRes = nodesTask.Result;
@@ -261,11 +364,13 @@ public sealed record OdooLookupCache
 			SettingsError = settingsRes.Ok ? null : settingsRes.Error ?? $"failed reading {HpSetting.ModelName}",
 			RestrictTypes = settings is null ? null : Setting( PdmConstants.RestrictTypesKey )?.bool_value ?? true,
 			RestrictProperties = settings is null ? null : Setting( PdmConstants.RestrictPropKey )?.bool_value ?? true,
-			SwApi = settings is null ? null : Setting( PdmConstants.SwKeyName )?.char_value ?? "",
+			EnforceSandboxIsolation = settings is null ? null : Setting( PdmConstants.EnforceSandboxIsolationKey )?.bool_value ?? true,
+			IsCurrentUserPdmAdmin = adminTask.Result,
 			MaxBatchSize = Setting( "max_batch_size" )?.int_value,
 			MaxConcurrency = Setting( "max_concurrency" )?.int_value,
 			EntryFilterPatterns = patterns,
 			IdToUser = MapBy( users, static u => u.id ?? 0 ),
+			IdToCategory = categoryById,
 			ExtToProp = MapBy( properties, static p => p.name ?? "", StringComparer.OrdinalIgnoreCase ),
 			IdToProp = MapBy( properties, static p => p.id ?? 0 ),
 			ExtToType = extToType,
@@ -308,9 +413,27 @@ public sealed record OdooLookupCache
 			return res;
 		}, static ex => Result<T[]>.Fail( ex.Message ), token );
 
+	private static Task<bool> LoadIsPdmAdminAsync( CancellationToken token )
+		=> TryLookupAsync( async () =>
+		{
+			Result<bool> res = await OdooRpc.ExecuteAsync<bool>(
+				"res.users", "has_group", [ "hackpdm.group_pdm_admin" ], token: token ).ConfigureAwait( false );
+			return res.Ok && res.Value;
+		}, static _ => false, token );
+
 	private static Task<HpDirectory?> LoadRootAsync( CancellationToken token )
 		=> TryLookupAsync( async () =>
 		{
+			Result<HpDirectory[]> searchRes = await Repository<HpDirectory>.SearchReadAsync(
+				OdooDomain.Where( nameof( HpDirectory.parent_id ), Operators.Equal, false ),
+				token: token ).ConfigureAwait( false );
+			if( searchRes.Ok && searchRes.Value is { Length: > 0 } roots )
+			{
+				return roots.FirstOrDefault( static d => d.deleted is not true && d.id == 1 )
+					?? roots.FirstOrDefault( static d => d.deleted is not true )
+					?? roots[ 0 ];
+			}
+
 			Result<HpDirectory[]> res = await Repository<HpDirectory>.ReadAsync( [ 1 ], token: token ).ConfigureAwait( false );
 			if( res.Ok )
 				return res.Value?.FirstOrDefault();
@@ -348,6 +471,33 @@ public sealed record OdooLookupCache
 		return ( extToType, extToCat );
 	}
 
+	internal static (Regex Pattern, HpType Type)[] BuildTypeRegexMatchers( HpType[]? types )
+	{
+		if( types is not { Length: > 0 } )
+			return [];
+		List<(Regex Pattern, HpType Type)>? compiled = null;
+		for( int i = 0; i < types.Length; i++ )
+		{
+			HpType type = types[ i ];
+			string? rawPattern = type.type_regex;
+			if( string.IsNullOrWhiteSpace( rawPattern ) )
+				continue;
+			try
+			{
+				Regex regex = new(
+					rawPattern,
+					RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+					RegexTimeout );
+				( compiled ??= [] ).Add( ( regex, type ) );
+			}
+			catch( ArgumentException ex )
+			{
+				HackLogger.Warn( "OdooLookup", $"Ignoring invalid hp.type regex '{rawPattern}': {ex.Message}" );
+			}
+		}
+		return compiled is null ? [] : [ .. compiled ];
+	}
+
 	internal static Regex? BuildFilterRegex( string[]? patterns )
 	{
 		if( patterns is not { Length: > 0 } )
@@ -360,7 +510,7 @@ public sealed record OdooLookupCache
 				continue;
 			try
 			{
-				_ = new Regex( pattern, RegexOptions.IgnoreCase );
+				_ = new Regex( pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeout );
 				( valid ??= new( patterns.Length ) ).Add( $"(?:{pattern})" );
 			}
 			catch( ArgumentException ex )
@@ -370,7 +520,7 @@ public sealed record OdooLookupCache
 		}
 		return valid is null
 			? null
-			: new Regex( string.Join( "|", valid ), RegexOptions.IgnoreCase | RegexOptions.Compiled );
+			: new Regex( string.Join( "|", valid ), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled, RegexTimeout );
 	}
 
 	private static Dictionary<TKey, TValue> MapBy<TValue, TKey>(
@@ -394,13 +544,30 @@ public sealed record OdooLookupCache
 	}
 }
 
+internal static class OdooPrimitivesWiring
+{
+#pragma warning disable CA2255
+	[ModuleInitializer]
+	internal static void Initialize()
+#pragma warning restore CA2255
+	{
+		PwaPaths.ConfigureServerRootProvider( static () => OdooDefaults.Instance?.ServerRootName );
+	}
+}
+
 /// <summary>Process-wide Odoo session: connection settings, logged-in user id, and reference lookup cache.</summary>
 public sealed class OdooDefaults
 {
 	public static OdooDefaults Instance { get; set; } = new();
 
+	private OdooLookupCache _lookups = OdooLookupCache.Empty;
+
 	public OdooConnectionSettings Connection { get; }
-	public OdooLookupCache Lookups { get; set; } = OdooLookupCache.Empty;
+	public OdooLookupCache Lookups
+	{
+		get => Volatile.Read( ref _lookups );
+		set => Volatile.Write( ref _lookups, value ?? OdooLookupCache.Empty );
+	}
 
 	public OdooDefaults() => Connection = new OdooConnectionSettings( null );
 
@@ -470,15 +637,36 @@ public sealed class OdooDefaults
 		Lookups = lookups;
 	}
 
+	/// <summary>
+	/// Reloads all server lookup tables (types, categories, properties, filters, settings, nodes, users, root directory,
+	/// and PDM admin status) and atomically swaps <see cref="Lookups"/> if <c>hp.settings</c> loaded cleanly.
+	/// </summary>
+	public async Task<Result<OdooLookupCache>> RefreshLookupsAsync( CancellationToken ct = default )
+	{
+		ct.ThrowIfCancellationRequested();
+		if( OdooId == 0 )
+			return Result<OdooLookupCache>.Fail( "not signed in" );
+		OdooLookupCache refreshed = await OdooLookupCache.LoadAsync( progress: null, token: ct ).ConfigureAwait( false );
+		if( refreshed.HpSettings is null )
+			return Result<OdooLookupCache>.Fail( refreshed.SettingsError ?? "could not load server settings" );
+		Lookups = refreshed;
+		return Result<OdooLookupCache>.Success( refreshed );
+	}
+
+	public bool TryResolveType( string? fileName, out HpType? type ) => Lookups.TryResolveType( fileName, out type );
+	public bool TryResolveCategory( string? fileName, out HpCategory? category ) => Lookups.TryResolveCategory( fileName, out category );
+
 	public HpNode? MyNode => Lookups.MyNode;
 	public HpDirectory? HpDirectoryRoot => Lookups.HpDirectoryRoot;
+	public string ServerRootName => Lookups.ServerRootName;
 	public FrozenDictionary<string, HpCategory> NameToCategory => Lookups.NameToCategory;
 	public int DownloadBatchSize => Lookups.DownloadBatchSize;
 	public int ConcurrencySize => Lookups.ConcurrencySize;
 	public HpSetting[]? HpSettings => Lookups.HpSettings;
-	public string? SwApi => Lookups.SwApi;
 	public bool? RestrictProperties => Lookups.RestrictProperties;
 	public bool? RestrictTypes => Lookups.RestrictTypes;
+	public bool EnforceSandboxIsolation => Lookups.IsSandboxIsolationEnforced;
+	public bool IsCurrentUserPdmAdmin => Lookups.IsCurrentUserPdmAdmin;
 	public HpEntryNameFilter[]? HpEntryNameFilters => Lookups.HpEntryNameFilters;
 	public HpCategory[]? HpCategories => Lookups.HpCategories;
 	public HpType[]? HpTypes => Lookups.HpTypes;
@@ -490,4 +678,5 @@ public sealed class OdooDefaults
 	public Dictionary<string, HpProperty> ExtToProp => Lookups.ExtToProp;
 	public Dictionary<int, HpProperty> IdToProp => Lookups.IdToProp;
 	public Dictionary<int, HpUser> IdToUser => Lookups.IdToUser;
+	public Dictionary<int, HpCategory> IdToCategory => Lookups.IdToCategory;
 }

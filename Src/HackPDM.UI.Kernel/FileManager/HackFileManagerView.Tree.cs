@@ -27,12 +27,12 @@ public sealed partial class HackFileManagerView
 	private const int TreeSelectionDebounceMs = 75;
 	private const string ChangeBadgeTag = "change-badge";
 
-	private static readonly SolidColorBrush SyncedDotBrush = new( UiColors.ToUiColor( 0xFF_F0AD32 ) );
-	private static readonly SolidColorBrush LocalDotBrush = new( UiColors.ToUiColor( 0xFF_28BD60 ) );
-	private static readonly SolidColorBrush RemoteDotBrush = new( UiColors.ToUiColor( 0xFF_2998E6 ) );
-	private static readonly SolidColorBrush CreatedBadgeBrush = new( UiColors.ToUiColor( 0xFF_2E9E44 ) );
-	private static readonly SolidColorBrush DeletedBadgeBrush = new( UiColors.ToUiColor( 0xFF_D13438 ) );
-	private static readonly SolidColorBrush UpdatedBadgeBrush = new( UiColors.ToUiColor( 0xFF_C78400 ) );
+	private static readonly Windows.UI.Color FallbackSyncedDotColor = UiColors.ToUiColor( 0xFF_F0AD32 );
+	private static readonly Windows.UI.Color FallbackLocalDotColor = UiColors.ToUiColor( 0xFF_28BD60 );
+	private static readonly Windows.UI.Color FallbackRemoteDotColor = UiColors.ToUiColor( 0xFF_2998E6 );
+	private static readonly Windows.UI.Color FallbackCreatedBadgeColor = UiColors.ToUiColor( 0xFF_2E9E44 );
+	private static readonly Windows.UI.Color FallbackDeletedBadgeColor = UiColors.ToUiColor( 0xFF_D13438 );
+	private static readonly Windows.UI.Color FallbackUpdatedBadgeColor = UiColors.ToUiColor( 0xFF_C78400 );
 
 	private readonly Dictionary<TreeViewNode, (long Tick, LocalChangeKind Kind)> _recentBadges = [];
 	private readonly List<(Storyboard Story, Panel Panel, TextBlock Badge, EventHandler<object> Completed)> _activeBadgeStories = [];
@@ -228,12 +228,7 @@ public sealed partial class HackFileManagerView
 		if( node?.LinkedData is { } data )
 		{
 			CurrentFolderOriginText.Text = data.OriginLabel;
-			CurrentFolderOriginDot.Fill = data.Origin switch
-			{
-				FolderOriginKind.LocalOnly => LocalDotBrush,
-				FolderOriginKind.RemoteOnly => RemoteDotBrush,
-				_ => SyncedDotBrush,
-			};
+			CurrentFolderOriginDot.Fill = ResolveOriginBrush( data.Origin );
 			CurrentFolderOriginPill.Visibility = Visibility.Visible;
 		}
 		else
@@ -270,10 +265,26 @@ public sealed partial class HackFileManagerView
 			RecordExpandedRecursive( child );
 	}
 
+	private SolidColorBrush ResolveOriginBrush( FolderOriginKind origin ) => origin switch
+	{
+		FolderOriginKind.LocalOnly => KernelThemeBrushes.GetSolidOrFallback( "HackFolderOriginLocalBrush", FallbackLocalDotColor, fallback: this ),
+		FolderOriginKind.RemoteOnly => KernelThemeBrushes.GetSolidOrFallback( "HackFolderOriginRemoteBrush", FallbackRemoteDotColor, fallback: this ),
+		_ => KernelThemeBrushes.GetSolidOrFallback( "HackFolderOriginSyncedBrush", FallbackSyncedDotColor, fallback: this ),
+	};
+
+	private SolidColorBrush ResolveBadgeBrush( LocalChangeKind kind ) => kind switch
+	{
+		LocalChangeKind.Created => KernelThemeBrushes.GetSolidOrFallback( "HackBadgeCreatedBrush", FallbackCreatedBadgeColor, fallback: this ),
+		LocalChangeKind.Deleted => KernelThemeBrushes.GetSolidOrFallback( "HackBadgeDeletedBrush", FallbackDeletedBadgeColor, fallback: this ),
+		_ => KernelThemeBrushes.GetSolidOrFallback( "HackBadgeUpdatedBrush", FallbackUpdatedBadgeColor, fallback: this ),
+	};
+
 	private void OnThemeChanged()
 	{
 		FoldersPaneCard.SyncThemeLayout();
+		UpdateBreadcrumbBarControls( LastSelectedNode );
 		RefreshGroupedAlternateRows();
+		ApplyGroupedColumnVisuals();
 	}
 
 	private void NavigateUp_Click( object sender, RoutedEventArgs e )
@@ -370,12 +381,7 @@ public sealed partial class HackFileManagerView
 		{
 			TreeData data = child.LinkedData;
 			string suffix = data.Origin == FolderOriginKind.Synced ? string.Empty : $"  [{data.OriginLabel}]";
-			SolidColorBrush folderTint = data.Origin switch
-			{
-				FolderOriginKind.LocalOnly => LocalDotBrush,
-				FolderOriginKind.RemoteOnly => RemoteDotBrush,
-				_ => SyncedDotBrush,
-			};
+			SolidColorBrush folderTint = ResolveOriginBrush( data.Origin );
 			MenuFlyoutItem item = new()
 			{
 				Text = $"{data.Name}{suffix}",
@@ -553,17 +559,18 @@ public sealed partial class HackFileManagerView
 		_recentBadges[ node ] = (now, kind);
 
 		RemoveFolderBadges( panel );
-		(string text, SolidColorBrush brush) = kind switch
+		string text = kind switch
 		{
-			LocalChangeKind.Created => ("( + ) created", CreatedBadgeBrush),
-			LocalChangeKind.Deleted => ("( - ) deleted", DeletedBadgeBrush),
-			_ => ("( . ) updated", UpdatedBadgeBrush),
+			LocalChangeKind.Created => "( + ) created",
+			LocalChangeKind.Deleted => "( - ) deleted",
+			_ => "( . ) updated",
 		};
+		SolidColorBrush brush = ResolveBadgeBrush( kind );
 		TextBlock badge = new()
 		{
 			Text = text,
 			Tag = ChangeBadgeTag,
-			FontSize = Math.Max( 9, _configStore.GlobalData.ColumnsSettings.FontSize - 1 ),
+			FontSize = Math.Max( 9, RowSizing.Typography.EffectiveListFontSize - 2 ),
 			Margin = new Thickness( 8, 0, 0, 0 ),
 			VerticalAlignment = VerticalAlignment.Center,
 			Foreground = brush,

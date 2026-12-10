@@ -32,6 +32,7 @@ public sealed class DownloadResumeState
 	public int[] RemainingVersionIds { get; set; } = [];
 	public int[] CheckoutEntryIds { get; set; } = [];
 	public int[] PendingEntryIds { get; set; } = [];
+	public bool OverwriteLocalModified { get; set; }
 
 	[JsonIgnore]
 	public bool HasRemainingWork => RemainingVersionIds.Length > 0 || PendingEntryIds.Length > 0;
@@ -151,7 +152,7 @@ internal sealed class DownloadCheckpointTracker
 	public DownloadCheckpointTracker(
 		OpDownloadResume store, string accountKey, string vaultPath, string operationKind, string label,
 		IEnumerable<int>? pendingEntryIds = null, IEnumerable<int>? checkoutEntryIds = null,
-		DownloadResumeState? existingState = null )
+		DownloadResumeState? existingState = null, bool overwriteLocalModified = false )
 	{
 		_store = store;
 		_state = new()
@@ -163,6 +164,7 @@ internal sealed class DownloadCheckpointTracker
 			CreatedUtc = existingState?.CreatedUtc ?? DateTimeOffset.UtcNow,
 			CheckoutEntryIds = PositiveIds( checkoutEntryIds ),
 			PendingEntryIds = existingState is { RemainingVersionIds.Length: > 0 } ? [] : PositiveIds( pendingEntryIds ),
+			OverwriteLocalModified = existingState?.OverwriteLocalModified ?? overwriteLocalModified,
 			TotalCount = existingState?.TotalCount ?? 0,
 			CompletedCount = existingState?.CompletedCount ?? 0,
 			SkippedCount = existingState?.SkippedCount ?? 0,

@@ -4,10 +4,12 @@ using System.IO;
 using System.Threading.Tasks;
 
 using HackPDM.Core.Configuration;
+using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.Infrastructure;
 using HackPDM.Presentation.Contracts;
+using HackPDM.Presentation.Login;
 
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -123,11 +125,13 @@ public sealed partial class HackSettingsViewModel : OperationLockedViewModelBase
 		HackDefaults.Instance.SetPwaPathCached( pwa );
 		HackDefaults.Instance.PwaPathRelative = new DirectoryInfo( pwa ).Name;
 		PdmConstants.TemporaryPath = temp;
-		HackDefaults.Instance.SettingsProvider?.SetMany(
+		ISettingsProvider? settings = HackDefaults.Instance.SettingsProvider;
+		settings?.SetMany(
 		[
 			new( nameof( SavedProfileData.PWAPathAbsolute ), pwa ),
 			new( nameof( PdmConstants.TemporaryPath ), temp ),
 		] );
+		_ = ProfileStatusRules.SyncActiveProfilePwa( pwa, settings ?? OdooDefaults.Instance.Connection.Settings );
 		return HackSettingsRules.HasVaultPathChanged( previousPwa, pwa );
 	}
 

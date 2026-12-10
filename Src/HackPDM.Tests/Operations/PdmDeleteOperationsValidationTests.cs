@@ -84,4 +84,60 @@ public sealed class PdmDeleteOperationsValidationTests
 		await Assert.ThrowsAnyAsync<OperationCanceledException>( () =>
 			OpDelete.SetDeletedAsync( entries, deleted: true, token: cts.Token ) );
 	}
+
+	[Fact]
+	public async Task RestoreDirectoriesDetailedAsync_CallsHpDirectoryRestoreRpc_AndReturnsRestoredDirectoryIds()
+	{
+		await using OdooTestHost host = OdooMock.Create()
+			.On( HpDirectory.ModelName, "restore", new { restored_dir_ids = new[] { 10, 11 } } )
+			.On( HpDirectory.ModelName, "get_all_entry_ids", new[] { 101 } )
+			.OnRows( HpEntry.ModelName, "search_read", new { id = 101, name = "part.txt", deleted = true } )
+			.On( HpEntry.ModelName, "write", true )
+			.Host();
+
+		OpContext ctx = new( NullOperationReporter.Instance, static ( _, _ ) => { }, null, null );
+		OpRestoreOutcome outcome = await OpDelete.RestoreDirectoriesDetailedAsync( [ 10, 11 ], recursive: true, ctx );
+
+		Assert.Equal( 0, outcome.FailedCount );
+		Assert.Equal( [ 10, 11 ], outcome.RestoredDirectoryIds );
+		Assert.Equal( [ 101 ], outcome.RestoredEntryIds );
+		Assert.Contains( host.Calls, c => c.Is( HpDirectory.ModelName, "restore" ) );
+	}
+
+	[Fact]
+	public async Task SetDeletedDetailedAsync_DeleteUnmodifiedLocalFiles_RemovesUnmodifiedOnlyAndPreservesModifiedAndCheckedOut()
+	{
+		byte[] unmodifiedBytes = "vault-clean"u8.ToArray();
+		byte[] modifiedRemoteBytes = "vault-original"u8.ToArray();
+		byte[] checkedOutBytes = "vault-cm"u8.ToArray();
+		await using OdooTestHost host = OdooMock.Create()
+			.On( HpEntry.ModelName, "write", true )
+			.On( HpVersion.ModelName, "read", call => call.IntArrayArg( 5 ).Select( vid => vid switch
+			{
+				501 => OdooRows.Version( 501, "clean.txt", unmodifiedBytes, wcn: @"root\clean.txt" ),
+				502 => OdooRows.Version( 502, "dirty.txt", modifiedRemoteBytes, wcn: @"root\dirty.txt" ),
+				_ => OdooRows.Version( 503, "mine.txt", checkedOutBytes, wcn: @"root\mine.txt" ),
+			} ).ToArray() )
+			.Host();
+
+		string cleanPath = host.WriteVaultBytes( "clean.txt", unmodifiedBytes );
+		string dirtyPath = host.WriteVaultText( "dirty.txt", "locally-edited" );
+		string cmPath = host.WriteVaultBytes( "mine.txt", checkedOutBytes );
+
+		HpEntry[] entries =
+		[
+			new HpEntry { id = 1, name = "clean.txt", latest_version_id = 501, windows_complete_name = @"root\clean.txt" },
+			new HpEntry { id = 2, name = "dirty.txt", latest_version_id = 502, windows_complete_name = @"root\dirty.txt" },
+			new HpEntry { id = 3, name = "mine.txt", latest_version_id = 503, windows_complete_name = @"root\mine.txt", checkout_user = 10 },
+		];
+
+		OpDeleteOutcome outcome = await OpDelete.SetDeletedDetailedAsync(
+			entries, deleted: true, deleteUnmodifiedLocalFiles: true );
+
+		Assert.Equal( 0, outcome.FailedCount );
+		Assert.Equal( 1, outcome.DeletedLocalFileCount );
+		Assert.False( File.Exists( cleanPath ) );
+		Assert.True( File.Exists( dirtyPath ) );
+		Assert.True( File.Exists( cmPath ) );
+	}
 }

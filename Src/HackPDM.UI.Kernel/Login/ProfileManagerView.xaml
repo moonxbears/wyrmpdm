@@ -6,6 +6,7 @@
 	xmlns:controls="using:HackPDM.Controls"
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+	xmlns:services="using:HackPDM.Core.Services"
 	Background="{ThemeResource BackgroundBrush}"
 	mc:Ignorable="d">
 	<Page.Resources>
@@ -16,42 +17,116 @@
 
 	<Grid Margin="16" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="12">
 
-		<!--  Active profile card  -->
+		<!--  Active profile & saved/MRU switcher card  -->
 		<Border
 			Grid.Row="0"
 			Padding="16,12"
 			Style="{StaticResource HackPaneTintedStyle}">
-			<Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-				<StackPanel VerticalAlignment="Center" Spacing="2">
-					<TextBlock Style="{StaticResource HackCaptionStyle}" Text="Active Profile" />
-					<TextBlock
-						Style="{StaticResource TitleMedium}"
-						Text="{x:Bind ViewModel.ConnectionTargetText, Mode=OneWay}"
-						TextTrimming="CharacterEllipsis" />
-				</StackPanel>
-				<StackPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
-					<Border
-						Padding="12,6"
-						VerticalAlignment="Center"
-						Background="{ThemeResource SecondaryContainerBrush}"
-						CornerRadius="8">
+			<StackPanel Spacing="10">
+				<Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+					<StackPanel VerticalAlignment="Center" Spacing="2">
+						<TextBlock Style="{StaticResource HackCaptionStyle}" Text="Active Profile" />
 						<TextBlock
-							Foreground="{ThemeResource OnSecondaryContainerBrush}"
-							Style="{StaticResource LabelLarge}"
-							Text="{x:Bind ViewModel.ConnectionBadgeText, Mode=OneWay}" />
-					</Border>
-					<Button
-						VerticalAlignment="Center"
-						Command="{x:Bind ViewModel.LogoutCommand}"
-						Content="Sign Out"
+							Style="{StaticResource TitleMedium}"
+							Text="{x:Bind ViewModel.ConnectionTargetText, Mode=OneWay}"
+							TextTrimming="CharacterEllipsis" />
+					</StackPanel>
+					<StackPanel Grid.Column="1" VerticalAlignment="Center" Orientation="Horizontal" Spacing="8">
+						<Border
+							Padding="12,6"
+							VerticalAlignment="Center"
+							Background="{ThemeResource SecondaryContainerBrush}"
+							CornerRadius="8">
+							<TextBlock
+								Foreground="{ThemeResource OnSecondaryContainerBrush}"
+								Style="{StaticResource LabelLarge}"
+								Text="{x:Bind ViewModel.ConnectionBadgeText, Mode=OneWay}" />
+						</Border>
+						<Button
+							VerticalAlignment="Center"
+							Command="{x:Bind ViewModel.LogoutCommand}"
+							Content="Sign Out"
+							IsEnabled="{x:Bind ViewModel.CanMutateSession, Mode=OneWay}"
+							Style="{StaticResource OutlinedButtonStyle}"
+							Visibility="{x:Bind ViewModel.IsLoggedIn, Mode=OneWay}" />
+					</StackPanel>
+				</Grid>
+
+				<Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+					<ComboBox
+						x:Name="SavedProfilesCombo"
+						Grid.Column="0"
+						HorizontalAlignment="Stretch"
+						Header="Saved Profiles"
 						IsEnabled="{x:Bind ViewModel.CanMutateSession, Mode=OneWay}"
+						ItemsSource="{x:Bind ViewModel.SavedProfiles, Mode=OneWay}"
+						PlaceholderText="No saved profiles yet"
+						SelectedItem="{x:Bind ViewModel.SelectedSavedProfile, Mode=TwoWay}"
+						Style="{StaticResource HackOutlinedComboBoxStyle}">
+						<ComboBox.ItemTemplate>
+							<DataTemplate x:DataType="services:SavedProfileEntry">
+								<TextBlock Text="{x:Bind DisplayName}" TextTrimming="CharacterEllipsis" />
+							</DataTemplate>
+						</ComboBox.ItemTemplate>
+					</ComboBox>
+					<Button
+						Grid.Column="1"
+						VerticalAlignment="Center"
+						Command="{x:Bind ViewModel.SwitchSavedProfileCommand}"
+						Content="Switch"
 						Style="{StaticResource OutlinedButtonStyle}"
-						Visibility="{x:Bind ViewModel.IsLoggedIn, Mode=OneWay}" />
-				</StackPanel>
-			</Grid>
+						ToolTipService.ToolTip="Switch active connection to selected saved profile" />
+					<Button
+						Grid.Column="2"
+						VerticalAlignment="Center"
+						Command="{x:Bind ViewModel.SaveCurrentProfileToListCommand}"
+						Content="Save Current"
+						Style="{StaticResource TextButtonStyle}"
+						ToolTipService.ToolTip="Save active server and vault folder to saved profiles (passwords are never stored)" />
+					<Button
+						Grid.Column="3"
+						VerticalAlignment="Center"
+						Command="{x:Bind ViewModel.RemoveSavedProfileCommand}"
+						Style="{StaticResource PaneIconButtonStyle}"
+						ToolTipService.ToolTip="Remove selected saved profile">
+						<FontIcon FontSize="14" Glyph="&#xE74D;" />
+					</Button>
+				</Grid>
+
+				<TextBlock
+					Style="{StaticResource HackCaptionStyle}"
+					Text="{x:Bind ViewModel.SelectedSavedProfileSummary, Mode=OneWay}"
+					TextTrimming="CharacterEllipsis"
+					Visibility="{x:Bind ViewModel.HasSelectedSavedProfile, Mode=OneWay}" />
+			</StackPanel>
 		</Border>
 
 		<StackPanel Grid.Row="1" Spacing="8">
+			<!--  Degraded keyring session-only warning  -->
+			<Border
+				x:Name="KeyringWarningBanner"
+				Style="{StaticResource HackBannerWarningStyle}"
+				Visibility="{x:Bind ViewModel.IsKeyringDegraded, Mode=OneWay}">
+				<Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+					<FontIcon
+						VerticalAlignment="Center"
+						FontSize="16"
+						Foreground="{ThemeResource OnTertiaryContainerBrush}"
+						Glyph="&#xE7BA;" />
+					<StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+						<TextBlock
+							Foreground="{ThemeResource OnTertiaryContainerBrush}"
+							Style="{StaticResource TitleSmall}"
+							Text="{x:Bind ViewModel.KeyringWarningTitle, Mode=OneWay}" />
+						<TextBlock
+							Foreground="{ThemeResource OnTertiaryContainerBrush}"
+							Style="{StaticResource BodySmall}"
+							Text="{x:Bind ViewModel.KeyringWarningMessage, Mode=OneWay}"
+							TextWrapping="Wrap" />
+					</StackPanel>
+				</Grid>
+			</Border>
+
 			<!--  Result banner  -->
 			<Border
 				x:Name="ResultBanner"

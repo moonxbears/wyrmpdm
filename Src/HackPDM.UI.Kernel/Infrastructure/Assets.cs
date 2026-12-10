@@ -444,7 +444,6 @@ public sealed partial class FileStatusDescriptionConverter : OneWayConverter
 		FileStatus.Nv => "Nv — Newer on Server",
 		FileStatus.Lm => "Lm — Modified Locally",
 		FileStatus.Dt => "Dt — Deleted on Server",
-		FileStatus.Ds => "Ds — Destroyed",
 		FileStatus.If => "If — Ignored by Filter",
 		FileStatus.Ft => "Ft — Unregistered Type",
 		FileStatus.Cm => "Cm — Checked Out (Me)",

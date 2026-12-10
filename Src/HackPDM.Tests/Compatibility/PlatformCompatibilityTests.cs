@@ -5,10 +5,23 @@ namespace HackPDM.Tests.Compatibility;
 /// <summary>
 /// Cross-platform compatibility and adapter checks across Windows, Linux, and macOS.
 /// </summary>
+[Collection( SharedStateCollection.Name )]
 public sealed class PlatformCompatibilityTests : IDisposable
 {
+	private readonly ICredentialStore? _previousStore = CrossPlatformCredentialManager.PlatformStore;
 	private readonly TempDir _temp = new( "plat-compat" );
-	public void Dispose() => _temp.Dispose();
+
+	public PlatformCompatibilityTests()
+	{
+		CrossPlatformCredentialManager.ClearSessionStore();
+	}
+
+	public void Dispose()
+	{
+		CrossPlatformCredentialManager.ClearSessionStore();
+		CrossPlatformCredentialManager.PlatformStore = _previousStore;
+		_temp.Dispose();
+	}
 
 	[Fact]
 	public void OperatingSystem_Detection_IdentifiesCurrentPlatformWithoutCrashing()
@@ -22,42 +35,44 @@ public sealed class PlatformCompatibilityTests : IDisposable
 	}
 
 	[Fact]
-	public void CrossPlatformCredentialManager_FallbackEncryption_RoundTripsSecurely()
+	public void CrossPlatformCredentialManager_SessionOnlyStore_RoundTripsUnicodeCredentialsInMemory()
 	{
 		const string plainText = "SuperP@ssw0rd!#_2026_Unicode_\u2713";
-		byte[] encrypted = CrossPlatformCredentialManager.Encrypt( plainText );
-		Assert.NotNull( encrypted );
-		Assert.NotEmpty( encrypted );
-		Assert.Equal( plainText, CrossPlatformCredentialManager.Decrypt( encrypted ) );
+		CrossPlatformCredentialManager.WriteSession( "unicode_target", "cad_user", plainText );
+		Assert.Equal( ( "cad_user", plainText ), CrossPlatformCredentialManager.ReadSession( "unicode_target" ) );
 	}
 
 	[Fact]
-	public void CrossPlatformCredentialManager_FallbackAdapter_WritesAndReadsOnAnyPlatform()
+	public void CrossPlatformCredentialManager_SessionStore_WritesAndReadsOnAnyPlatformWithoutDiskPersistence()
 	{
-		string file = _temp.Combine( "cred-rw.dat" );
-		CrossPlatformCredentialManager.WriteFallback( "test_odoo_server_linux", "cad_engineer_linux", "VaultPassword456$!", file );
-		Assert.True( File.Exists( file ) );
+		using IDisposable configScope = TestKit.WithEnvVar( AppDataPaths.ConfigDirVariable, _temp.Path );
+		CrossPlatformCredentialManager.PlatformStore = null;
+
+		CrossPlatformCredentialManager.WriteCredential( "test_odoo_server_linux", "cad_engineer_linux", "VaultPassword456$!" );
+		Assert.Empty( Directory.GetFiles( _temp.Path ) );
+		Assert.True( CrossPlatformCredentialManager.IsDegraded );
+		Assert.NotNull( CrossPlatformCredentialManager.DegradedWarning );
 		Assert.Equal( ( "cad_engineer_linux", "VaultPassword456$!" ),
-			CrossPlatformCredentialManager.ReadFallback( "test_odoo_server_linux", file ) );
+			CrossPlatformCredentialManager.ReadCredential( "test_odoo_server_linux" ) );
 	}
 
 	[Fact]
-	public void CrossPlatformCredentialManager_FallbackAdapter_MissingTargetReturnsNullGracefully()
+	public void CrossPlatformCredentialManager_SessionStore_MissingTargetReturnsNullGracefully()
 	{
-		string file = _temp.Combine( "cred-missing.dat" );
-		Assert.Null( CrossPlatformCredentialManager.ReadFallback( "unknown_target", file ) );
-		CrossPlatformCredentialManager.WriteFallback( "target_A", "userA", "passA", file );
-		Assert.Null( CrossPlatformCredentialManager.ReadFallback( "target_B", file ) );
+		Assert.Null( CrossPlatformCredentialManager.ReadSession( "unknown_target" ) );
+		CrossPlatformCredentialManager.WriteSession( "target_A", "userA", "passA" );
+		Assert.Null( CrossPlatformCredentialManager.ReadSession( "target_B" ) );
 	}
 
 	[Fact]
-	public void CrossPlatformCredentialManager_ForceFallback_ExecutesEndToEnd()
+	public void CrossPlatformCredentialManager_ForceSessionOnly_ExecutesEndToEnd()
 	{
-		string file = _temp.Combine( "cred-force.dat" );
+		using IDisposable configScope = TestKit.WithEnvVar( AppDataPaths.ConfigDirVariable, _temp.Path );
 		CrossPlatformCredentialManager.WriteCredential(
-			"odoo.company.internal", "linux_worker", "SecretP@ss789", forceFallback: true, customFilePath: file );
+			"odoo.company.internal", "linux_worker", "SecretP@ss789", forceSessionOnly: true );
+		Assert.Empty( Directory.GetFiles( _temp.Path ) );
 		Assert.Equal( ( "linux_worker", "SecretP@ss789" ),
-			CrossPlatformCredentialManager.ReadCredential( "odoo.company.internal", forceFallback: true, customFilePath: file ) );
+			CrossPlatformCredentialManager.ReadCredential( "odoo.company.internal", forceSessionOnly: true ) );
 	}
 
 	[Theory]

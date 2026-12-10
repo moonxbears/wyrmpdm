@@ -108,12 +108,17 @@ public sealed partial class TreeData : ObservableObject
 		get => Node?.IsExpanded ?? false;
 		set
 		{
-			if( Node is null || Node.IsExpanded == value )
+			if( Node is null )
 				return;
-			Node.IsExpanded = value;
+			bool target = value && Node.Children.Count > 0;
+			if( Node.IsExpanded == target )
+				return;
+			Node.IsExpanded = target;
 			NotifyBranchChanged();
 		}
 	}
+
+	public bool IsOpenFolder => HasSubfolders && IsExpanded;
 
 	internal void InvalidateFullPathCache()
 	{
@@ -137,8 +142,15 @@ public sealed partial class TreeData : ObservableObject
 
 	internal void NotifyBranchChanged()
 	{
+		_cachedTooltipText = null;
 		BranchRevision++;
 		OnPropertyChanged( nameof( IsExpanded ) );
+		OnPropertyChanged( nameof( IsOpenFolder ) );
+		OnPropertyChanged( nameof( HasSubfolders ) );
+		OnPropertyChanged( nameof( SubfolderCount ) );
+		OnPropertyChanged( nameof( SubfolderCountText ) );
+		OnPropertyChanged( nameof( SubfolderCountVisibility ) );
+		OnPropertyChanged( nameof( TooltipText ) );
 	}
 }
 
@@ -213,7 +225,7 @@ public static class TreeViewExtensions
 		{
 			ArgumentNullException.ThrowIfNull( node );
 			ArgumentNullException.ThrowIfNull( tree );
-			for( TreeData? current = node; current is not null; current = current.Parent )
+			for( TreeData? current = node.Parent; current is not null; current = current.Parent )
 				current.IsExpanded = true;
 			tree.SelectedNode = node.Node;
 			( tree.ContainerFromNode( node.Node ) as TreeViewItem )?.StartBringIntoView();

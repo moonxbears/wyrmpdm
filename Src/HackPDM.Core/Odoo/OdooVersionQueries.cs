@@ -14,7 +14,8 @@ internal static class OdooVersionQueries
 	private static readonly ConcurrentDictionary<string, byte> NoDirectDependencyServerUrls =
 		new( StringComparer.OrdinalIgnoreCase );
 	private static readonly string[] LatestVersionIdFields = [ nameof( HpEntry.latest_version_id ) ];
-	private static readonly string[] EntryOwnershipFields = [ nameof( HpEntry.id ), nameof( HpEntry.checkout_user ) ];
+	private static readonly string[] EntryOwnershipFields =
+		[ nameof( HpEntry.id ), nameof( HpEntry.checkout_user ), nameof( HpEntry.checkout_node ) ];
 	private static readonly string[] MissingMethodHints =
 		[ "AttributeError", "has no attribute", "doesn't exist", "does not exist", "not found" ];
 
@@ -123,7 +124,33 @@ internal static class OdooVersionQueries
 		Result<List<HpEntry>> entriesResult = await SearchEntriesByIdChunksAsync(
 			entryIds, extraFilter: null, FieldSelection.Only( EntryOwnershipFields ), token ).ConfigureAwait( false );
 		if( entriesResult.Ok && entriesResult.Value is { Count: > 0 } entries )
-			ShapeCheckoutOwnership( versions, entries, me );
+			ShapeCheckoutOwnership( versions, entries, me, OdooDefaults.Instance?.Lookups.MyNode?.id );
+	}
+
+	/// <summary>Batch-reads <c>checkout_node</c> ownership (ID + display name) for a set of <c>hp.entry</c> IDs.</summary>
+	public static async Task<Dictionary<int, (int? NodeId, string? NodeName)>> FetchCheckoutNodesByEntryIdsAsync(
+		IReadOnlyList<int> entryIds, CancellationToken token )
+	{
+		Dictionary<int, (int? NodeId, string? NodeName)> map = [];
+		if( entryIds.Count == 0 )
+			return map;
+
+		Result<List<HpEntry>> entriesResult = await SearchEntriesByIdChunksAsync(
+			entryIds, extraFilter: null, FieldSelection.Only( EntryOwnershipFields ), token ).ConfigureAwait( false );
+		if( !entriesResult.Ok || entriesResult.Value is not { Count: > 0 } entries )
+			return map;
+
+		HpNode[]? cachedNodes = OdooDefaults.Instance?.Lookups.HpNodes;
+		foreach( HpEntry e in entries )
+		{
+			if( e.id is not int eid || eid <= 0 || e.checkout_node?.id is not int nodeId || nodeId <= 0 )
+				continue;
+			string? nodeName = !string.IsNullOrWhiteSpace( e.checkout_node.name )
+				? e.checkout_node.name
+				: cachedNodes?.FirstOrDefault( n => n.id == nodeId )?.name;
+			map[ eid ] = ( nodeId, string.IsNullOrWhiteSpace( nodeName ) ? null : nodeName );
+		}
+		return map;
 	}
 
 	public static async Task<Result<List<HpEntry>>> SearchEntriesByIdChunksAsync(
@@ -152,18 +179,29 @@ internal static class OdooVersionQueries
 
 	internal static void ShapeCheckoutOwnership(
 		IReadOnlyList<HpVersion> versions, IReadOnlyList<HpEntry> entries, int currentUserId )
+		=> ShapeCheckoutOwnership( versions, entries, currentUserId, currentNodeId: null );
+
+	internal static void ShapeCheckoutOwnership(
+		IReadOnlyList<HpVersion> versions, IReadOnlyList<HpEntry> entries, int currentUserId, int? currentNodeId )
 	{
-		Dictionary<int, int?> checkoutHolderByEntryId = new( entries.Count );
+		Dictionary<int, (int? UserId, int? NodeId)> checkoutHolderByEntryId = new( entries.Count );
 		foreach( HpEntry e in entries )
 		{
 			if( e.id is int eid and > 0 )
-				checkoutHolderByEntryId[ eid ] = e.checkout_user?.id;
+				checkoutHolderByEntryId[ eid ] = ( e.checkout_user?.id, e.checkout_node?.id );
 		}
 		foreach( HpVersion v in versions )
 		{
 			if( v.checkout_user?.id is null && v.entry_id?.id is int eid
-				&& checkoutHolderByEntryId.TryGetValue( eid, out int? holder ) )
-				v.IsEntryCheckedOutToCurrentUser = holder == currentUserId;
+				&& checkoutHolderByEntryId.TryGetValue( eid, out (int? UserId, int? NodeId) holder ) )
+			{
+				bool ownedByUser = holder.UserId == currentUserId;
+				bool blockedByOtherNode = ownedByUser
+					&& currentNodeId is > 0
+					&& holder.NodeId is > 0
+					&& holder.NodeId != currentNodeId;
+				v.IsEntryCheckedOutToCurrentUser = ownedByUser && !blockedByOtherNode;
+			}
 		}
 	}
 

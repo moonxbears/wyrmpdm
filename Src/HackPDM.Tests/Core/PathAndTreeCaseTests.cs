@@ -83,6 +83,7 @@ public sealed class PathAndTreeCaseTests
 	[InlineData( "root / Projects", new[] { "Projects" } )]
 	[InlineData( "root / Projects / Bracket", new[] { "Projects", "Bracket" } )]
 	[InlineData( "MyVault / Sub / Folder With Spaces", new[] { "Sub", "Folder With Spaces" } )]
+	[InlineData( "MyVault / a/b / Leaf", new[] { "a/b", "Leaf" } )]
 	[InlineData( @"root\Projects\Bracket", new[] { "Projects", "Bracket" } )]
 	public void PwaPaths_SegmentsBelowRoot_SplitsServerDirectoryWithoutWhitespaceArtifacts( string? completeName, string[] expected )
 		=> Assert.Equal( expected, PwaPaths.SegmentsBelowRoot( completeName ) );

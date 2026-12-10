@@ -3,6 +3,7 @@ using System.Text.Json;
 using HackPDM.Core.Application;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Contracts;
+using HackPDM.Core.Credentials;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Pdm;
@@ -57,7 +58,7 @@ public sealed class PdmReadClient(
 		ct.ThrowIfCancellationRequested();
 		OdooDefaults odoo = OdooDefaults.Instance;
 		bool isAuth = odoo.OdooId > 0;
-		bool isAdmin = isAuth && await IsCurrentUserPdmAdminCoreAsync( ct ).ConfigureAwait( false );
+		bool isAdmin = isAuth && await ResolveCurrentUserPdmAdminAsync( odoo, ct ).ConfigureAwait( false );
 
 		return PdmResult<SessionStatusDto>.Success( new SessionStatusDto(
 			IsAuthenticated: isAuth,
@@ -71,7 +72,8 @@ public sealed class PdmReadClient(
 			VaultRootPath: HackDefaults.Instance.PwaPathAbsolute,
 			TempRootPath: PdmConstants.TemporaryPath,
 			VersionMismatchMessage: null,
-			IsPdmAdmin: isAdmin ) );
+			IsPdmAdmin: isAdmin,
+			CredentialStoreDegraded: CrossPlatformCredentialManager.IsDegraded ) );
 	}
 
 	public async Task<PdmResult<LookupTablesDto>> GetLookupTablesAsync(
@@ -81,14 +83,33 @@ public sealed class PdmReadClient(
 		ct.ThrowIfCancellationRequested();
 		try
 		{
-			OdooLookupCache cache = query.ForceReload || OdooDefaults.Instance.Lookups.HpTypes is null
-				? await OdooLookupCache.LoadReadOnlyAsync( ct ).ConfigureAwait( false )
-				: OdooDefaults.Instance.Lookups;
+			OdooDefaults odoo = OdooDefaults.Instance;
+			OdooLookupCache cache;
+			if( query.ForceReload )
+			{
+				if( odoo.OdooId > 0 )
+				{
+					Result<OdooLookupCache> refreshed = await odoo.RefreshLookupsAsync( ct ).ConfigureAwait( false );
+					if( !refreshed.Ok )
+						return PdmResult<LookupTablesDto>.Failure( PdmErrorCode.UpstreamError, refreshed.Error );
+					cache = refreshed.Value!;
+				}
+				else
+				{
+					cache = await OdooLookupCache.LoadReadOnlyAsync( ct ).ConfigureAwait( false );
+				}
+			}
+			else
+			{
+				cache = odoo.Lookups.HpTypes is null
+					? await OdooLookupCache.LoadReadOnlyAsync( ct ).ConfigureAwait( false )
+					: odoo.Lookups;
+			}
 
 			EntryFilterDto[] filters = [ .. ( cache.HpEntryNameFilters ?? [] ).Select( static f =>
 				new EntryFilterDto( f.id ?? 0, f.name_proto ?? "", f.name_regex, Ignored: !string.IsNullOrEmpty( f.name_regex ) ) ) ];
 			FileTypeDto[] types = [ .. ( cache.HpTypes ?? [] ).Select( static t =>
-				new FileTypeDto( t.id ?? 0, t.description ?? t.file_ext ?? "", t.file_ext, null, t.cat_id?.id, Ignored: false ) ) ];
+				new FileTypeDto( t.id ?? 0, t.description ?? t.file_ext ?? "", t.file_ext, null, t.cat_id?.id, Ignored: false, TypeRegex: t.type_regex ) ) ];
 			PropertyDefDto[] props = [ .. ( cache.HpProperties ?? [] ).Select( static p =>
 				new PropertyDefDto( p.id ?? 0, p.name ?? "", p.prop_type ?? "text" ) ) ];
 			CategoryDto[] cats = [ .. ( cache.HpCategories ?? [] ).Select( static c =>
@@ -109,11 +130,12 @@ public sealed class PdmReadClient(
 	public async Task<PdmResult<bool>> IsCurrentUserPdmAdminAsync( CancellationToken ct = default )
 	{
 		ct.ThrowIfCancellationRequested();
-		if( OdooDefaults.Instance.OdooId <= 0 )
+		OdooDefaults odoo = OdooDefaults.Instance;
+		if( odoo.OdooId <= 0 )
 			return PdmResult<bool>.Success( false );
 		try
 		{
-			return PdmResult<bool>.Success( await IsCurrentUserPdmAdminCoreAsync( ct ).ConfigureAwait( false ) );
+			return PdmResult<bool>.Success( await ResolveCurrentUserPdmAdminAsync( odoo, ct ).ConfigureAwait( false ) );
 		}
 		catch( Exception ex )
 		{
@@ -134,7 +156,7 @@ public sealed class PdmReadClient(
 				: new Progress<string>( msg => progress.Report( new PdmProgressEvent(
 					opId, "pdm.directory_tree", PdmProgressKind.Log, Message: msg, TimestampUtc: DateTimeOffset.UtcNow ) ) );
 
-			DirectoryNode? root = await _tree.LoadAsync( strProgress, ct ).ConfigureAwait( false );
+			DirectoryNode? root = await _tree.LoadAsync( strProgress, query.IncludeDeleted, ct ).ConfigureAwait( false );
 			if( root is null )
 				return PdmResult<DirectoryTreeNodeDto>.Failure( PdmErrorCode.NotFound, "Directory tree could not be loaded." );
 
@@ -147,7 +169,8 @@ public sealed class PdmReadClient(
 					CompleteName: path,
 					ParentId: parentId,
 					EntryCount: 0,
-					Children: [ .. node.Children.Select( c => MapNode( c, path, node.DirectoryId ) ) ] );
+					Children: [ .. node.Children.Select( c => MapNode( c, path, node.DirectoryId ) ) ],
+					IsDeleted: node.IsDeleted );
 			}
 
 			return PdmResult<DirectoryTreeNodeDto>.Success( MapNode( root, parentPath: null, parentId: null ) );
@@ -286,12 +309,17 @@ public sealed class PdmReadClient(
 			if( entry is null )
 				return PdmResult<EntryDto?>.Success( null );
 			string? localPath = PwaPaths.ToAbsolute( entry.windows_complete_name );
+			if( localPath is null && !string.IsNullOrWhiteSpace( query.DirectoryCompleteName ) && !string.IsNullOrWhiteSpace( entry.name ) )
+				localPath = PwaPaths.ToAbsolute( $"{query.DirectoryCompleteName}{PwaPaths.DirectorySeparator}{entry.name}" );
 			EntryRow row = new()
 			{
 				Id = entry.id,
+				DirectoryId = entry.dir_id?.id,
 				Name = entry.name,
 				FullName = entry.windows_complete_name,
 				LatestId = entry.latest_version_id?.id,
+				CheckoutNodeId = entry.checkout_node?.id,
+				CheckoutNodeName = entry.checkout_node?.name,
 			};
 			if( localPath is null )
 				return PdmResult<EntryDto?>.Success( MapEntryDto( row ) );
@@ -347,7 +375,9 @@ public sealed class PdmReadClient(
 		ct.ThrowIfCancellationRequested();
 		try
 		{
-			List<ParentRow> rows = await _details.GetParentsAsync( new EntryRow { Id = query.EntryId, LatestId = query.VersionId }, ct ).ConfigureAwait( false );
+			List<ParentRow> rows = await _details
+				.GetParentsAsync( new EntryRow { Id = query.EntryId, LatestId = query.VersionId }, query.AllVersions, ct )
+				.ConfigureAwait( false );
 			return PdmResult<IReadOnlyList<VersionRelationDto>>.Success(
 				[ .. rows.Select( r => new VersionRelationDto(
 					ChildVersionId: query.VersionId ?? 0,
@@ -436,8 +466,10 @@ public sealed class PdmReadClient(
 
 			int me = OdooDefaults.Instance.OdooId;
 			Dictionary<int, VersionDetailDto> result = new( map.Count );
-			foreach( var (vid, v) in map )
+			foreach( KeyValuePair<int, HpVersion> pair in map )
 			{
+				int vid = pair.Key;
+				HpVersion v = pair.Value;
 				result[ vid ] = new VersionDetailDto(
 					VersionId: vid,
 					EntryId: v.entry_id?.id ?? 0,
@@ -500,11 +532,17 @@ public sealed class PdmReadClient(
 			List<SearchPropertiesRow> propRows = [];
 			if( !string.IsNullOrWhiteSpace( query.PropertyName ) )
 			{
+				HpProperty? propDef = OdooDefaults.Instance.Lookups.ExtToProp.GetValueOrDefault( query.PropertyName.Trim() );
+				Operators propOp = OperatorNames.TryParseOdooOperator( query.PropertyOperator, out Operators parsedOp )
+					? parsedOp
+					: Operators.ILike;
 				propRows.Add( new SearchPropertiesRow
 				{
-					Name = query.PropertyName,
+					ID = propDef?.id ?? 0,
+					Name = propDef?.name ?? query.PropertyName,
 					Value = query.PropertyValue ?? "",
-					Comparer = Operators.ILike,
+					Comparer = propOp,
+					IsTextOrDate = propDef?.prop_type is "text" or "date",
 				} );
 			}
 			EntrySearchQuery legacyQuery = new(
@@ -514,7 +552,9 @@ public sealed class PdmReadClient(
 				DeletedRemotely: query.IncludeDeleted,
 				LocalOnly: false,
 				MaxResults: Math.Clamp( query.Limit, 1, 5000 ),
-				Properties: propRows );
+				Properties: propRows,
+				AllVersions: query.AllVersions || !query.LatestOnly,
+				PresentLocally: query.PresentLocally );
 
 			Result<List<SearchRow>> res = await _search.SearchWithStatusAsync( legacyQuery, ct ).ConfigureAwait( false );
 			if( !res.Ok )
@@ -674,6 +714,11 @@ public sealed class PdmReadClient(
 		}
 	}
 
+	private static Task<bool> ResolveCurrentUserPdmAdminAsync( OdooDefaults odoo, CancellationToken ct )
+		=> odoo.Lookups.HpSettings is not null
+			? Task.FromResult( odoo.IsCurrentUserPdmAdmin )
+			: IsCurrentUserPdmAdminCoreAsync( ct );
+
 	private static async Task<bool> IsCurrentUserPdmAdminCoreAsync( CancellationToken ct )
 	{
 		Result<bool> res = await OdooRpc.ExecuteAsync<bool>(
@@ -701,7 +746,7 @@ public sealed class PdmReadClient(
 		CheckoutUserName: row.Checkout?.name,
 		LocalPath: row.ResolveLocalPath(),
 		EntryId: row.Id,
-		DirectoryId: row.Remote?.Id,
+		DirectoryId: row.DirectoryId,
 		LatestVersionId: row.LatestId,
 		Revision: null,
 		SizeBytes: row.Size,
@@ -711,7 +756,9 @@ public sealed class PdmReadClient(
 		Status: row.Status,
 		Deleted: row.Status == FileStatus.Dt || row.Remote?.Deleted is true,
 		LocalOnly: row.ReprType == EntryReprType.Local,
-		CheckedOutToCurrentUser: row.Status == FileStatus.Cm );
+		CheckedOutToCurrentUser: row.Status == FileStatus.Cm,
+		CheckoutNodeId: row.CheckoutNodeId,
+		CheckoutNodeName: row.CheckoutNodeName );
 
 	private static int[] ReadIntArray( JsonElement root, string prop )
 	{

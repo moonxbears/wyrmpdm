@@ -9,7 +9,12 @@ public class OdooEndpointTests
 	[InlineData( "pdm.example.com/odoo", "8443", true, "https://pdm.example.com:8443/odoo" )]
 	[InlineData( "10.0.0.68/sub/path/", "8069", false, "http://10.0.0.68:8069/sub/path" )]
 	[InlineData( "10.0.0.68", "8069", false, "http://10.0.0.68:8069" )]
-	[InlineData( " https://pdm.example.com/ ", "9999", false, "https://pdm.example.com" )]
+	[InlineData( " https://pdm.example.com/ ", "9999", false, "http://pdm.example.com:9999" )]
+	[InlineData( "http://pdm.example.com:8069/odoo/", "8443", true, "https://pdm.example.com:8443/odoo" )]
+	[InlineData( "https://pdm.example.com:8443/odoo", "", true, "https://pdm.example.com:8443/odoo" )]
+	[InlineData( "http://pdm.example.com:8069", "", true, "https://pdm.example.com:8069" )]
+	[InlineData( "https://[::1]:8069/sub", "8443", false, "http://[::1]:8443/sub" )]
+	[InlineData( "ftp://pdm.example.com", "8443", true, "" )]
 	[InlineData( "", "8069", true, "" )]
 	public void BuildUrl( string address, string port, bool useHttps, string expected )
 		=> Assert.Equal( expected, OdooEndpoint.BuildUrl( address, port, useHttps ) );

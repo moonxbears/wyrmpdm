@@ -412,13 +412,13 @@
 							Orientation="Horizontal"
 							Spacing="6">
 							<FontIcon x:Name="HoverIcon" FontSize="14" />
-							<TextBlock x:Name="HoverTitle" FontSize="13" FontWeight="SemiBold" />
+							<TextBlock x:Name="HoverTitle" Style="{StaticResource TitleSmall}" />
 						</StackPanel>
 						<TextBlock
 							Grid.Column="1"
 							VerticalAlignment="Center"
-							FontSize="11"
 							Foreground="{ThemeResource PrimaryBrush}"
+							Style="{StaticResource LabelSmall}"
 							Text="Open Full Status →" />
 					</Grid>
 					<ScrollViewer MaxHeight="220">
@@ -426,17 +426,16 @@
 					</ScrollViewer>
 					<TextBlock
 						x:Name="HoverEmptyText"
-						FontSize="12"
-						Foreground="{ThemeResource OnSurfaceVariantBrush}"
+						Style="{StaticResource HackCaptionStyle}"
 						Visibility="Collapsed" />
 					<TextBlock
 						x:Name="HoverOverflowText"
-						FontSize="11"
 						Foreground="{ThemeResource OnSurfaceVariantBrush}"
+						Style="{StaticResource LabelSmall}"
 						Visibility="Collapsed" />
 					<TextBlock
-						FontSize="11"
 						Foreground="{ThemeResource OutlineBrush}"
+						Style="{StaticResource LabelSmall}"
 						Text="Click this popup to open the full Status Dialog." />
 				</StackPanel>
 			</Border>

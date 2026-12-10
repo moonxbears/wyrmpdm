@@ -231,4 +231,83 @@ public sealed class M4_2StatusLogicTests
 		Assert.Equal( 0, resetCount() );
 		Assert.Equal( Enumerable.Range( 0, 15 ).Select( i => $"Ok {i}" ), emittedSuccess );
 	}
+
+	[Fact]
+	public void TransferProgressModel_TracksMonotonicSeverityTotalsBeyondHistoryLengthAndResetsOnlyOnLogClear()
+	{
+		const int historyCap = 10;
+		TransferProgressModel model = new();
+		ObservableRingBuffer<BasicStatusMessage> infoRing = new( historyCap, newestFirst: true );
+		ObservableRingBuffer<BasicStatusMessage> warnRing = new( historyCap, newestFirst: true );
+		ObservableRingBuffer<BasicStatusMessage> errRing = new( historyCap, newestFirst: true );
+
+		// Idle logs still increment cumulative session totals without affecting operation outcomes
+		model.RecordLogOutcome( StatusMessage.INFO );
+		model.RecordLogOutcome( StatusMessage.FOUND );
+		model.RecordLogOutcome( StatusMessage.SKIP );
+		model.RecordLogOutcome( StatusMessage.OTHER );
+		model.RecordLogOutcome( StatusMessage.PROCESSING );
+		model.RecordLogOutcome( StatusMessage.SUCCESS );
+		Assert.Equal( new LogSeverityTotals( Info: 4, Warnings: 0, Errors: 0 ), model.CaptureLogTotals() );
+
+		// Operation 1 logs 25 warnings and 15 errors into ring buffers capped at 10
+		StartOp( model, token: 1, maxCount: 40 );
+		for( int i = 0; i < 25; i++ )
+		{
+			model.RecordLogOutcome( StatusMessage.WARNING );
+			warnRing.Add( new BasicStatusMessage { Status = StatusMessage.WARNING, Message = $"Warn {i}" } );
+		}
+		for( int i = 0; i < 15; i++ )
+		{
+			model.RecordLogOutcome( StatusMessage.ERROR );
+			errRing.Add( new BasicStatusMessage { Status = StatusMessage.ERROR, Message = $"Err {i}" } );
+		}
+		for( int i = 0; i < 12; i++ )
+		{
+			model.RecordLogOutcome( StatusMessage.INFO );
+			infoRing.Add( new BasicStatusMessage { Status = StatusMessage.INFO, Message = $"Info {i}" } );
+		}
+
+		// Clearing logs while in-process must NOT reset totals
+		Assert.False( model.TryClearForLogClear().Cleared );
+		Assert.Equal( 16, model.TotalInfoCount );
+		Assert.Equal( 25, model.TotalWarningCount );
+		Assert.Equal( 15, model.TotalErrorCount );
+		Assert.Equal( historyCap, infoRing.Count );
+		Assert.Equal( historyCap, warnRing.Count );
+		Assert.Equal( historyCap, errRing.Count );
+
+		model.CompleteProgress( expectedToken: 1 );
+		Assert.False( model.CanAutoClose( autoCloseEnabled: true ) );
+
+		// Starting a clean Operation 2 resets per-op outcome (CanAutoClose succeeds) but keeps cumulative totals monotonic
+		StartOp( model, token: 2, maxCount: 1 );
+		model.CompleteProgress( expectedToken: 2 );
+		Assert.True( model.CanAutoClose( autoCloseEnabled: true ) );
+		Assert.Equal( 16, model.TotalInfoCount );
+		Assert.Equal( 25, model.TotalWarningCount );
+		Assert.Equal( 15, model.TotalErrorCount );
+
+		// Explicit ClearLogs while idle resets monotonic counters to zero
+		Assert.True( model.TryClearForLogClear().Cleared );
+		Assert.Equal( new LogSeverityTotals( 0, 0, 0 ), model.CaptureLogTotals() );
+	}
+
+	[Fact]
+	public void TransferProgressModel_FormatsHoverPopupTitleAndOverflowWhenRingBufferCapsHistory()
+	{
+		Assert.Equal( "Warnings (0)", TransferProgressModel.FormatHoverPopupTitle( "Warnings", retainedCount: 0, totalCount: 0 ) );
+		Assert.Equal( "Warnings (5)", TransferProgressModel.FormatHoverPopupTitle( "Warnings", retainedCount: 5, totalCount: 5 ) );
+		Assert.Equal( "Warnings (15)", TransferProgressModel.FormatHoverPopupTitle( "Warnings", retainedCount: 15, totalCount: 15 ) );
+		Assert.Equal( "Warnings (10 of 25)", TransferProgressModel.FormatHoverPopupTitle( "Warnings", retainedCount: 10, totalCount: 25 ) );
+
+		Assert.Equal( string.Empty, TransferProgressModel.FormatHoverOverflowText( displayedCount: 5, retainedCount: 5, totalCount: 5 ) );
+		Assert.Equal( "+7 more in full Status Log…", TransferProgressModel.FormatHoverOverflowText( displayedCount: 8, retainedCount: 15, totalCount: 15 ) );
+		Assert.Equal(
+			"+2 more in full Status Log (15 older trimmed)…",
+			TransferProgressModel.FormatHoverOverflowText( displayedCount: 8, retainedCount: 10, totalCount: 25 ) );
+		Assert.Equal(
+			"5 older trimmed from Status Log…",
+			TransferProgressModel.FormatHoverOverflowText( displayedCount: 8, retainedCount: 8, totalCount: 13 ) );
+	}
 }

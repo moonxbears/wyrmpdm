@@ -7,6 +7,7 @@ using HackPDM.Core.Configuration;
 using HackPDM.Core.Primitives;
 using HackPDM.Infrastructure;
 using HackPDM.Presentation.Contracts;
+using HackPDM.Presentation.Navigation;
 using HackPDM.UI.Kernel.Contracts;
 using HackPDM.UI.Kernel.Hosting;
 
@@ -23,7 +24,7 @@ public sealed partial class ApplicationSettingsView : Page
 	public const string StatusSectionKey = "Status";
 	public const string AboutSectionKey = "About";
 
-	private static string? s_pendingInitialSection;
+	private static readonly SettingsSectionNavigationState FallbackNavigationState = new();
 
 	private readonly record struct SectionSlot(
 		SettingsSectionContribution Contribution,
@@ -31,6 +32,8 @@ public sealed partial class ApplicationSettingsView : Page
 		FontIconSource Icon );
 
 	private readonly List<SectionSlot> _sections = [];
+	private readonly List<SettingsSectionContribution> _orderedContributions = [];
+	private readonly SettingsSectionNavigationState _navigationState;
 	private readonly IThemeController? _theme;
 	private CancellationTokenSource? _loadCts;
 	private bool _initialSectionReady;
@@ -38,9 +41,9 @@ public sealed partial class ApplicationSettingsView : Page
 	public ApplicationSettingsView()
 	{
 		InitializeComponent();
-		_theme = HackAppHost.TryGetServices( out IEditionServiceProvider? sp )
-			? sp?.GetOptional<IThemeController>()
-			: null;
+		IEditionServiceProvider? sp = HackAppHost.TryGetServices( out IEditionServiceProvider? resolved ) ? resolved : null;
+		_navigationState = sp?.GetOptional<SettingsSectionNavigationState>() ?? FallbackNavigationState;
+		_theme = sp?.GetOptional<IThemeController>();
 
 		BuildSectionsFromSlots();
 		ApplyTabIconTints();
@@ -50,13 +53,30 @@ public sealed partial class ApplicationSettingsView : Page
 		Unloaded += OnUnloaded;
 	}
 
+	internal bool HasPendingSection => _navigationState.HasPendingSection;
+
 	internal static void RequestInitialSection( string sectionKey )
-		=> s_pendingInitialSection = sectionKey;
+		=> ResolveNavigationState().RequestSection( sectionKey );
+
+	private static SettingsSectionNavigationState ResolveNavigationState()
+		=> HackAppHost.TryGetServices( out IEditionServiceProvider? sp )
+			&& sp?.GetOptional<SettingsSectionNavigationState>() is { } state
+			? state
+			: FallbackNavigationState;
+
+	internal bool ApplyPendingSectionIfAny()
+	{
+		string? requested = _navigationState.ConsumePendingSection();
+		if( requested is null )
+			return false;
+		SelectSection( requested );
+		return true;
+	}
 
 	private void BuildSectionsFromSlots()
 	{
-		IReadOnlyList<SettingsSectionContribution> contributions =
-			HackAppHost.Services.Slots.Get<SettingsSectionContribution>( UiSlotKeys.SettingsSections );
+		IReadOnlyList<SettingsSectionContribution> contributions = SettingsSectionNavigationRules.OrderSections(
+			HackAppHost.Services.Slots.Get<SettingsSectionContribution>( UiSlotKeys.SettingsSections ) );
 
 		foreach( SettingsSectionContribution c in contributions )
 		{
@@ -67,6 +87,7 @@ public sealed partial class ApplicationSettingsView : Page
 				IsClosable = false,
 				IconSource = icon,
 			};
+			_orderedContributions.Add( c );
 			_sections.Add( new SectionSlot( c, tab, icon ) );
 			SettingsSections.TabItems.Add( tab );
 		}
@@ -80,19 +101,20 @@ public sealed partial class ApplicationSettingsView : Page
 			_ =>
 			{
 				_initialSectionReady = true;
-				string? requested = Interlocked.Exchange( ref s_pendingInitialSection, null );
-				if( !string.IsNullOrEmpty( requested ) )
+				if( !ApplyPendingSectionIfAny() )
 				{
-					SelectSection( requested );
-				}
-				else if( SettingsSections.SelectedItem is null && _sections.Count > 0 )
-				{
-					SettingsSections.SelectedItem = _sections[ 0 ].Tab;
-					ShowSection( _sections[ 0 ].Tab );
-				}
-				else
-				{
-					ShowSection( SettingsSections.SelectedItem as TabViewItem );
+					int currentIndex = _sections.FindIndex( s => ReferenceEquals( s.Tab, SettingsSections.SelectedItem as TabViewItem ) );
+					int targetIndex = SettingsSectionNavigationRules.ResolveTargetSectionIndex(
+						_orderedContributions,
+						requestedKey: null,
+						currentIndex );
+					if( targetIndex >= 0 )
+					{
+						TabViewItem targetTab = _sections[ targetIndex ].Tab;
+						if( !ReferenceEquals( SettingsSections.SelectedItem, targetTab ) )
+							SettingsSections.SelectedItem = targetTab;
+						ShowSection( targetTab );
+					}
 				}
 				return Task.CompletedTask;
 			} );
@@ -125,18 +147,14 @@ public sealed partial class ApplicationSettingsView : Page
 	public void SelectSection( string sectionName )
 	{
 		_initialSectionReady = true;
-		TabViewItem? target = null;
-		foreach( SectionSlot slot in _sections )
-		{
-			if( string.Equals( slot.Contribution.SectionKey, sectionName, StringComparison.OrdinalIgnoreCase ) )
-			{
-				target = slot.Tab;
-				break;
-			}
-		}
-		target ??= _sections.Count > 0 ? _sections[ 0 ].Tab : null;
-		if( target is null )
+		int currentIndex = _sections.FindIndex( s => ReferenceEquals( s.Tab, SettingsSections.SelectedItem as TabViewItem ) );
+		int targetIndex = SettingsSectionNavigationRules.ResolveTargetSectionIndex(
+			_orderedContributions,
+			sectionName,
+			currentIndex );
+		if( targetIndex < 0 )
 			return;
+		TabViewItem target = _sections[ targetIndex ].Tab;
 		SettingsSections.SelectedItem = target;
 		ShowSection( target );
 	}
@@ -147,15 +165,18 @@ public sealed partial class ApplicationSettingsView : Page
 		if( newIndex < 0 )
 			return;
 		Type page = _sections[ newIndex ].Contribution.PageType;
-		if( SectionFrame.CurrentSourcePageType == page )
+		if( !SettingsSectionNavigationRules.ShouldNavigateFrame( SectionFrame.CurrentSourcePageType, page ) )
 			return;
 
 		try
 		{
 			int oldIndex = _sections.FindIndex( s => s.Contribution.PageType == SectionFrame.CurrentSourcePageType );
-			NavigationSlideAxis slide = oldIndex < 0
-				? NavigationSlideAxis.None
-				: newIndex > oldIndex ? NavigationSlideAxis.Left : NavigationSlideAxis.Right;
+			NavigationSlideAxis slide = SettingsSectionNavigationRules.ComputeSlideDirection( oldIndex, newIndex ) switch
+			{
+				SettingsSlideDirection.Left => NavigationSlideAxis.Left,
+				SettingsSlideDirection.Right => NavigationSlideAxis.Right,
+				_ => NavigationSlideAxis.None,
+			};
 
 			SectionFrame.Navigate( page, null, new SuppressNavigationTransitionInfo() );
 			NavigationTransitions.Play( SectionFrame.Content, slide );

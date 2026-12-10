@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Primitives;
 
@@ -59,19 +61,141 @@ public sealed class HpDirectory : HpRecord<HpDirectory>, IOdooModel<HpDirectory>
 		return directories;
 	}
 
-	public async Task<Result<SubdirectoryDto>> GetSubdirectoriesAsync(
+	public Task<Result<SubdirectoryDto>> GetSubdirectoriesAsync(
 		bool withEntries = true,
+		CancellationToken token = default )
+		=> GetSubdirectoriesAsync( withEntries, includeDeleted: false, token );
+
+	public async Task<Result<SubdirectoryDto>> GetSubdirectoriesAsync(
+		bool withEntries,
+		bool includeDeleted,
 		CancellationToken token = default )
 	{
 		if( !IsRecord || id is not int directoryId )
 			return Result<SubdirectoryDto>.Fail( "not a directory read from the server" );
-		Result<OdooRow> tree = await OdooRpc.ExecuteAsync<OdooRow>(
+
+		if( !includeDeleted )
+		{
+			Result<OdooRow> tree = await OdooRpc.ExecuteAsync<OdooRow>(
+				ModelName,
+				"get_children_directories_by_id",
+				[ directoryId, withEntries ],
+				OdooRpc.LongTimeout,
+				token ).ConfigureAwait( false );
+			return tree.Map( static row => SubdirectoryDto.FromRow( row ?? [] ) );
+		}
+
+		Result<HpDirectory[]> dirsRes = await Repository<HpDirectory>.SearchReadAsync(
+			OdooDomain.Where( nameof( id ), Operators.ChildOf, directoryId ),
+			FieldSelection.Only( [ nameof( name ), nameof( parent_id ), nameof( deleted ) ] ),
+			timeoutMs: OdooRpc.LongTimeout,
+			token: token ).ConfigureAwait( false );
+		if( !dirsRes.Ok )
+			return Result<SubdirectoryDto>.Fail( dirsRes.Error );
+
+		HpDirectory[] rows = dirsRes.Value ?? [];
+		Dictionary<int, HpDirectory> byId = new( rows.Length );
+		Dictionary<int, List<HpDirectory>> childrenByParent = [];
+		foreach( HpDirectory row in rows )
+		{
+			if( row.id is not int rowId || rowId <= 0 )
+				continue;
+			byId[ rowId ] = row;
+			if( row.parent_id?.id is int parentId and > 0 )
+			{
+				if( !childrenByParent.TryGetValue( parentId, out List<HpDirectory>? list ) )
+					childrenByParent[ parentId ] = list = [];
+				list.Add( row );
+			}
+		}
+
+		if( !byId.ContainsKey( directoryId ) )
+			return Result<SubdirectoryDto>.Success( new SubdirectoryDto( directoryId, name ?? "", [], [], IsDeleted: deleted is true ) );
+
+		Dictionary<int, IReadOnlyList<RemoteEntryDto>> entriesByDir = [];
+		if( withEntries )
+		{
+			foreach( int dirId in byId.Keys )
+			{
+				token.ThrowIfCancellationRequested();
+				Result<IReadOnlyList<RemoteEntryDto>> dirEntries = await GetEntriesAsync( dirId, showInActive: true, token ).ConfigureAwait( false );
+				if( dirEntries.Ok && dirEntries.Value is { Count: > 0 } loaded )
+					entriesByDir[ dirId ] = loaded;
+			}
+		}
+
+		HashSet<int> visited = [];
+		SubdirectoryDto BuildNode( int dirId )
+		{
+			visited.Add( dirId );
+			HpDirectory current = byId[ dirId ];
+			List<SubdirectoryDto> childNodes = [];
+			if( childrenByParent.TryGetValue( dirId, out List<HpDirectory>? kids ) )
+			{
+				kids.Sort( static ( a, b ) => ( a.id ?? 0 ).CompareTo( b.id ?? 0 ) );
+				foreach( HpDirectory kid in kids )
+				{
+					if( kid.id is int kidId && visited.Add( kidId ) )
+						childNodes.Add( BuildNode( kidId ) );
+				}
+			}
+			return new SubdirectoryDto(
+				Id: dirId,
+				Name: current.name ?? "",
+				Directories: childNodes,
+				Entries: entriesByDir.GetValueOrDefault( dirId ) ?? [],
+				IsDeleted: current.deleted is true );
+		}
+
+		return Result<SubdirectoryDto>.Success( BuildNode( directoryId ) );
+	}
+
+	public static async Task<Result<IReadOnlyList<int>>> RestoreAsync(
+		IReadOnlyList<int> dirIds,
+		bool recursive = true,
+		CancellationToken ct = default )
+	{
+		if( dirIds is null )
+			return Result<IReadOnlyList<int>>.Fail( "no directories specified" );
+		int[] validIds = [ .. dirIds.Where( static id => id > 0 ).Distinct() ];
+		if( validIds.Length == 0 )
+			return Result<IReadOnlyList<int>>.Success( [] );
+
+		return await OdooRpc.ExecuteAndParseAsync(
 			ModelName,
-			"get_children_directories_by_id",
-			[ directoryId, withEntries ],
+			"restore",
+			[ validIds, recursive ],
+			json => Result<IReadOnlyList<int>>.Success( ParseRestoredDirectoryIds( json, validIds ) ),
 			OdooRpc.LongTimeout,
-			token ).ConfigureAwait( false );
-		return tree.Map( static row => SubdirectoryDto.FromRow( row ?? [] ) );
+			ct ).ConfigureAwait( false );
+	}
+
+	private static IReadOnlyList<int> ParseRestoredDirectoryIds( JsonElement json, IReadOnlyList<int> requestedIds )
+	{
+		if( json.ValueKind == JsonValueKind.Object )
+		{
+			if( json.TryGetProperty( "restored_dir_ids", out JsonElement dirIdsEl ) && dirIdsEl.ValueKind == JsonValueKind.Array )
+				return ParseIntArray( dirIdsEl );
+			if( json.TryGetProperty( "restored_ids", out JsonElement altIdsEl ) && altIdsEl.ValueKind == JsonValueKind.Array )
+				return ParseIntArray( altIdsEl );
+			return [];
+		}
+		if( json.ValueKind == JsonValueKind.Array )
+			return ParseIntArray( json );
+		if( json.ValueKind == JsonValueKind.True )
+			return requestedIds;
+		return [];
+	}
+
+	private static List<int> ParseIntArray( JsonElement array )
+	{
+		List<int> ids = new( array.GetArrayLength() );
+		foreach( JsonElement item in array.EnumerateArray() )
+		{
+			if( item.ValueKind == JsonValueKind.Number && item.TryGetInt32( out int id ) && id > 0 )
+				ids.Add( id );
+		}
+		return ids;
 	}
 
 	public static async Task<Result<IReadOnlyList<RemoteEntryDto>>> GetEntriesAsync(

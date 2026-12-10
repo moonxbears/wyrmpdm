@@ -60,6 +60,7 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 	private int _logDirty;
 	private int _progressDirty;
 	private int _disposed;
+	private bool _isFlushingLogs;
 	private UiProgressState _ui = UiProgressState.Initial;
 
 	[ObservableProperty]
@@ -165,9 +166,16 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 	public long UploadedBytes => _ui.Snapshot.Upload.OpBytes;
 	public long SessionUploadedBytes => _ui.Snapshot.Upload.SessionBytes;
 
-	public int InfoCount => OInfo.Count;
-	public int WarningCount => OWarnings.Count;
-	public int ErrorCount => OErrorsOnly.Count;
+	public int InfoCount => _progress.TotalInfoCount;
+	public int WarningCount => _progress.TotalWarningCount;
+	public int ErrorCount => _progress.TotalErrorCount;
+
+	public int GetTotalCount( StatusMessage kind ) => kind switch
+	{
+		StatusMessage.ERROR => ErrorCount,
+		StatusMessage.INFO => InfoCount,
+		_ => WarningCount,
+	};
 
 	public string ProcessingSummaryText => _ui.ProcessingSummaryText;
 	public string InfoSummaryText => InfoCount == 1 ? "1 info" : $"{InfoCount} info";
@@ -483,6 +491,12 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 			SyncProcessingSummaryIfChanged();
 	}
 
+	internal void FlushPendingLogs()
+	{
+		if( !IsDisposed && !_isFlushingLogs && _logBuffer.HasPending )
+			FlushPendingLogsCore( drainAllPriority: true );
+	}
+
 	private void FlushAllPendingLogsCore()
 	{
 		do { FlushPendingLogsCore( drainAllPriority: true ); }
@@ -491,33 +505,51 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 
 	private void FlushPendingLogsCore( bool drainAllPriority = false )
 	{
-		Volatile.Write( ref _logDirty, 0 );
-		if( !_logBuffer.Drain( LatestProcessingMessage, out LogDrainBatch batch, drainAllPriority: drainAllPriority ) )
+		if( _isFlushingLogs )
 			return;
-
-		bool statusAdded = batch.Status.Count > 0;
-		if( statusAdded )
-			OStatus.AddRange( batch.Status );
-		if( batch.Info.Count > 0 )
+		_isFlushingLogs = true;
+		bool statusAdded;
+		bool infoAdded;
+		bool warningsAdded;
+		bool errorsAdded;
+		string latestProcessing;
+		try
 		{
-			OInfo.AddRange( batch.Info );
+			Volatile.Write( ref _logDirty, 0 );
+			if( !_logBuffer.Drain( LatestProcessingMessage, out LogDrainBatch batch, drainAllPriority: drainAllPriority ) )
+				return;
+
+			statusAdded = batch.Status.Count > 0;
+			infoAdded = batch.Info.Count > 0;
+			warningsAdded = batch.Warnings.Count > 0;
+			errorsAdded = batch.ErrorsOnly.Count > 0;
+			latestProcessing = batch.LatestProcessingMessage;
+
+			if( statusAdded )
+				OStatus.AddRange( batch.Status );
+			if( infoAdded )
+				OInfo.AddRange( batch.Info );
+			if( batch.Error.Count > 0 )
+				OError.AddRange( batch.Error );
+			if( warningsAdded )
+				OWarnings.AddRange( batch.Warnings );
+			if( errorsAdded )
+				OErrorsOnly.AddRange( batch.ErrorsOnly );
+			_logBuffer.ResetBatchScratch();
+		}
+		finally
+		{
+			_isFlushingLogs = false;
+		}
+
+		if( infoAdded )
 			Notify( nameof( InfoCount ), nameof( InfoSummaryText ) );
-		}
-		if( batch.Error.Count > 0 )
-			OError.AddRange( batch.Error );
-		if( batch.Warnings.Count > 0 )
-		{
-			OWarnings.AddRange( batch.Warnings );
+		if( warningsAdded )
 			Notify( nameof( WarningCount ), nameof( WarningSummaryText ) );
-		}
-		if( batch.ErrorsOnly.Count > 0 )
-		{
-			OErrorsOnly.AddRange( batch.ErrorsOnly );
+		if( errorsAdded )
 			Notify( nameof( ErrorCount ), nameof( ErrorSummaryText ) );
-		}
-		_logBuffer.ResetBatchScratch();
 
-		LatestProcessingMessage = batch.LatestProcessingMessage;
+		LatestProcessingMessage = latestProcessing;
 		if( statusAdded )
 			SyncProcessingSummaryIfChanged();
 	}

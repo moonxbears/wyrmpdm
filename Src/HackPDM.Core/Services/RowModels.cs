@@ -46,7 +46,7 @@ public sealed class EntryRow : RowData, IEntryFileSource
 	string? IEntryFileSource.Extension => Type;
 	string? IEntryFileSource.Checksum => Remote?.LatestChecksum;
 	int? IEntryFileSource.EntryId => Id;
-	int? IEntryFileSource.DirectoryId => Remote?.Id;
+	int? IEntryFileSource.DirectoryId => DirectoryId;
 	int? IEntryFileSource.LatestVersionId => LatestId;
 	long? IEntryFileSource.SizeBytes => Size;
 	DateTime? IEntryFileSource.EffectiveDate => LocalDate ?? RemoteDate;
@@ -55,12 +55,18 @@ public sealed class EntryRow : RowData, IEntryFileSource
 	private bool _localFileChecked;
 
 	public int? Id { get; set; }
+	public int? DirectoryId { get; set; }
 	public string? Type { get; set; }
 	public long? Size { get; set; }
 	public FileStatus Status { get; set; } = FileStatus.Lo;
 	public HpUser? Checkout { get; set; }
+	public int? CheckoutNodeId { get; set; }
+	public string? CheckoutNodeName { get; set; }
+	public bool IsCheckedOutByMeOnOtherNode { get; set; }
 	public string StatusText => Enum.GetName( Status ) ?? Status.ToString();
-	public string CheckoutText => Checkout?.ToString() ?? string.Empty;
+	public string CheckoutText => IsCheckedOutByMeOnOtherNode
+		? FormatOtherMachineCheckout( CheckoutNodeId, CheckoutNodeName )
+		: Checkout?.ToString() ?? string.Empty;
 	public string DisplayName => StripMatchingExtension( Name, Type );
 	public HpCategory? Category { get; set; }
 	public DateTime? LocalDate { get; set; }
@@ -130,6 +136,14 @@ public sealed class EntryRow : RowData, IEntryFileSource
 			: name;
 	}
 
+	internal static string FormatOtherMachineCheckout( int? nodeId, string? nodeName )
+	{
+		string label = !string.IsNullOrWhiteSpace( nodeName )
+			? nodeName.Trim()
+			: nodeId is int nid and > 0 ? $"node #{nid}" : "another machine";
+		return $"Checked out by you on {label}";
+	}
+
 	private void InvalidateLocalFile()
 	{
 		_localFile = null;
@@ -147,7 +161,7 @@ public static class EntryRowKeys
 	{
 		[ nameof( EntryRow.Name ) ] = static e => e.DisplayName,
 		[ nameof( EntryRow.Id ) ] = static e => e.Id ?? 0,
-		[ nameof( EntryRow.Checkout ) ] = static e => e.Checkout?.name ?? "",
+		[ nameof( EntryRow.Checkout ) ] = static e => e.CheckoutText,
 		[ nameof( EntryRow.Size ) ] = static e => e.Size,
 		[ nameof( EntryRow.Type ) ] = static e => e.Type ?? "",
 		[ nameof( EntryRow.Status ) ] = static e => Enum.GetName( e.Status ) ?? "",
@@ -177,7 +191,7 @@ public static class EntryRowKeys
 		string? fieldName,
 		out Func<EntryRow, IComparable?> key )
 	{
-		if( fieldName is not null && keys.TryGetValue( fieldName, out var found ) )
+		if( fieldName is not null && keys.TryGetValue( fieldName, out Func<EntryRow, IComparable?>? found ) )
 		{
 			key = found;
 			return true;

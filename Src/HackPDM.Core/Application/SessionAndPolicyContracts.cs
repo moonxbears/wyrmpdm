@@ -17,7 +17,9 @@ public sealed record PdmSessionSnapshot(
 	string TempRootPath,
 	bool IsAuthenticated,
 	string? VersionMismatchMessage,
-	bool PersistDownloadResume );
+	bool PersistDownloadResume,
+	bool IsPdmAdmin = false,
+	bool CredentialStoreDegraded = false );
 
 public interface IPdmSessionContext
 {

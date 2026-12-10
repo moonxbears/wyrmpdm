@@ -103,6 +103,9 @@ public sealed partial class EntryTableView : TableView
 	private static bool s_cachedDark;
 	private static Color s_cachedAccent;
 	private static Color s_cachedAlternate;
+	private static Color s_cachedHover;
+	private static Color s_cachedSelected;
+	private static Color s_cachedSelectedHover;
 	private static HighlightPalette? s_cachedPalette;
 #if WINDOWS
 	private static SolidColorBrush? s_transparentBrush;
@@ -1056,31 +1059,44 @@ public sealed partial class EntryTableView : TableView
 		bool isDark = theme is not null
 			? theme.IsDarkActive
 			: fallback?.ActualTheme == ElementTheme.Dark;
-		SolidColorBrush? accentBrush = Application.Current is not null
-			? ThemeResources.TryGetBrush<SolidColorBrush>( "AccentFillColorDefaultBrush" )
-			: null;
+		SolidColorBrush? accentBrush = KernelThemeBrushes.TryGetSolid( "AccentFillColorDefaultBrush", isDark, fallback )
+			?? KernelThemeBrushes.TryGetSolid( "PrimaryBrush", isDark, fallback );
 		Color accent = accentBrush?.Color
 			?? ( isDark ? Color.FromArgb( 0xFF, 0x60, 0xCD, 0xFF ) : Color.FromArgb( 0xFF, 0x00, 0x5F, 0xB8 ) );
-		Color alternate = theme is not null
-			? theme.AlternateRowColor.ToUiColor()
-			: isDark
-				? Color.FromArgb( 0x0B, 0xE2, 0xE2, 0xE9 )
-				: Color.FromArgb( 0x09, 0x1A, 0x1B, 0x21 );
+		Color alternate = KernelThemeBrushes.TryGetSolid( "TableViewRowBackgroundAlternate", isDark, fallback )?.Color
+			?? ( theme is not null
+				? theme.AlternateRowColor.ToUiColor()
+				: isDark
+					? Color.FromArgb( 0x0B, 0xE2, 0xE2, 0xE9 )
+					: Color.FromArgb( 0x09, 0x1A, 0x1B, 0x21 ) );
+		Color hoverColor = KernelThemeBrushes.TryGetSolid( "TableViewRowBackgroundPointerOver", isDark, fallback )?.Color
+			?? ( isDark ? Color.FromArgb( 0x24, 0xFF, 0xFF, 0xFF ) : Color.FromArgb( 0x16, 0x00, 0x00, 0x00 ) );
+		Color selectedColor = KernelThemeBrushes.TryGetSolid( "TableViewRowBackgroundSelected", isDark, fallback )?.Color
+			?? Color.FromArgb( isDark ? (byte)0x3D : (byte)0x2E, accent.R, accent.G, accent.B );
+		Color selectedHoverColor = KernelThemeBrushes.TryGetSolid( "TableViewRowBackgroundSelectedPointerOver", isDark, fallback )?.Color
+			?? Color.FromArgb( isDark ? (byte)0x54 : (byte)0x40, accent.R, accent.G, accent.B );
 
-		if( s_highlightCacheDirty || s_cachedDark != isDark || s_cachedAccent != accent || s_cachedAlternate != alternate || s_cachedPalette is null )
+		if( s_highlightCacheDirty
+			|| s_cachedDark != isDark
+			|| s_cachedAccent != accent
+			|| s_cachedAlternate != alternate
+			|| s_cachedHover != hoverColor
+			|| s_cachedSelected != selectedColor
+			|| s_cachedSelectedHover != selectedHoverColor
+			|| s_cachedPalette is null )
 		{
 			s_cachedDark = isDark;
 			s_cachedAccent = accent;
 			s_cachedAlternate = alternate;
+			s_cachedHover = hoverColor;
+			s_cachedSelected = selectedColor;
+			s_cachedSelectedHover = selectedHoverColor;
 			s_highlightCacheDirty = false;
-			Color hoverColor = isDark
-				? Color.FromArgb( 0x24, 0xFF, 0xFF, 0xFF )
-				: Color.FromArgb( 0x16, 0x00, 0x00, 0x00 );
 			s_cachedPalette = new HighlightPalette(
 				Alternate: new SolidColorBrush( alternate ),
 				Hover: new SolidColorBrush( hoverColor ),
-				Selected: new SolidColorBrush( Color.FromArgb( isDark ? (byte)0x3D : (byte)0x2E, accent.R, accent.G, accent.B ) ),
-				SelectedHover: new SolidColorBrush( Color.FromArgb( isDark ? (byte)0x54 : (byte)0x40, accent.R, accent.G, accent.B ) ),
+				Selected: new SolidColorBrush( selectedColor ),
+				SelectedHover: new SolidColorBrush( selectedHoverColor ),
 				Indicator: new SolidColorBrush( Color.FromArgb( 0xFF, accent.R, accent.G, accent.B ) ) );
 		}
 		return s_cachedPalette;

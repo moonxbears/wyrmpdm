@@ -48,4 +48,37 @@ public class OdooDomainTests
 	public void Not_WrapsOneExpression()
 		=> Assert.Equal( [ "!", "&", new object?[] { "a", "=", 1 }, new object?[] { "b", "=", 2 } ],
 			Wire( !OdooDomain.Where( "a", 1 ).And( "b", 2 ) ) );
+
+	[Theory]
+	[InlineData( null )]
+	[InlineData( "" )]
+	[InlineData( "   " )]
+	public void UnsetOperator_NormalizesNullAndBlankToFalse( string? input )
+		=> Assert.Equal(
+			[ new object?[] { "text_value", "=", false } ],
+			Wire( OdooDomain.Where( "text_value", Operators.Unset, input ) ) );
+
+	[Fact]
+	public void InAndNotInOperators_SplitCommaSeparatedStrings_AndNormalizeNull()
+	{
+		object?[] inTerm = (object?[])Wire( OdooDomain.Where( "text_value", Operators.In, " steel, aluminum , , brass " ) )[ 0 ]!;
+		Assert.Equal( "in", inTerm[ 1 ] );
+		Assert.Equal<string>( [ "steel", "aluminum", "brass" ], Assert.IsType<string[]>( inTerm[ 2 ] ) );
+
+		object?[] notInTerm = (object?[])Wire( OdooDomain.Where( "text_value", Operators.NotIn, null ) )[ 0 ]!;
+		Assert.Equal( "not in", notInTerm[ 1 ] );
+		Assert.Empty( Assert.IsAssignableFrom<IEnumerable<object?>>( notInTerm[ 2 ] ) );
+	}
+
+	[Theory]
+	[InlineData( "=", Operators.Equal )]
+	[InlineData( "!=", Operators.NotEqual )]
+	[InlineData( "ilike", Operators.ILike )]
+	[InlineData( "not in", Operators.NotIn )]
+	[InlineData( "is unset", Operators.Unset )]
+	public void TryParseOdooOperator_ParsesCanonicalOperators( string raw, Operators expected )
+	{
+		Assert.True( OperatorNames.TryParseOdooOperator( raw, out Operators parsed ) );
+		Assert.Equal( expected, parsed );
+	}
 }

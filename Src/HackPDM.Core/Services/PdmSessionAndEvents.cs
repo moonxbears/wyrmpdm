@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using HackPDM.Core.Application;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Contracts;
+using HackPDM.Core.Credentials;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Primitives;
 
@@ -33,6 +34,9 @@ public sealed class DefaultPdmSessionContext(
 			string? url = conn.OdooUrl;
 			string? db = conn.OdooDb;
 			string? user = conn.OdooUser;
+			bool isAuthenticated = userId > 0 && ( loginSession?.IsLoggedIn ?? true );
+			bool isPdmAdmin = isAuthenticated
+				&& ( ( loginSession?.IsCurrentUserPdmAdmin ?? false ) || odoo.IsCurrentUserPdmAdmin );
 			return new PdmSessionSnapshot(
 				SessionId: _sessionId,
 				AccountKey: $"{url ?? ""}|{db ?? ""}|{user ?? ""}",
@@ -45,9 +49,11 @@ public sealed class DefaultPdmSessionContext(
 				RootDirectoryId: odoo.HpDirectoryRoot?.id,
 				VaultRootPath: hack.PwaPathAbsolute,
 				TempRootPath: PdmConstants.TemporaryPath,
-				IsAuthenticated: userId > 0 && ( loginSession?.IsLoggedIn ?? true ),
+				IsAuthenticated: isAuthenticated,
 				VersionMismatchMessage: loginSession?.VersionMismatchMessage,
-				PersistDownloadResume: hack.PersistDownloadResume );
+				PersistDownloadResume: hack.PersistDownloadResume,
+				IsPdmAdmin: isPdmAdmin,
+				CredentialStoreDegraded: CrossPlatformCredentialManager.IsDegraded );
 		}
 	}
 

@@ -307,4 +307,109 @@ public sealed class PauseAndDownloadResumeTests
 		}
 		Assert.Equal( DrainIds( versions ), DrainIds( [ .. versions.Reverse() ] ) );
 	}
+
+	[Fact]
+	public async Task ExecuteResumeDownloadAsync_DispatchesDownloadVersionsKind_AndHonorsPendingEntryIds()
+	{
+		byte[] histBytes = "historical-v1"u8.ToArray();
+		byte[] pendingBytes = "pending-latest"u8.ToArray();
+		await using OdooTestHost host = OdooMock.Create()
+			.On( HpVersion.ModelName, "get_recursive_dependency_entries_by_entries", new[] { 41 } )
+			.OnRows( HpEntry.ModelName, "related_browse",
+				OdooRows.Version( 401, "pending.txt", pendingBytes, entryId: 41, wcn: @"root\pending.txt" ) )
+			.On( HpVersion.ModelName, "read", call =>
+			{
+				bool wantsContents = call.FieldsJson.Contains( nameof( HpVersion.file_contents ), StringComparison.Ordinal );
+				int[] requested = call.IntArrayArg( 5 );
+				return requested.Select( vid => vid == 301
+					? OdooRows.Version( 301, "hist.txt", histBytes, entryId: 31, wcn: @"root\hist.txt", includeContents: wantsContents )
+					: OdooRows.Version( 401, "pending.txt", pendingBytes, entryId: 41, wcn: @"root\pending.txt", includeContents: wantsContents ) ).ToArray();
+			} )
+			.OnRows( HpEntry.ModelName, "search_read", new { id = 31, checkout_user = false, checkout_node = false } )
+			.Host();
+
+		string accountKey = OpDownloadResume.CurrentAccountKey();
+		host.ResumeStore.Save( new DownloadResumeState
+		{
+			AccountKey = accountKey, VaultPath = host.Vault,
+			OperationKind = DownloadResumeKind.DownloadVersions, Label = "Download Versions",
+			TotalCount = 1, RemainingVersionIds = [ 301 ],
+		} );
+
+		PdmWorkflowService wf = host.Workflow();
+		PdmResult<DownloadOutcomeDto> histRes = await wf.ExecuteResumeDownloadAsync();
+		Assert.True( histRes.IsSuccess, histRes.Error?.Message );
+		Assert.Equal( 1, histRes.Value!.DownloadedCount );
+		Assert.Equal( histBytes, File.ReadAllBytes( Path.Combine( host.Vault, "hist.txt" ) ) );
+		AssertNoResumeCheckpoint( host, wf );
+
+		host.ResumeStore.Save( new DownloadResumeState
+		{
+			AccountKey = accountKey, VaultPath = host.Vault,
+			OperationKind = DownloadResumeKind.GetLatest, Label = "Get Latest",
+			PendingEntryIds = [ 41 ], RemainingVersionIds = [],
+		} );
+		PdmResult<DownloadOutcomeDto> pendingRes = await wf.ExecuteResumeDownloadAsync();
+		Assert.True( pendingRes.IsSuccess, pendingRes.Error?.Message );
+		Assert.Equal( 1, pendingRes.Value!.DownloadedCount );
+		Assert.Equal( pendingBytes, File.ReadAllBytes( Path.Combine( host.Vault, "pending.txt" ) ) );
+		AssertNoResumeCheckpoint( host, wf );
+	}
+
+	[Fact]
+	public async Task ResumeGetLatest_ReResolvesCurrentLatestVersionId_WhenNewerVersionCommittedWhilePaused()
+	{
+		byte[] staleBytes = "stale-v1"u8.ToArray();
+		byte[] freshBytes = "fresh-v2"u8.ToArray();
+		await using OdooTestHost host = OdooMock.Create()
+			.OnRows( HpEntry.ModelName, "related_browse",
+				OdooRows.Version( 202, "part.txt", freshBytes, entryId: 50, wcn: @"root\part.txt" ) )
+			.On( HpVersion.ModelName, "read", call =>
+			{
+				bool wantsContents = call.FieldsJson.Contains( nameof( HpVersion.file_contents ), StringComparison.Ordinal );
+				int[] requested = call.IntArrayArg( 5 );
+				return requested.Select( vid => vid == 202
+					? OdooRows.Version( 202, "part.txt", freshBytes, entryId: 50, wcn: @"root\part.txt", includeContents: wantsContents )
+					: OdooRows.Version( 201, "part.txt", staleBytes, entryId: 50, wcn: @"root\part.txt", includeContents: wantsContents ) ).ToArray();
+			} )
+			.Host();
+
+		host.ResumeStore.Save( new DownloadResumeState
+		{
+			AccountKey = OpDownloadResume.CurrentAccountKey(), VaultPath = host.Vault,
+			OperationKind = DownloadResumeKind.GetLatest, Label = "Get Latest",
+			TotalCount = 1, RemainingVersionIds = [ 201 ],
+		} );
+
+		PdmWorkflowService wf = host.Workflow();
+		PdmResult<DownloadOutcomeDto> resumed = await wf.ExecuteResumeDownloadAsync();
+		Assert.True( resumed.IsSuccess, resumed.Error?.Message );
+		Assert.Equal( freshBytes, File.ReadAllBytes( Path.Combine( host.Vault, "part.txt" ) ) );
+		AssertNoResumeCheckpoint( host, wf );
+	}
+
+	[Fact]
+	public async Task LocalModifiedSkip_IsKeptOutOfFailedVersionIdsAndSaveFailedOnlyCheckpoint()
+	{
+		byte[] remoteBytes = "vault-v2"u8.ToArray();
+		await using OdooTestHost host = OdooMock.Create()
+			.On( HpVersion.ModelName, "get_recursive_dependency_entries_by_entries", new[] { 70 } )
+			.OnRows( HpEntry.ModelName, "related_browse",
+				OdooRows.Version( 701, "edited.txt", remoteBytes, entryId: 70, wcn: @"root\edited.txt" ) )
+			.OnRows( HpVersion.ModelName, "search_read" )
+			.Host();
+		host.WriteVaultText( "edited.txt", "uncommitted-local-edit" );
+
+		PdmWorkflowService wf = host.Workflow();
+		PdmResult<DownloadOutcomeDto> res = await wf.ExecuteGetLatestAsync(
+			new ExecuteGetLatestCommand( EntryIds: [ 70 ], OverwriteLocalModified: false ) );
+		Assert.True( res.IsSuccess, res.Error?.Message );
+		Assert.Equal( 0, res.Value!.DownloadedCount );
+		Assert.Equal( 1, res.Value.SkippedCount );
+		Assert.Equal( 0, res.Value.FailedCount );
+		Assert.Empty( res.Value.FailedVersionIds );
+		Assert.False( res.Value.ResumeSaved );
+		AssertNoResumeCheckpoint( host, wf );
+		Assert.Equal( "uncommitted-local-edit", File.ReadAllText( Path.Combine( host.Vault, "edited.txt" ) ) );
+	}
 }

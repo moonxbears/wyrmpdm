@@ -82,6 +82,8 @@ public readonly struct OdooField<T>( string name, Action<T, object?> read, Func<
 		=> Map( name, OdooValues.ReadInt, set, get );
 	public static OdooField<T> Float( string name, Action<T, float?> set, Func<T, float?> get )
 		=> Map( name, OdooValues.ReadFloat, set, get, OdooValues.OutFloat );
+	public static OdooField<T> Double( string name, Action<T, double?> set, Func<T, double?> get )
+		=> Map( name, OdooValues.ReadDouble, set, get, OdooValues.OutDouble );
 	public static OdooField<T> DateTime( string name, Action<T, DateTime?> set, Func<T, DateTime?> get )
 		=> Map( name, OdooValues.ReadDateTime, set, get, OdooValues.OutDateTime );
 	public static OdooField<T> Many2One( string name, Action<T, Many2One?> set, Func<T, Many2One?> get )
@@ -224,10 +226,17 @@ public abstract class HpRecord<T> : HpRecordBase where T : HpRecord<T>, IOdooMod
 		return values;
 	}
 
-	internal async Task<int> CreateCommitAsync( CancellationToken token = default )
+	internal async Task<int> CreateCommitAsync( CancellationToken token = default, string? comment = null )
 	{
-		Result<int> created = await OdooRpc.CreateCommitAsync( token: token ).ConfigureAwait( false );
+		string? effectiveComment = !string.IsNullOrWhiteSpace( comment )
+			? comment.Trim()
+			: this is HpPDMCommit commit && !string.IsNullOrWhiteSpace( commit.name )
+				? commit.name.Trim()
+				: null;
+		Result<int> created = await OdooRpc.CreateCommitAsync( token: token, comment: effectiveComment ).ConfigureAwait( false );
 		LastError = created.Error;
+		if( created.Ok && effectiveComment is not null && this is HpPDMCommit commitRecord )
+			commitRecord.name = effectiveComment;
 		return ( id = created.Unwrap() ) ?? 0;
 	}
 

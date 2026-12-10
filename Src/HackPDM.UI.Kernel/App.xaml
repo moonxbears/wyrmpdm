@@ -43,6 +43,57 @@
 					<SolidColorBrush x:Key="HackSurfaceContainerLowBrush" Color="#1A1B21" />
 					<SolidColorBrush x:Key="HackSurfaceContainerHighBrush" Color="#282A2F" />
 					<SolidColorBrush x:Key="HackUiLockScrimBrush" Color="#48000000" />
+					<SolidColorBrush x:Key="HackDropZoneBackgroundBrush" Color="#33D0BCFF" />
+					<SolidColorBrush x:Key="HackSplitterIdleThumbBrush" Color="#6E8C8C8C" />
+					<SolidColorBrush x:Key="HackSplitterHoverThumbBrush" Color="#C8B4B4B4" />
+					<SolidColorBrush x:Key="HackFolderOriginRootBrush" Color="#8D5BE0" />
+					<SolidColorBrush x:Key="HackFolderOriginSyncedBrush" Color="#F0AD32" />
+					<SolidColorBrush x:Key="HackFolderOriginLocalBrush" Color="#28BD60" />
+					<SolidColorBrush x:Key="HackFolderOriginRemoteBrush" Color="#2998E6" />
+					<SolidColorBrush x:Key="HackFolderRootHighlightBrush" Color="#D4BDFF" />
+					<SolidColorBrush x:Key="HackFolderRootOpenBackBrush" Color="#6436B2" />
+					<SolidColorBrush x:Key="HackFolderRootOpenFrontBrush" Color="#A275ED" />
+					<SolidColorBrush x:Key="HackFolderRootStrokeBrush" Color="#401C7A" />
+					<SolidColorBrush x:Key="HackFolderSyncedHighlightBrush" Color="#FFE294" />
+					<SolidColorBrush x:Key="HackFolderSyncedOpenBackBrush" Color="#C78418" />
+					<SolidColorBrush x:Key="HackFolderSyncedOpenFrontBrush" Color="#F7BE4A" />
+					<SolidColorBrush x:Key="HackFolderSyncedStrokeBrush" Color="#7A4E08" />
+					<SolidColorBrush x:Key="HackFolderLocalHighlightBrush" Color="#8EF2B2" />
+					<SolidColorBrush x:Key="HackFolderLocalOpenBackBrush" Color="#198A44" />
+					<SolidColorBrush x:Key="HackFolderLocalOpenFrontBrush" Color="#3CD474" />
+					<SolidColorBrush x:Key="HackFolderLocalStrokeBrush" Color="#0D5729" />
+					<SolidColorBrush x:Key="HackFolderRemoteHighlightBrush" Color="#8AD8FF" />
+					<SolidColorBrush x:Key="HackFolderRemoteOpenBackBrush" Color="#186CA8" />
+					<SolidColorBrush x:Key="HackFolderRemoteOpenFrontBrush" Color="#47B3FA" />
+					<SolidColorBrush x:Key="HackFolderRemoteStrokeBrush" Color="#0C436E" />
+					<SolidColorBrush x:Key="HackFolderBadgeLocalBrush" Color="#10853B" />
+					<SolidColorBrush x:Key="HackFolderBadgeRemoteBrush" Color="#0369A1" />
+					<SolidColorBrush x:Key="HackFolderBadgeStrokeBrush" Color="#FFFFFF" />
+					<SolidColorBrush x:Key="HackFolderRootAccentBrush" Color="#F5EEFF" />
+					<SolidColorBrush x:Key="HackFolderOpenShadowBrush" Color="#1F1508" />
+					<SolidColorBrush x:Key="HackBadgeCreatedBrush" Color="#4ADE80" />
+					<SolidColorBrush x:Key="HackBadgeDeletedBrush" Color="#F87171" />
+					<SolidColorBrush x:Key="HackBadgeUpdatedBrush" Color="#F5B942" />
+					<SolidColorBrush x:Key="HackStatusLoTextBrush" Color="#F5B971" />
+					<SolidColorBrush x:Key="HackStatusRoTextBrush" Color="#79C8E8" />
+					<SolidColorBrush x:Key="HackStatusDtTextBrush" Color="#F47B7B" />
+					<SolidColorBrush x:Key="HackStatusCmTextBrush" Color="#7CD67C" />
+					<SolidColorBrush x:Key="HackStatusCoTextBrush" Color="#A4D16F" />
+					<SolidColorBrush x:Key="HackStatusLmTextBrush" Color="#E8C85A" />
+					<SolidColorBrush x:Key="HackStatusNvTextBrush" Color="#B49AF7" />
+					<SolidColorBrush x:Key="HackStatusLoTextHighContrastBrush" Color="#FFD699" />
+					<SolidColorBrush x:Key="HackStatusRoTextHighContrastBrush" Color="#A6E3FF" />
+					<SolidColorBrush x:Key="HackStatusDtTextHighContrastBrush" Color="#FFA3A3" />
+					<SolidColorBrush x:Key="HackStatusCmTextHighContrastBrush" Color="#A6F4A6" />
+					<SolidColorBrush x:Key="HackStatusCoTextHighContrastBrush" Color="#CCF096" />
+					<SolidColorBrush x:Key="HackStatusLmTextHighContrastBrush" Color="#FFE480" />
+					<SolidColorBrush x:Key="HackStatusNvTextHighContrastBrush" Color="#D3C2FF" />
+					<SolidColorBrush x:Key="HackStatusLoRowTintBrush" Color="#FF8C2A" />
+					<SolidColorBrush x:Key="HackStatusRoRowTintBrush" Color="#3B9EDB" />
+					<SolidColorBrush x:Key="HackStatusDtRowTintBrush" Color="#C9363B" />
+					<SolidColorBrush x:Key="HackStatusCheckedOutRowTintBrush" Color="#5E8B3D" />
+					<SolidColorBrush x:Key="HackStatusLmRowTintBrush" Color="#C4A52B" />
+					<SolidColorBrush x:Key="HackStatusNvRowTintBrush" Color="#7A5AD6" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundAlternate" Color="#0BE2E2E9" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundPointerOver" Color="#24FFFFFF" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundPressed" Color="#30FFFFFF" />
@@ -60,6 +111,57 @@
 					<SolidColorBrush x:Key="HackSurfaceContainerLowBrush" Color="#1A1B21" />
 					<SolidColorBrush x:Key="HackSurfaceContainerHighBrush" Color="#282A2F" />
 					<SolidColorBrush x:Key="HackUiLockScrimBrush" Color="#48000000" />
+					<SolidColorBrush x:Key="HackDropZoneBackgroundBrush" Color="#33D0BCFF" />
+					<SolidColorBrush x:Key="HackSplitterIdleThumbBrush" Color="#6E8C8C8C" />
+					<SolidColorBrush x:Key="HackSplitterHoverThumbBrush" Color="#C8B4B4B4" />
+					<SolidColorBrush x:Key="HackFolderOriginRootBrush" Color="#8D5BE0" />
+					<SolidColorBrush x:Key="HackFolderOriginSyncedBrush" Color="#F0AD32" />
+					<SolidColorBrush x:Key="HackFolderOriginLocalBrush" Color="#28BD60" />
+					<SolidColorBrush x:Key="HackFolderOriginRemoteBrush" Color="#2998E6" />
+					<SolidColorBrush x:Key="HackFolderRootHighlightBrush" Color="#D4BDFF" />
+					<SolidColorBrush x:Key="HackFolderRootOpenBackBrush" Color="#6436B2" />
+					<SolidColorBrush x:Key="HackFolderRootOpenFrontBrush" Color="#A275ED" />
+					<SolidColorBrush x:Key="HackFolderRootStrokeBrush" Color="#401C7A" />
+					<SolidColorBrush x:Key="HackFolderSyncedHighlightBrush" Color="#FFE294" />
+					<SolidColorBrush x:Key="HackFolderSyncedOpenBackBrush" Color="#C78418" />
+					<SolidColorBrush x:Key="HackFolderSyncedOpenFrontBrush" Color="#F7BE4A" />
+					<SolidColorBrush x:Key="HackFolderSyncedStrokeBrush" Color="#7A4E08" />
+					<SolidColorBrush x:Key="HackFolderLocalHighlightBrush" Color="#8EF2B2" />
+					<SolidColorBrush x:Key="HackFolderLocalOpenBackBrush" Color="#198A44" />
+					<SolidColorBrush x:Key="HackFolderLocalOpenFrontBrush" Color="#3CD474" />
+					<SolidColorBrush x:Key="HackFolderLocalStrokeBrush" Color="#0D5729" />
+					<SolidColorBrush x:Key="HackFolderRemoteHighlightBrush" Color="#8AD8FF" />
+					<SolidColorBrush x:Key="HackFolderRemoteOpenBackBrush" Color="#186CA8" />
+					<SolidColorBrush x:Key="HackFolderRemoteOpenFrontBrush" Color="#47B3FA" />
+					<SolidColorBrush x:Key="HackFolderRemoteStrokeBrush" Color="#0C436E" />
+					<SolidColorBrush x:Key="HackFolderBadgeLocalBrush" Color="#10853B" />
+					<SolidColorBrush x:Key="HackFolderBadgeRemoteBrush" Color="#0369A1" />
+					<SolidColorBrush x:Key="HackFolderBadgeStrokeBrush" Color="#FFFFFF" />
+					<SolidColorBrush x:Key="HackFolderRootAccentBrush" Color="#F5EEFF" />
+					<SolidColorBrush x:Key="HackFolderOpenShadowBrush" Color="#1F1508" />
+					<SolidColorBrush x:Key="HackBadgeCreatedBrush" Color="#4ADE80" />
+					<SolidColorBrush x:Key="HackBadgeDeletedBrush" Color="#F87171" />
+					<SolidColorBrush x:Key="HackBadgeUpdatedBrush" Color="#F5B942" />
+					<SolidColorBrush x:Key="HackStatusLoTextBrush" Color="#F5B971" />
+					<SolidColorBrush x:Key="HackStatusRoTextBrush" Color="#79C8E8" />
+					<SolidColorBrush x:Key="HackStatusDtTextBrush" Color="#F47B7B" />
+					<SolidColorBrush x:Key="HackStatusCmTextBrush" Color="#7CD67C" />
+					<SolidColorBrush x:Key="HackStatusCoTextBrush" Color="#A4D16F" />
+					<SolidColorBrush x:Key="HackStatusLmTextBrush" Color="#E8C85A" />
+					<SolidColorBrush x:Key="HackStatusNvTextBrush" Color="#B49AF7" />
+					<SolidColorBrush x:Key="HackStatusLoTextHighContrastBrush" Color="#FFD699" />
+					<SolidColorBrush x:Key="HackStatusRoTextHighContrastBrush" Color="#A6E3FF" />
+					<SolidColorBrush x:Key="HackStatusDtTextHighContrastBrush" Color="#FFA3A3" />
+					<SolidColorBrush x:Key="HackStatusCmTextHighContrastBrush" Color="#A6F4A6" />
+					<SolidColorBrush x:Key="HackStatusCoTextHighContrastBrush" Color="#CCF096" />
+					<SolidColorBrush x:Key="HackStatusLmTextHighContrastBrush" Color="#FFE480" />
+					<SolidColorBrush x:Key="HackStatusNvTextHighContrastBrush" Color="#D3C2FF" />
+					<SolidColorBrush x:Key="HackStatusLoRowTintBrush" Color="#FF8C2A" />
+					<SolidColorBrush x:Key="HackStatusRoRowTintBrush" Color="#3B9EDB" />
+					<SolidColorBrush x:Key="HackStatusDtRowTintBrush" Color="#C9363B" />
+					<SolidColorBrush x:Key="HackStatusCheckedOutRowTintBrush" Color="#5E8B3D" />
+					<SolidColorBrush x:Key="HackStatusLmRowTintBrush" Color="#C4A52B" />
+					<SolidColorBrush x:Key="HackStatusNvRowTintBrush" Color="#7A5AD6" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundAlternate" Color="#0BE2E2E9" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundPointerOver" Color="#24FFFFFF" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundPressed" Color="#30FFFFFF" />
@@ -77,6 +179,57 @@
 					<SolidColorBrush x:Key="HackSurfaceContainerLowBrush" Color="#F4F3FA" />
 					<SolidColorBrush x:Key="HackSurfaceContainerHighBrush" Color="#E8E7EF" />
 					<SolidColorBrush x:Key="HackUiLockScrimBrush" Color="#2E000000" />
+					<SolidColorBrush x:Key="HackDropZoneBackgroundBrush" Color="#286750A4" />
+					<SolidColorBrush x:Key="HackSplitterIdleThumbBrush" Color="#786B6B76" />
+					<SolidColorBrush x:Key="HackSplitterHoverThumbBrush" Color="#C85A5A66" />
+					<SolidColorBrush x:Key="HackFolderOriginRootBrush" Color="#6750A4" />
+					<SolidColorBrush x:Key="HackFolderOriginSyncedBrush" Color="#C98512" />
+					<SolidColorBrush x:Key="HackFolderOriginLocalBrush" Color="#15803D" />
+					<SolidColorBrush x:Key="HackFolderOriginRemoteBrush" Color="#0369A1" />
+					<SolidColorBrush x:Key="HackFolderRootHighlightBrush" Color="#D4BDFF" />
+					<SolidColorBrush x:Key="HackFolderRootOpenBackBrush" Color="#552C9E" />
+					<SolidColorBrush x:Key="HackFolderRootOpenFrontBrush" Color="#8054D1" />
+					<SolidColorBrush x:Key="HackFolderRootStrokeBrush" Color="#3B1870" />
+					<SolidColorBrush x:Key="HackFolderSyncedHighlightBrush" Color="#FFE294" />
+					<SolidColorBrush x:Key="HackFolderSyncedOpenBackBrush" Color="#B57410" />
+					<SolidColorBrush x:Key="HackFolderSyncedOpenFrontBrush" Color="#E5A62E" />
+					<SolidColorBrush x:Key="HackFolderSyncedStrokeBrush" Color="#6B4306" />
+					<SolidColorBrush x:Key="HackFolderLocalHighlightBrush" Color="#8EF2B2" />
+					<SolidColorBrush x:Key="HackFolderLocalOpenBackBrush" Color="#147539" />
+					<SolidColorBrush x:Key="HackFolderLocalOpenFrontBrush" Color="#24A855" />
+					<SolidColorBrush x:Key="HackFolderLocalStrokeBrush" Color="#0B4A22" />
+					<SolidColorBrush x:Key="HackFolderRemoteHighlightBrush" Color="#8AD8FF" />
+					<SolidColorBrush x:Key="HackFolderRemoteOpenBackBrush" Color="#125B8F" />
+					<SolidColorBrush x:Key="HackFolderRemoteOpenFrontBrush" Color="#248FD6" />
+					<SolidColorBrush x:Key="HackFolderRemoteStrokeBrush" Color="#093659" />
+					<SolidColorBrush x:Key="HackFolderBadgeLocalBrush" Color="#10853B" />
+					<SolidColorBrush x:Key="HackFolderBadgeRemoteBrush" Color="#0369A1" />
+					<SolidColorBrush x:Key="HackFolderBadgeStrokeBrush" Color="#FFFFFF" />
+					<SolidColorBrush x:Key="HackFolderRootAccentBrush" Color="#F5EEFF" />
+					<SolidColorBrush x:Key="HackFolderOpenShadowBrush" Color="#1F1508" />
+					<SolidColorBrush x:Key="HackBadgeCreatedBrush" Color="#1E7E34" />
+					<SolidColorBrush x:Key="HackBadgeDeletedBrush" Color="#C42B2F" />
+					<SolidColorBrush x:Key="HackBadgeUpdatedBrush" Color="#A66D00" />
+					<SolidColorBrush x:Key="HackStatusLoTextBrush" Color="#B85D00" />
+					<SolidColorBrush x:Key="HackStatusRoTextBrush" Color="#0B67A3" />
+					<SolidColorBrush x:Key="HackStatusDtTextBrush" Color="#B81D1D" />
+					<SolidColorBrush x:Key="HackStatusCmTextBrush" Color="#247424" />
+					<SolidColorBrush x:Key="HackStatusCoTextBrush" Color="#4A6B1B" />
+					<SolidColorBrush x:Key="HackStatusLmTextBrush" Color="#996D00" />
+					<SolidColorBrush x:Key="HackStatusNvTextBrush" Color="#5B3DB8" />
+					<SolidColorBrush x:Key="HackStatusLoTextHighContrastBrush" Color="#8A4200" />
+					<SolidColorBrush x:Key="HackStatusRoTextHighContrastBrush" Color="#004C80" />
+					<SolidColorBrush x:Key="HackStatusDtTextHighContrastBrush" Color="#940000" />
+					<SolidColorBrush x:Key="HackStatusCmTextHighContrastBrush" Color="#0F5A0F" />
+					<SolidColorBrush x:Key="HackStatusCoTextHighContrastBrush" Color="#2E4F00" />
+					<SolidColorBrush x:Key="HackStatusLmTextHighContrastBrush" Color="#735000" />
+					<SolidColorBrush x:Key="HackStatusNvTextHighContrastBrush" Color="#3F1FA0" />
+					<SolidColorBrush x:Key="HackStatusLoRowTintBrush" Color="#E07010" />
+					<SolidColorBrush x:Key="HackStatusRoRowTintBrush" Color="#1B7CC0" />
+					<SolidColorBrush x:Key="HackStatusDtRowTintBrush" Color="#A81E23" />
+					<SolidColorBrush x:Key="HackStatusCheckedOutRowTintBrush" Color="#48702C" />
+					<SolidColorBrush x:Key="HackStatusLmRowTintBrush" Color="#9E8200" />
+					<SolidColorBrush x:Key="HackStatusNvRowTintBrush" Color="#6544C2" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundAlternate" Color="#091A1B21" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundPointerOver" Color="#16000000" />
 					<SolidColorBrush x:Key="TableViewRowBackgroundPressed" Color="#22000000" />

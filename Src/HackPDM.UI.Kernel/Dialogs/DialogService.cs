@@ -19,4 +19,17 @@ public sealed class DialogService : IDialogService
 	public async Task<bool> ConfirmAsync( string message, string caption, MessageBoxIcon icon = MessageBoxIcon.Question )
 		=> DialogRules.IsConfirmResultApproved(
 			await ShowMessageAsync( message, caption, MessageBoxButtons.YesNoCancel, icon ) );
+
+	public async Task<ConfirmWithOptionResult> ConfirmWithOptionAsync(
+		string message,
+		string caption,
+		string optionLabel,
+		bool defaultOptionChecked = false,
+		MessageBoxIcon icon = MessageBoxIcon.Question )
+	{
+		(DialogResult result, bool optionChecked) = await MessageBox.ShowWithOptionAsync(
+			message, caption, MessageBoxButtons.YesNoCancel, icon, optionLabel, defaultOptionChecked );
+		bool confirmed = DialogRules.IsConfirmResultApproved( result );
+		return new ConfirmWithOptionResult( confirmed, confirmed && optionChecked );
+	}
 }

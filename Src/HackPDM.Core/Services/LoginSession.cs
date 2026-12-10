@@ -1,3 +1,4 @@
+using HackPDM.Core.Credentials;
 using HackPDM.Core.Primitives;
 
 namespace HackPDM.Core.Services;
@@ -10,6 +11,7 @@ public sealed class LoginSession
 	private readonly List<BasicStatusMessage> _messages = [];
 
 	private bool _isLoggedIn;
+	private bool _isCurrentUserPdmAdmin;
 	private string? _versionMismatchMessage;
 	private string? _lastReadinessFingerprint;
 	private string? _account;
@@ -24,10 +26,22 @@ public sealed class LoginSession
 			{
 				_isLoggedIn = value;
 				if( !value )
+				{
 					_account = null;
+					_isCurrentUserPdmAdmin = false;
+				}
 			}
 		}
 	}
+
+	public bool IsCurrentUserPdmAdmin
+	{
+		get { lock( _gate ) return _isCurrentUserPdmAdmin; }
+		set { lock( _gate ) _isCurrentUserPdmAdmin = value; }
+	}
+
+	public bool CredentialStoreDegraded => CrossPlatformCredentialManager.IsDegraded;
+	public string? CredentialStoreDegradedWarning => CrossPlatformCredentialManager.DegradedWarning;
 
 	public string? VersionMismatchMessage
 	{
@@ -114,11 +128,18 @@ public sealed class LoginSession
 	}
 
 	public void LoggedOut()
+		=> ResetSessionState( clearVersionMismatch: false );
+
+	public void ResetSessionState( bool clearVersionMismatch = false )
 	{
 		lock( _gate )
 		{
 			_isLoggedIn = false;
 			_account = null;
+			_isCurrentUserPdmAdmin = false;
+			_lastReadinessFingerprint = null;
+			if( clearVersionMismatch )
+				_versionMismatchMessage = null;
 		}
 	}
 }

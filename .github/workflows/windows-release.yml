@@ -100,8 +100,8 @@ jobs:
 
           $iconCount = (Get-ChildItem publish/HackPDM-Lite/Assets/Icons -Filter '*.svg' -File).Count
           $statusCount = (Get-ChildItem publish/HackPDM-Lite/Assets/StatusIcons -Filter '*.svg' -File).Count
-          if ($iconCount -ne 86 -or $statusCount -ne 10) {
-            throw "Expected 86 Icons SVGs and 10 StatusIcons SVGs, got $iconCount and $statusCount"
+          if ($iconCount -ne 86 -or $statusCount -ne 9) {
+            throw "Expected 86 Icons SVGs and 9 StatusIcons SVGs, got $iconCount and $statusCount"
           }
 
       - name: Sign and verify the app

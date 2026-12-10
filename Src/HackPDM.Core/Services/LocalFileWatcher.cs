@@ -100,21 +100,27 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 
 	public IDisposable Suspend()
 	{
-		lock( _gate )
+		// Lock ordering is always _flushDispatchLock -> _gate (matching Flush/Dispose)
+		// so Suspend waits for any in-flight Changed dispatch to finish before returning
+		// and pauses timers without dropping already-queued _batcher events.
+		lock( _flushDispatchLock )
 		{
-			if( Interlocked.Increment( ref _suspendCount ) == 1 )
+			lock( _gate )
 			{
-				if( _watcher is not null )
+				if( Interlocked.Increment( ref _suspendCount ) == 1 )
 				{
-					try
+					if( _watcher is not null )
 					{
-						_watcher.EnableRaisingEvents = false;
+						try
+						{
+							_watcher.EnableRaisingEvents = false;
+						}
+						catch( ObjectDisposedException )
+						{
+						}
 					}
-					catch( ObjectDisposedException )
-					{
-					}
+					PauseTimersLocked();
 				}
-				ResetBatchAndTimersLocked();
 			}
 		}
 		return new DisposeAction( ResumeFromSuspend );
@@ -159,20 +165,25 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 
 	public void Dispose()
 	{
-		lock( _gate )
+		lock( _flushDispatchLock )
 		{
-			if( _disposed )
-				return;
-			_disposed = true;
-			StopWatchingLocked();
-			ResetBatchAndTimersLocked();
-			_flush.Dispose();
-			_burstSettle.Dispose();
+			lock( _gate )
+			{
+				if( _disposed )
+					return;
+				_disposed = true;
+				StopWatchingLocked();
+				ResetBatchAndTimersLocked();
+				_flush.Dispose();
+				_burstSettle.Dispose();
+			}
 		}
 	}
 
 	internal void SimulateChangeForTest( string path, LocalChangeKind kind, bool isDirectory = false )
 		=> Add( path, kind, isDirectory );
+
+	internal void TriggerFlushForTest() => Flush();
 
 	private void ResumeFromSuspend()
 	{
@@ -180,12 +191,14 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 		{
 			if( Interlocked.Decrement( ref _suspendCount ) != 0 || _disposed )
 				return;
+
+			bool resumed = false;
 			if( _watcher is not null )
 			{
 				try
 				{
 					_watcher.EnableRaisingEvents = true;
-					return;
+					resumed = true;
 				}
 				catch( Exception e )
 				{
@@ -193,8 +206,18 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 					DisposeWatcherLocked();
 				}
 			}
-			if( !string.IsNullOrEmpty( _folder ) )
+			if( !resumed && !string.IsNullOrEmpty( _folder ) )
 				StartWatchingLocked( _folder, createIfMissing: false );
+
+			if( _burstActive )
+			{
+				_burstSettle.Change( BurstSettleMs, Timeout.Infinite );
+			}
+			else if( _batcher.PendingCount > 0 && !_flushArmed )
+			{
+				_flushArmed = true;
+				_flush.Change( Quiet / 2, Quiet / 2 );
+			}
 		}
 	}
 
@@ -328,14 +351,19 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 			_flush.Change( Timeout.Infinite, Timeout.Infinite );
 	}
 
+	private void PauseTimersLocked()
+	{
+		DisarmFlushLocked();
+		if( !_disposed )
+			_burstSettle.Change( Timeout.Infinite, Timeout.Infinite );
+	}
+
 	private void ResetBatchAndTimersLocked()
 	{
 		_batcher.Clear();
 		_burstActive = false;
 		_trailingOverflowNeeded = false;
-		DisarmFlushLocked();
-		if( !_disposed )
-			_burstSettle.Change( Timeout.Infinite, Timeout.Infinite );
+		PauseTimersLocked();
 	}
 
 	private void AddContentsOfNewFolder( string path, long generation )

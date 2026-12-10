@@ -19,6 +19,8 @@ public enum ScrollProfile
 	DetailTable,
 }
 
+public readonly record struct ConfirmWithOptionResult( bool Confirmed, bool OptionChecked );
+
 public interface IDialogService
 {
 	Task<DialogResult> ShowMessageAsync(
@@ -29,8 +31,26 @@ public interface IDialogService
 
 	Task<bool> ConfirmAsync( string message, string caption, MessageBoxIcon icon = MessageBoxIcon.Question );
 
+	Task<ConfirmWithOptionResult> ConfirmWithOptionAsync(
+		string message,
+		string caption,
+		string optionLabel,
+		bool defaultOptionChecked = false,
+		MessageBoxIcon icon = MessageBoxIcon.Question )
+		=> ConfirmWithOptionFallbackAsync( message, caption, defaultOptionChecked, icon );
+
 	Task ShowErrorAsync( PdmError error )
 		=> ShowMessageAsync( error.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error );
+
+	private async Task<ConfirmWithOptionResult> ConfirmWithOptionFallbackAsync(
+		string message,
+		string caption,
+		bool defaultOptionChecked,
+		MessageBoxIcon icon )
+	{
+		bool confirmed = await ConfirmAsync( message, caption, icon ).ConfigureAwait( false );
+		return new ConfirmWithOptionResult( confirmed, confirmed && defaultOptionChecked );
+	}
 }
 
 public interface IDockablePanelService

@@ -66,7 +66,11 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 	public partial UpdateInfo? AvailableUpdate { get; set; }
 
 	public bool HasAvailableUpdate => AvailableUpdate is not null;
-	public string InstallButtonText => AvailableUpdate is { } u ? $"Download & Install {u.Version}" : "Download & Install";
+	public string InstallButtonText => UpdateRules.FormatInstallButtonText(
+		AvailableUpdate?.Version,
+		AvailableUpdate?.DownloadUrl );
+	public string PlatformUpdateHintText { get; } = UpdateRules.FormatPlatformUpdateHint();
+	public bool HasPlatformUpdateHint => PlatformUpdateHintText.Length > 0;
 
 	public void RefreshServerPolicy() => ServerPolicyText = FormatServerPolicy();
 	public void CancelPendingUpdates() => CtsHelper.CancelAndDispose( ref _updateCts );
@@ -145,8 +149,9 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 				else
 				{
 					_sharedUpdate = update;
-					if( !string.IsNullOrWhiteSpace( update.ReleaseNotesUrl ) )
-						_sharedReleaseNotesUrl = update.ReleaseNotesUrl;
+					_sharedReleaseNotesUrl = UpdateRules.TryNormalizeHttpUrl( update.ReleaseNotesUrl, out string? safeNotesUrl )
+						? safeNotesUrl!
+						: UpdateRules.DefaultReleaseNotesUrl;
 					string kind = update.IsMandatory ? "Required update" : "Update";
 					_sharedStatus = $"{kind} available: HackPDM {update.Version} (from {update.Source}).";
 				}
@@ -157,24 +162,30 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 		onFinallyLocked: static () => _sharedPolicyOverride = FormatServerPolicy() );
 
 	[RelayCommand( CanExecute = nameof( CanInstallUpdate ) )]
-	private Task InstallUpdateAsync() => RunWithLockAsync( _dialogs, "Install Update", () =>
+	private Task InstallUpdateAsync()
 	{
-		UpdateInfo? target = null;
-		return RunSharedUpdateAsync(
-			() => ( target = _sharedUpdate ) is null ? null : $"Downloading and verifying HackPDM {target.Version}…",
-			clearAvailable: false,
-			async token =>
-			{
-				bool ok = await HackUpdater.InstallUpdateAsync( target!, token );
-				if( !token.IsCancellationRequested )
+		string lockName = UpdateRules.FormatOperationLockName( AvailableUpdate?.DownloadUrl );
+		return RunWithLockAsync( _dialogs, lockName, () =>
+		{
+			UpdateInfo? target = null;
+			return RunSharedUpdateAsync(
+				() => ( target = _sharedUpdate ) is null
+					? null
+					: UpdateRules.FormatDownloadingStatus( target.Version ),
+				clearAvailable: false,
+				async token =>
 				{
-					lock( StateGate )
-						_sharedStatus = ok ? "Update package downloaded." : "Update was not installed.";
-				}
-			},
-			"Installing update failed",
-			"Update failed" );
-	} );
+					bool ok = await HackUpdater.InstallUpdateAsync( target!, token );
+					if( !token.IsCancellationRequested )
+					{
+						lock( StateGate )
+							_sharedStatus = UpdateRules.FormatPostUpdateStatus( ok, target!.DownloadUrl );
+					}
+				},
+				"Installing update failed",
+				"Update failed" );
+		} );
+	}
 
 	private static async Task RunSharedUpdateAsync(
 		Func<string?> resolveStatus,
@@ -222,7 +233,11 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 	}
 
 	[RelayCommand]
-	private void OpenReleaseNotes() => _shell.OpenUrl( _releaseNotesUrl );
+	private void OpenReleaseNotes()
+	{
+		if( UpdateRules.TryNormalizeHttpUrl( _releaseNotesUrl, out string? safeUrl ) )
+			_shell.OpenUrl( safeUrl! );
+	}
 
 	[RelayCommand]
 	private void OpenRepo() => _shell.OpenUrl( $"https://github.com/{ClientUpdate.Edition.GitHubRepo}" );
@@ -234,8 +249,9 @@ public sealed partial class AboutUpdatesViewModel : OperationLockedViewModelBase
 		{
 			Directory.CreateDirectory( HackLogger.LogDirectory );
 		}
-		catch
+		catch( Exception ex )
 		{
+			HackLogger.Warn( "Updater", $"Could not ensure log directory '{HackLogger.LogDirectory}': {ex.Message}", ex );
 		}
 		_shell.OpenFolder( HackLogger.LogDirectory );
 	} );

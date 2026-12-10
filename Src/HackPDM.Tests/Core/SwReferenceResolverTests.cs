@@ -75,6 +75,112 @@ public sealed class SwReferenceResolverTests : IDisposable
 			Enumerable.Range( 0, 16 ).Select( _ => Task.Run( () => resolver.Resolve( @"C:\foreign\Gearbox\pinion.SLDPRT" ) ) ) );
 		Assert.All( results, r => Assert.Equal( expected, r ) );
 	}
+
+	[Fact]
+	public void ResolveDetailed_ReportsExactTierForVaultRelativeSiblingAndDirectPath()
+	{
+		string vaultPart = Touch( "Projects", "Parts", "shaft.SLDPRT" );
+		string assembly = Touch( "Robot", "drive.SLDASM" );
+		string siblingPart = Touch( "Robot", "wheel.SLDPRT" );
+		string outsidePart = _root.WriteText( "External/direct.SLDPRT", "" );
+		SwReferenceResolver resolver = new( Vault );
+
+		SwReferenceResolution tier1 = resolver.ResolveDetailed( @"D:\Work\PWA\Projects\Parts\shaft.SLDPRT", assembly );
+		Assert.Equal( ResolutionTier.VaultRelative, tier1.Tier );
+		Assert.Equal( vaultPart, tier1.LocalPath );
+		Assert.True( tier1.IsConfirmed );
+		Assert.False( tier1.IsAmbiguous );
+		Assert.False( tier1.RequiresConfirmation );
+
+		SwReferenceResolution tier2 = resolver.ResolveDetailed( @"C:\OtherMachine\Desktop\wheel.SLDPRT", assembly );
+		Assert.Equal( ResolutionTier.Sibling, tier2.Tier );
+		Assert.Equal( siblingPart, tier2.LocalPath );
+		Assert.True( tier2.IsConfirmed );
+		Assert.False( tier2.IsAmbiguous );
+
+		SwReferenceResolution tier3 = resolver.ResolveDetailed( outsidePart, assembly );
+		Assert.Equal( ResolutionTier.DirectPath, tier3.Tier );
+		Assert.Equal( Path.GetFullPath( outsidePart ), tier3.LocalPath );
+		Assert.True( tier3.IsConfirmed );
+		Assert.False( tier3.IsAmbiguous );
+	}
+
+	[Fact]
+	public void ResolveDetailed_Tier4_RejectsZeroSharedParentFoldersAsUnconfirmed()
+	{
+		string candidate = Touch( "Unrelated", "Sub", "bracket.SLDPRT" );
+		string assembly = Touch( "Top", "robot.SLDASM" );
+		SwReferenceResolver resolver = new( Vault );
+
+		SwReferenceResolution resolution = resolver.ResolveDetailed( @"C:\cad\Gearbox\bracket.SLDPRT", assembly );
+		Assert.Equal( ResolutionTier.VaultSearch, resolution.Tier );
+		Assert.Null( resolution.LocalPath );
+		Assert.Equal( 0, resolution.SharedParentFolders );
+		Assert.True( resolution.IsAmbiguous );
+		Assert.True( resolution.RequiresConfirmation );
+		Assert.False( resolution.IsConfirmed );
+		Assert.NotNull( resolution.AmbiguousCandidates );
+		Assert.Equal( [ candidate ], resolution.AmbiguousCandidates );
+		Assert.Null( resolver.Resolve( @"C:\cad\Gearbox\bracket.SLDPRT", assembly ) );
+	}
+
+	[Fact]
+	public void ResolveDetailed_Tier4_FlagsAmbiguousTieWhenCandidatesShareSameParentCount()
+	{
+		string first = Touch( "ProjA", "Gearbox", "bracket.SLDPRT" );
+		string second = Touch( "ProjB", "Gearbox", "bracket.SLDPRT" );
+		string assembly = Touch( "Top", "robot.SLDASM" );
+		SwReferenceResolver resolver = new( Vault );
+
+		SwReferenceResolution resolution = resolver.ResolveDetailed( @"C:\cad\Gearbox\bracket.SLDPRT", assembly );
+		Assert.Equal( ResolutionTier.VaultSearch, resolution.Tier );
+		Assert.Null( resolution.LocalPath );
+		Assert.Equal( 1, resolution.SharedParentFolders );
+		Assert.True( resolution.IsAmbiguous );
+		Assert.True( resolution.RequiresConfirmation );
+		Assert.False( resolution.IsConfirmed );
+		Assert.NotNull( resolution.AmbiguousCandidates );
+		Assert.Equal( 2, resolution.AmbiguousCandidates.Count );
+		Assert.Contains( first, resolution.AmbiguousCandidates );
+		Assert.Contains( second, resolution.AmbiguousCandidates );
+		Assert.Null( resolver.Resolve( @"C:\cad\Gearbox\bracket.SLDPRT", assembly ) );
+	}
+
+	[Fact]
+	public void ResolveDetailed_Tier4_ConfirmsUniqueMatchSharingParentFolder()
+	{
+		Touch( "Old", "Robot", "bracket.SLDPRT" );
+		string wanted = Touch( "Library", "Gearbox", "bracket.SLDPRT" );
+		string assembly = Touch( "Top", "robot.SLDASM" );
+		SwReferenceResolver resolver = new( Vault );
+
+		SwReferenceResolution resolution = resolver.ResolveDetailed( @"C:\cad\Gearbox\bracket.SLDPRT", assembly );
+		Assert.Equal( ResolutionTier.VaultSearch, resolution.Tier );
+		Assert.Equal( wanted, resolution.LocalPath );
+		Assert.Equal( 1, resolution.SharedParentFolders );
+		Assert.False( resolution.IsAmbiguous );
+		Assert.False( resolution.RequiresConfirmation );
+		Assert.True( resolution.IsConfirmed );
+		Assert.Null( resolution.AmbiguousCandidates );
+	}
+
+	[Fact]
+	public void InvalidateIndex_PicksUpNewlyAddedVaultFiles()
+	{
+		string assembly = Touch( "Top", "robot.SLDASM" );
+		SwReferenceResolver resolver = new( Vault );
+
+		Assert.Equal( ResolutionTier.Unresolved, resolver.ResolveDetailed( @"C:\cad\Gearbox\late.SLDPRT", assembly ).Tier );
+
+		string added = Touch( "Library", "Gearbox", "late.SLDPRT" );
+		Assert.Null( resolver.Resolve( @"C:\cad\Gearbox\late.SLDPRT", assembly ) );
+
+		resolver.InvalidateIndex();
+		SwReferenceResolution afterInvalidate = resolver.ResolveDetailed( @"C:\cad\Gearbox\late.SLDPRT", assembly );
+		Assert.Equal( ResolutionTier.VaultSearch, afterInvalidate.Tier );
+		Assert.Equal( added, afterInvalidate.LocalPath );
+		Assert.True( afterInvalidate.IsConfirmed );
+	}
 }
 
 /// <summary>The dependency tree built for a commit, from the SolidWorks 2026 KitBot samples.</summary>

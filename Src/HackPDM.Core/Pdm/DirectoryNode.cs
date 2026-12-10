@@ -6,7 +6,7 @@ namespace HackPDM.Core.Pdm;
 
 /// <summary>Identifies a folder selected in the directory tree without holding UI types.</summary>
 [Bindable( true )]
-public sealed record DirectoryRef( string Name, int DirectoryId, string TreePath, bool IsRemoteOnly );
+public sealed record DirectoryRef( string Name, int DirectoryId, string TreePath, bool IsRemoteOnly, bool IsDeleted = false );
 
 /// <summary>One folder in the merged remote + local directory tree.</summary>
 [Bindable( true )]
@@ -19,6 +19,7 @@ public sealed class DirectoryNode( string name, int directoryId = 0 )
 	public string Name { get; } = name;
 	public int DirectoryId { get; } = directoryId;
 	public bool ExistsLocally { get; set; }
+	public bool IsDeleted { get; set; }
 	public List<DirectoryNode> Children { get; } = [];
 	public bool IsRemote => DirectoryId != 0;
 
@@ -141,7 +142,11 @@ public sealed class DirectoryNode( string name, int directoryId = 0 )
 
 	private static DirectoryNode Clone( DirectoryNode node, bool deep )
 	{
-		DirectoryNode copy = new( node.Name, node.DirectoryId ) { ExistsLocally = node.ExistsLocally };
+		DirectoryNode copy = new( node.Name, node.DirectoryId )
+		{
+			ExistsLocally = node.ExistsLocally,
+			IsDeleted = node.IsDeleted,
+		};
 		if( deep )
 		{
 			foreach( DirectoryNode child in node.Children )
@@ -165,7 +170,7 @@ public static class DirectoryTreeMerger
 			for( int i = 1; i < segments.Length; i++ )
 			{
 				string segment = segments[ i ];
-				if( !childMaps.TryGetValue( node, out var pair ) )
+				if( !childMaps.TryGetValue( node, out (Dictionary<string, DirectoryNode> Exact, Dictionary<string, DirectoryNode> RemoteCi) pair ) )
 				{
 					Dictionary<string, DirectoryNode> exactMap = new( node.Children.Count, PwaPaths.PathComparer );
 					Dictionary<string, DirectoryNode> remoteMap = new( StringComparer.OrdinalIgnoreCase );

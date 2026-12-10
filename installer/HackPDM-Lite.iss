@@ -13,7 +13,7 @@
 
 [Setup]
 ; keep this id: it is how an update finds the installed copy (distinct from any other HackPDM edition)
-AppId={{C8F2E4A1-7B3D-4E91-9A5C-6D0F1B8E2A37}}
+AppId={{C8F2E4A1-7B3D-4E91-9A5C-6D0F1B8E2A37}
 AppName=HackPDM Lite
 AppVersion={#AppVersion}
 AppVerName=HackPDM Lite {#AppVersion}

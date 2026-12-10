@@ -1,4 +1,5 @@
 using HackPDM.Core.Application;
+using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Primitives;
@@ -12,6 +13,8 @@ public interface IQueryEntryDetails
 {
 	Task<List<HistoryRow>> GetHistoryAsync( EntryRow entry, CancellationToken token = default );
 	Task<List<ParentRow>> GetParentsAsync( EntryRow entry, CancellationToken token = default );
+	Task<List<ParentRow>> GetParentsAsync( EntryRow entry, bool allVersions, CancellationToken token = default )
+		=> GetParentsAsync( entry, token );
 	Task<List<ChildrenRow>> GetChildrenAsync( EntryRow entry, CancellationToken token = default );
 	Task<List<PropertiesRow>> GetPropertiesAsync( EntryRow entry, CancellationToken token = default );
 	Task<List<VersionRow>> GetVersionInfoAsync( EntryRow entry, CancellationToken token = default );
@@ -28,6 +31,7 @@ public sealed class QueryEntryDetails() : IQueryEntryDetails
 		nameof( HpVersion.file_size ),
 	];
 	private static readonly string[] HistoryInsertFields = [ "create_uid" ];
+	private static readonly string[] ReleaseFields = [ "release_version_id", "release_stamp" ];
 	private static readonly string[] RelationIncludedFields = [ nameof( HpVersion.name ) ];
 	private static readonly string[] RelationInsertFields = [ "directory_complete_name" ];
 	private static readonly string[] PropertyExcludedFields = [ nameof( HpVersionProperty.entry_id ) ];
@@ -45,22 +49,111 @@ public sealed class QueryEntryDetails() : IQueryEntryDetails
 		HpVersion[] versions = await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
 			[ id ], "version_ids", includedFields: HistoryIncludedFields, insertFields: HistoryInsertFields,
 			token: token ).ConfigureAwait( false ) ?? [];
-		return ShapeHistory( versions, OdooDefaults.Instance.Lookups.IdToUser );
+		int[] versionIds = [ .. versions.Select( static v => v.id ?? 0 ).Where( static vid => vid > 0 ).Distinct() ];
+		Dictionary<int, DateTime> releaseDates = versionIds.Length > 0
+			? await LoadReleaseDatesByVersionAsync( versionIds, token ).ConfigureAwait( false )
+			: [];
+		return ShapeHistory( versions, OdooDefaults.Instance.Lookups.IdToUser, releaseDates );
 	}
 
-	public async Task<List<ParentRow>> GetParentsAsync( EntryRow entry, CancellationToken token = default )
-		=> ShapeRelatedRows(
-			await LoadRelatedVersionsAsync( entry, nameof( HpVersion.parent_ids ), token ).ConfigureAwait( false ),
+	public Task<List<ParentRow>> GetParentsAsync( EntryRow entry, CancellationToken token = default )
+		=> GetParentsAsync( entry, allVersions: false, token );
+
+	public async Task<List<ParentRow>> GetParentsAsync( EntryRow entry, bool allVersions, CancellationToken token = default )
+	{
+		HpVersion[] versions = allVersions && entry.Id is int entryId and > 0
+			? DeduplicateVersions( await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
+				[ entryId ], $"version_ids.{nameof( HpVersion.parent_ids )}",
+				includedFields: RelationIncludedFields, insertFields: RelationInsertFields,
+				token: token ).ConfigureAwait( false ) ?? [] )
+			: await LoadRelatedVersionsAsync( entry, nameof( HpVersion.parent_ids ), token ).ConfigureAwait( false );
+
+		return ShapeRelatedRows(
+			versions,
 			static v => new ParentRow { Version = v.id ?? 0, Name = v.name, BasePath = v.WinPathway },
 			static r => r.Version );
+	}
 
 	public async Task<List<ChildrenRow>> GetChildrenAsync( EntryRow entry, CancellationToken token = default )
-		=> entry.Id is null
+	{
+		bool shouldScanLocal = entry.Id is null || entry.Status is FileStatus.Lo or FileStatus.Cm;
+		if( shouldScanLocal && entry.ResolveLocalPath() is { Length: > 0 } localPath
+			&& SwDocumentTypes.IsSolidWorks( localPath ) && File.Exists( localPath ) )
+		{
+			return await Task.Run( () => ReadLocalChildren( localPath, token ), token ).ConfigureAwait( false );
+		}
+
+		return entry.Id is null
 			? []
 			: ShapeRelatedRows(
 				await LoadRelatedVersionsAsync( entry, nameof( HpVersion.child_ids ), token ).ConfigureAwait( false ),
 				static v => new ChildrenRow { Version = v.id ?? 0, Name = v.name, BasePath = v.WinPathway ?? "" },
 				static r => r.Version );
+	}
+
+	internal static List<ChildrenRow> ReadLocalChildren( string localFilePath, CancellationToken token = default )
+	{
+		token.ThrowIfCancellationRequested();
+		if( string.IsNullOrWhiteSpace( localFilePath ) || !SwDocumentTypes.IsSolidWorks( localFilePath ) || !File.Exists( localFilePath ) )
+			return [];
+
+		List<SwDependencies.Reference> references;
+		try
+		{
+			SwReferenceResolver resolver = new( PwaPaths.Vault );
+			references = SwDependencies.Of( localFilePath, resolver, token );
+		}
+		catch( OperationCanceledException )
+		{
+			throw;
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Warn( "EntryDetails", $"Could not read local SolidWorks references for '{localFilePath}': {ex.Message}", ex );
+			return [];
+		}
+
+		if( references.Count == 0 )
+			return [];
+
+		HashSet<string> seen = new( StringComparer.OrdinalIgnoreCase );
+		List<ChildrenRow> rows = new( references.Count );
+		foreach( SwDependencies.Reference reference in references )
+		{
+			token.ThrowIfCancellationRequested();
+			string key = !string.IsNullOrEmpty( reference.Local ) ? reference.Local : reference.Stored;
+			if( string.IsNullOrWhiteSpace( key ) || !seen.Add( key ) )
+				continue;
+
+			string name = Path.GetFileName( key );
+			string basePath = FormatLocalReferenceBasePath( reference );
+			rows.Add( new ChildrenRow
+			{
+				Version = 0,
+				Name = string.IsNullOrEmpty( name ) ? key : name,
+				BasePath = basePath,
+			} );
+		}
+
+		rows.Sort( static ( a, b ) => StringComparer.OrdinalIgnoreCase.Compare( a.Name, b.Name ) );
+		return rows;
+	}
+
+	private static string FormatLocalReferenceBasePath( SwDependencies.Reference reference )
+	{
+		if( reference.Local is { Length: > 0 } local )
+		{
+			string? dir = Path.GetDirectoryName( local );
+			if( string.IsNullOrEmpty( dir ) )
+				return "";
+			if( PwaPaths.LocalSegments( dir ) is { } segs )
+				return string.Join( Path.DirectorySeparatorChar, segs );
+			return dir;
+		}
+
+		string? storedDir = Path.GetDirectoryName( reference.Stored );
+		return storedDir ?? "";
+	}
 
 	public async Task<List<PropertiesRow>> GetPropertiesAsync( EntryRow entry, CancellationToken token = default )
 	{
@@ -104,6 +197,50 @@ public sealed class QueryEntryDetails() : IQueryEntryDetails
 		return await Task.Run( () => token.IsCancellationRequested ? null : reader.GetPreviewPng( filePath ) ).ConfigureAwait( false );
 	}
 
+	private static async Task<Dictionary<int, DateTime>> LoadReleaseDatesByVersionAsync(
+		IReadOnlyList<int> versionIds, CancellationToken token )
+	{
+		Dictionary<int, DateTime> dates = [];
+		if( versionIds.Count == 0 )
+			return dates;
+
+		Result<IReadOnlyList<OdooRow>> res = await OdooRpc.SearchReadAsync(
+			"hp.release",
+			OdooDomain.Where( "release_version_id", Operators.In, versionIds ),
+			ReleaseFields,
+			timeoutMs: OdooRpc.LongTimeout,
+			token: token ).ConfigureAwait( false );
+		if( !res.Ok || res.Value is not { Count: > 0 } rows )
+			return dates;
+
+		foreach( OdooRow row in rows )
+		{
+			int? vid = row.RefId( "release_version_id" );
+			DateTime? stamp = OdooValues.ReadDateTime( row.GetValueOrDefault( "release_stamp" ) );
+			if( vid is int versionId and > 0 && stamp is DateTime dt && dt != default )
+			{
+				if( !dates.TryGetValue( versionId, out DateTime existing ) || dt > existing )
+					dates[ versionId ] = dt;
+			}
+		}
+		return dates;
+	}
+
+	private static HpVersion[] DeduplicateVersions( HpVersion[] versions )
+	{
+		if( versions.Length <= 1 )
+			return versions;
+		HashSet<int> seenIds = new( versions.Length );
+		List<HpVersion> unique = new( versions.Length );
+		foreach( HpVersion version in versions )
+		{
+			int vid = version.id ?? 0;
+			if( vid <= 0 || seenIds.Add( vid ) )
+				unique.Add( version );
+		}
+		return [ .. unique ];
+	}
+
 	private static async Task<HpVersion[]> LoadRelatedVersionsAsync( EntryRow entry, string relation, CancellationToken token )
 		=> ( entry switch
 		{
@@ -118,16 +255,27 @@ public sealed class QueryEntryDetails() : IQueryEntryDetails
 		} ) ?? [];
 
 	internal static List<HistoryRow> ShapeHistory( HpVersion[] versions, IReadOnlyDictionary<int, HpUser> idToUser )
+		=> ShapeHistory( versions, idToUser, releaseDatesByVersionId: null );
+
+	internal static List<HistoryRow> ShapeHistory(
+		HpVersion[] versions,
+		IReadOnlyDictionary<int, HpUser> idToUser,
+		IReadOnlyDictionary<int, DateTime>? releaseDatesByVersionId )
 		=> [ .. versions.Select( version =>
 		{
 			int? modUser = OdooValues.Many2OneId( version.HashedValues.GetValueOrDefault( "create_uid" ) );
+			DateTime? relDate = version.id is int vid
+				&& releaseDatesByVersionId is not null
+				&& releaseDatesByVersionId.TryGetValue( vid, out DateTime stamp )
+				? stamp
+				: null;
 			return new HistoryRow
 			{
 				Version = version.id ?? 0,
 				ModUser = modUser is int u ? idToUser.GetValueOrDefault( u ) : null,
 				ModDate = version.file_modify_stamp,
 				Size = version.file_size,
-				RelDate = null,
+				RelDate = relDate,
 			};
 		} ).OrderByDescending( static r => r.Version ) ];
 

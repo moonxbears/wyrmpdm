@@ -11,25 +11,35 @@ public interface IQueryTree
 {
 	Task<DirectoryNode?> LoadAsync();
 	Task<DirectoryNode?> LoadAsync( IProgress<string>? progress, CancellationToken token = default ) => LoadAsync();
+	Task<DirectoryNode?> LoadAsync( IProgress<string>? progress, bool includeDeleted, CancellationToken token = default )
+		=> LoadAsync( progress, token );
 }
 
 public sealed class QueryTree : IQueryTree
 {
-	public Task<DirectoryNode?> LoadAsync() => LoadAsync( progress: null, token: CancellationToken.None );
+	public Task<DirectoryNode?> LoadAsync() => LoadAsync( progress: null, includeDeleted: false, token: CancellationToken.None );
 
-	public async Task<DirectoryNode?> LoadAsync( IProgress<string>? progress, CancellationToken token = default )
+	public Task<DirectoryNode?> LoadAsync( bool includeDeleted, CancellationToken token = default )
+		=> LoadAsync( progress: null, includeDeleted, token );
+
+	public Task<DirectoryNode?> LoadAsync( IProgress<string>? progress, CancellationToken token = default )
+		=> LoadAsync( progress, includeDeleted: false, token );
+
+	public async Task<DirectoryNode?> LoadAsync( IProgress<string>? progress, bool includeDeleted, CancellationToken token = default )
 	{
 		try
 		{
 			if( OdooDefaults.Instance.Lookups.HpDirectoryRoot is not HpDirectory remoteRoot )
 				return null;
 
-			string rootName = remoteRoot.name is { Length: > 0 } rn ? rn : PwaPaths.Root;
+			string rootName = remoteRoot.name is { Length: > 0 } rn ? rn.Trim() : OdooDefaults.Instance.ServerRootName;
 			Task<(HashSet<string> Paths, bool RootExists)> localScanTask = Task.Run(
 				() => LocalTreePathSet( HackDefaults.Instance.PwaPathAbsolute, rootName, token ), token );
 
 			progress?.Report( "Fetching folder structure from Odoo…" );
-			Result<SubdirectoryDto> tree = await remoteRoot.GetSubdirectoriesAsync( false, token ).ConfigureAwait( false );
+			Result<SubdirectoryDto> tree = await remoteRoot
+				.GetSubdirectoriesAsync( withEntries: false, includeDeleted: includeDeleted, token: token )
+				.ConfigureAwait( false );
 			token.ThrowIfCancellationRequested();
 			if( tree.Value is not { } remote )
 			{
@@ -38,7 +48,7 @@ public sealed class QueryTree : IQueryTree
 			}
 
 			progress?.Report( "Merging local workspace folders…" );
-			var (localPaths, rootExists) = await localScanTask.ConfigureAwait( false );
+			(HashSet<string> localPaths, bool rootExists) = await localScanTask.ConfigureAwait( false );
 			return await Task.Run( () => Shape( remote, rootName, localPaths, rootExists, token ), token )
 				.ConfigureAwait( false );
 		}
@@ -59,13 +69,17 @@ public sealed class QueryTree : IQueryTree
 		bool rootExists, CancellationToken token = default )
 	{
 		token.ThrowIfCancellationRequested();
-		_ = rootName;
+		string resolvedRootName = !string.IsNullOrWhiteSpace( rootName )
+			? rootName.Trim()
+			: ( remote.Name is { Length: > 0 } rn ? rn.Trim() : OdooDefaults.Instance.ServerRootName );
 		HashSet<string> remotePaths = new( StringComparer.OrdinalIgnoreCase );
 		HashSet<string> localPathsIgnoreCase = new( localPaths, StringComparer.OrdinalIgnoreCase );
 
 		DirectoryNode BuildRemote( SubdirectoryDto dir, string? parentPath )
 		{
-			string name = dir.Name is { Length: > 0 } n ? n : PwaPaths.Root;
+			string name = parentPath is null
+				? resolvedRootName
+				: ( dir.Name is { Length: > 0 } n ? n : PwaPaths.Root );
 			string treePath = parentPath is null ? name : $"{parentPath}\\{name}";
 			remotePaths.Add( treePath );
 
@@ -74,6 +88,7 @@ public sealed class QueryTree : IQueryTree
 				ExistsLocally = parentPath is null
 					? rootExists
 					: ( localPaths.Contains( treePath ) || localPathsIgnoreCase.Contains( treePath ) ),
+				IsDeleted = dir.IsDeleted,
 			};
 			foreach( SubdirectoryDto child in dir.Directories )
 				node.Children.Add( BuildRemote( child, treePath ) );

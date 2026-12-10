@@ -1,6 +1,9 @@
 using System;
 
 using HackPDM.Infrastructure;
+using HackPDM.Presentation.Contracts;
+using HackPDM.UI.Kernel.Contracts;
+using HackPDM.UI.Kernel.Hosting;
 
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
@@ -23,13 +26,14 @@ public sealed partial class PaneSplitter : UserControl
 		nameof( Orientation ), typeof( Orientation ), typeof( PaneSplitter ),
 		new PropertyMetadata( Orientation.Vertical, static ( d, _ ) => ( (PaneSplitter)d ).ApplyOrientation() ) );
 
-	private static readonly SolidColorBrush IdleThumbBrush = new( Color.FromArgb( 110, 140, 140, 140 ) );
-	private static readonly SolidColorBrush HoverThumbBrush = new( Color.FromArgb( 200, 180, 180, 180 ) );
+	private static readonly SolidColorBrush FallbackIdleThumbBrush = new( Color.FromArgb( 110, 140, 140, 140 ) );
+	private static readonly SolidColorBrush FallbackHoverThumbBrush = new( Color.FromArgb( 200, 180, 180, 180 ) );
 	private static readonly SolidColorBrush HitSurfaceBrush = new( Color.FromArgb( 1, 0, 0, 0 ) );
 
 	private readonly Border _gripBar;
 	private bool _dragging;
 	private bool _hovered;
+	private bool _themeSubscribed;
 	private Point _lastPoint;
 
 	public Orientation Orientation
@@ -46,7 +50,7 @@ public sealed partial class PaneSplitter : UserControl
 		_gripBar = new Border
 		{
 			CornerRadius = new( GripThickness ),
-			Background = IdleThumbBrush,
+			Background = FallbackIdleThumbBrush,
 			HorizontalAlignment = HorizontalAlignment.Center,
 			VerticalAlignment = VerticalAlignment.Center,
 			IsHitTestVisible = false,
@@ -60,6 +64,9 @@ public sealed partial class PaneSplitter : UserControl
 
 		ApplyOrientation();
 
+		Loaded += ( _, _ ) => SetThemeSubscription( true );
+		Unloaded += ( _, _ ) => SetThemeSubscription( false );
+		ActualThemeChanged += ( _, _ ) => UpdateVisualState();
 		PointerEntered += ( _, _ ) => SetHovered( true );
 		PointerExited += ( _, _ ) => SetHovered( false );
 		PointerPressed += OnPointerPressed;
@@ -67,6 +74,31 @@ public sealed partial class PaneSplitter : UserControl
 		PointerReleased += OnPointerReleased;
 		PointerCaptureLost += OnPointerReleased;
 		IsEnabledChanged += OnIsEnabledChanged;
+	}
+
+	private void SetThemeSubscription( bool subscribe )
+	{
+		if( _themeSubscribed == subscribe || Application.Current is null )
+			return;
+		IThemeController? theme = HackAppHost.TryGetServices( out IEditionServiceProvider? sp )
+			? sp?.GetOptional<IThemeController>()
+			: null;
+		if( theme is null )
+		{
+			if( subscribe )
+				UpdateVisualState();
+			return;
+		}
+		_themeSubscribed = subscribe;
+		if( subscribe )
+		{
+			theme.ThemeChanged += UpdateVisualState;
+			UpdateVisualState();
+		}
+		else
+		{
+			theme.ThemeChanged -= UpdateVisualState;
+		}
 	}
 
 	private void OnIsEnabledChanged( object sender, DependencyPropertyChangedEventArgs e )
@@ -106,10 +138,16 @@ public sealed partial class PaneSplitter : UserControl
 
 	private void UpdateVisualState()
 	{
+		bool isDark = KernelThemeBrushes.IsDarkActive( this );
 		_gripBar.Background = _dragging || _hovered
-			? ThemeResources.GetBrush( "AccentFillColorDefaultBrush", HoverThumbBrush )
-			: IdleThumbBrush;
-		_gripBar.Opacity = _dragging ? 1.0 : _hovered ? 0.85 : 0.45;
+			? KernelThemeBrushes.TryGetSolid( "AccentFillColorDefaultBrush", isDark, this )
+				?? KernelThemeBrushes.TryGetSolid( "PrimaryBrush", isDark, this )
+				?? KernelThemeBrushes.TryGetSolid( "HackSplitterHoverThumbBrush", isDark, this )
+				?? FallbackHoverThumbBrush
+			: KernelThemeBrushes.TryGetSolid( "HackSplitterIdleThumbBrush", isDark, this )
+				?? KernelThemeBrushes.TryGetSolid( "OutlineVariantBrush", isDark, this )
+				?? FallbackIdleThumbBrush;
+		_gripBar.Opacity = _dragging ? 1.0 : _hovered ? 0.85 : 0.65;
 		double length = _dragging ? 56 : _hovered ? 46 : 32;
 		if( Orientation == Orientation.Vertical )
 			_gripBar.Height = length;

@@ -5,10 +5,13 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using HackPDM.Controls;
+using HackPDM.Core.Application;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Contracts;
+using HackPDM.Core.Odoo;
 using HackPDM.Core.Ops;
 using HackPDM.Core.Pdm;
+using HackPDM.Core.Primitives;
 using HackPDM.Core.Queries;
 using HackPDM.Core.Services;
 using HackPDM.Infrastructure;
@@ -139,6 +142,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	public event Action<IReadOnlyDictionary<EntryRow, EntryRow?>>? RowsReplaced;
 
 	public bool IsDisposed { get; private set; }
+	public bool IsCurrentUserPdmAdmin => _session.Current.IsPdmAdmin || OdooDefaults.Instance.IsCurrentUserPdmAdmin;
 
 	protected override bool IsShuttingDown => IsDisposed;
 	public bool HasKeptTree => _state.Tree is not null && ( _state.Stale & FileManagerRefresh.Tree ) == 0;
@@ -256,7 +260,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		if( _restoring )
 			return;
 		_state.ShowInactive = value;
-		RefreshRequested?.Invoke( FileManagerRefresh.Entries );
+		RequestRefresh( FileManagerRefresh.All );
 	}
 
 	[ObservableProperty] public partial bool IsGroupingEnabled { get; set; }
@@ -432,9 +436,25 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		base.Dispose();
 	}
 
-	public void RefreshFromServer()
+	public void RefreshFromServer() => _ = RefreshFromServerAsync();
+
+	public async Task RefreshFromServerAsync()
 	{
+		if( IsDisposed )
+			return;
 		ClearLoadError();
+		await RunGuardedAsync( async token =>
+		{
+			if( _session.Current.IsAuthenticated )
+			{
+				Result<OdooLookupCache> refreshed = await OdooDefaults.Instance.RefreshLookupsAsync( token );
+				if( !refreshed.Ok )
+					HackLogger.Warn( "FileManager", $"Refreshing Odoo lookup tables failed: {refreshed.Error}" );
+			}
+		}, _pageCancellation.Token, "Refreshing Odoo lookup tables" );
+		if( IsDisposed )
+			return;
+		NotifySelectionCommandsChanged();
 		RequestRefresh( FileManagerRefresh.All );
 	}
 
@@ -504,6 +524,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 						if( !IsDisposed && IsTreeLoading )
 							TreeLoadingStatus = status;
 					} );
+					bool includeDeleted = ShowInactive;
 					DirectoryNode? root = !nextFromServer && HasKeptTree
 						? _state.Tree
 						: token.IsCancellationRequested
@@ -511,7 +532,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 							: await Task.Run<DirectoryNode?>( async () =>
 								token.IsCancellationRequested
 									? null
-									: await _directoryTree.LoadAsync( progress, token ).ConfigureAwait( false ) );
+									: await _directoryTree.LoadAsync( progress, includeDeleted, token ).ConfigureAwait( false ) );
 					if( token.IsCancellationRequested )
 						return;
 					if( root is not null && !ReferenceEquals( root, _state.Tree ) )
@@ -727,6 +748,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		{
 			_state.LocateWithOptionsRequested += ForwardLocateAsync;
 			_workflow.ResumableDownloadChanged += OnWorkflowResumableDownloadChanged;
+			_session.Changed += OnSessionChanged;
 			if( _statusLog is not null )
 				_statusLog.OperationCompleted += OnStatusOperationCompleted;
 		}
@@ -734,9 +756,20 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		{
 			_state.LocateWithOptionsRequested -= ForwardLocateAsync;
 			_workflow.ResumableDownloadChanged -= OnWorkflowResumableDownloadChanged;
+			_session.Changed -= OnSessionChanged;
 			if( _statusLog is not null )
 				_statusLog.OperationCompleted -= OnStatusOperationCompleted;
 		}
+	}
+
+	private void OnSessionChanged( PdmSessionSnapshot _ )
+	{
+		if( !IsDisposed )
+			UiDispatcher.RunOrPost( () =>
+			{
+				if( !IsDisposed )
+					NotifySelectionCommandsChanged();
+			} );
 	}
 
 	private static void UpdateLoadedTcs( bool value, ref TaskCompletionSource tcs )

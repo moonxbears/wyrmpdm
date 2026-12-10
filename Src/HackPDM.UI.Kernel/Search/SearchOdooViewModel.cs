@@ -29,9 +29,6 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 
 	private readonly record struct ActionAlert( string? Message, string? Title = "Error", MessageBoxIcon Icon = MessageBoxIcon.Error );
 
-	private static readonly OperatorsRow[] SharedOperators =
-		[ .. Enum.GetValues<Operators>().Select( static op => new OperatorsRow { Operator = op } ) ];
-
 	private readonly IQuerySearch _search;
 	private readonly PdmWorkflowService _workflow;
 	private readonly IEntryFileService _files;
@@ -41,6 +38,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 	private bool _disposed;
 	private OdooLookupCache? _loadedLookups;
 	private string? _loadedAccountKey;
+	private IReadOnlyList<OperatorsRow>? _currentPropertyOperators;
 	private CancellationTokenSource? _searchCts;
 	private CancellationTokenSource? _actionCts;
 
@@ -59,6 +57,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 		_files = files;
 		_locate = locate;
 		_runTracked = runTracked;
+		EnsureDefaultOperators( overwrite: true );
 	}
 
 	public event Action<int>? SearchCompleted;
@@ -66,7 +65,9 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 	public RangeObservableCollection<SearchRow> SearchResultsList { get; } = [];
 	public RangeObservableCollection<SearchPropertiesRow> PropertiesActive { get; } = [];
 	public RangeObservableCollection<SearchPropertiesRow> PropertiesSearchable { get; } = [];
-	public IReadOnlyList<OperatorsRow> OperatorList => SharedOperators;
+	public IReadOnlyList<OperatorsRow> FileNameOperatorList { get; } = SearchRules.GetFileNameOperatorRows();
+	public RangeObservableCollection<OperatorsRow> PropertyOperatorList { get; } = [];
+	public IReadOnlyList<OperatorsRow> OperatorList => FileNameOperatorList;
 
 	public IReadOnlyList<SearchRow> SelectedResults { get; set; } = [];
 	public IReadOnlyList<SearchPropertiesRow> SelectedActiveProperties { get; set; } = [];
@@ -77,7 +78,12 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 	[ObservableProperty] public partial bool IsSearching { get; set; }
 	[ObservableProperty] public partial string SearchStatusText { get; set; } = string.Empty;
 	[ObservableProperty] public partial SearchPropertiesRow? SelectedProperty { get; set; }
-	[ObservableProperty] public partial OperatorsRow? SelectedPropertyOperator { get; set; }
+
+	[ObservableProperty]
+	[NotifyPropertyChangedFor( nameof( IsPropertyValueEnabled ) )]
+	[NotifyPropertyChangedFor( nameof( PropertyValuePlaceholder ) )]
+	public partial OperatorsRow? SelectedPropertyOperator { get; set; }
+
 	[ObservableProperty] public partial string PropertyValue { get; set; } = string.Empty;
 
 	[ObservableProperty]
@@ -89,14 +95,37 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 	public partial bool DeletedRemotely { get; set; }
 
 	[ObservableProperty]
+	[NotifyPropertyChangedFor( nameof( IsLocalOnlyEnabled ) )]
+	public partial bool AllVersions { get; set; }
+
+	[ObservableProperty]
+	[NotifyPropertyChangedFor( nameof( IsLocalOnlyEnabled ) )]
+	public partial bool PresentLocally { get; set; }
+
+	[ObservableProperty]
 	[NotifyPropertyChangedFor( nameof( AreRemoteFiltersEnabled ) )]
+	[NotifyPropertyChangedFor( nameof( IsPropertyValueEnabled ) )]
 	public partial bool LocalOnly { get; set; }
 
-	public bool AreRemoteFiltersEnabled => !LocalOnly;
-	public bool IsLocalOnlyEnabled => !CheckedOutMe && !DeletedRemotely;
+	public bool AreRemoteFiltersEnabled => SearchRules.AreRemoteFiltersEnabled( LocalOnly );
+	public bool IsLocalOnlyEnabled => SearchRules.IsLocalOnlyEnabled( CheckedOutMe, DeletedRemotely, AllVersions, PresentLocally );
+	public bool IsPropertyValueEnabled
+		=> AreRemoteFiltersEnabled
+			&& ( SelectedPropertyOperator is null || SearchRules.OperatorRequiresValue( SelectedPropertyOperator.Operator ) );
+	public string PropertyValuePlaceholder => SelectedPropertyOperator?.Operator switch
+	{
+		Operators.Unset => "No value needed",
+		Operators.In or Operators.NotIn => "Comma-separated values…",
+		_ => "Property value…",
+	};
 	public string QuickResultsPlaceholder => SearchResultsList.Count == 0
 		? "Jump to result…"
 		: $"Jump to result ({SearchResultsList.Count})…";
+
+	private string? SelectedPropertyType
+		=> SelectedProperty is { } sel && OdooDefaults.Instance.IdToProp.TryGetValue( sel.ID, out HpProperty? hpProp )
+			? hpProp.prop_type
+			: null;
 
 	partial void OnLocalOnlyChanged( bool value )
 	{
@@ -104,6 +133,17 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 			return;
 		CheckedOutMe = false;
 		DeletedRemotely = false;
+		AllVersions = false;
+		PresentLocally = false;
+	}
+
+	partial void OnSelectedPropertyChanged( SearchPropertiesRow? value )
+		=> RefreshPropertyOperators( overwriteSelection: false );
+
+	partial void OnSelectedPropertyOperatorChanged( OperatorsRow? value )
+	{
+		if( value is { } op && !SearchRules.OperatorRequiresValue( op.Operator ) )
+			PropertyValue = string.Empty;
 	}
 
 	protected override void OnOperationLockChanged()
@@ -184,8 +224,10 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 		SearchStatusText = "Searching…";
 		try
 		{
+			string? comparerRepr = SelectedComparer is { } cmp ? OperatorNames.ToOdoo( cmp.Operator ) : null;
 			EntrySearchQuery query = SearchRules.BuildQuery(
-				FileName, SelectedComparer?.OpRepr, CheckedOutMe, DeletedRemotely, LocalOnly, maxResults, PropertiesActive );
+				FileName, comparerRepr, CheckedOutMe, DeletedRemotely, LocalOnly, maxResults, PropertiesActive,
+				AllVersions, PresentLocally );
 			Result<List<SearchRow>> result = await _search.SearchWithStatusAsync( query, token );
 			if( token.IsCancellationRequested || !ReferenceEquals( Volatile.Read( ref _searchCts ), localCts ) )
 				return;
@@ -230,6 +272,8 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 		PropertyValue = string.Empty;
 		CheckedOutMe = false;
 		DeletedRemotely = false;
+		AllVersions = false;
+		PresentLocally = false;
 		LocalOnly = false;
 		MaxResults = DefaultMaxResults;
 		SearchResultsList.ClearIfNonEmpty();
@@ -244,9 +288,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 	{
 		try
 		{
-			string? propType = SelectedProperty is { } sel && OdooDefaults.Instance.IdToProp.TryGetValue( sel.ID, out HpProperty? hpProp )
-				? hpProp.prop_type
-				: null;
+			string? propType = SelectedPropertyType;
 			(bool isValid, string? errorMessage) = SearchRules.ValidatePropertyFilter(
 				SelectedProperty, SelectedPropertyOperator, PropertyValue, propType );
 			if( !isValid )
@@ -261,11 +303,12 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 			}
 
 			SearchPropertiesRow prop = SelectedProperty!;
+			Operators selectedOp = SelectedPropertyOperator!.Operator;
 			PropertiesActive.Add( new SearchPropertiesRow
 			{
 				ID = prop.ID,
-				Comparer = SelectedPropertyOperator!.Operator,
-				Value = PropertyValue,
+				Comparer = selectedOp,
+				Value = SearchRules.NormalizePropertyFilterValue( selectedOp, PropertyValue ),
 				Name = prop.Name,
 				Text = prop.Text,
 				IsTextOrDate = prop.IsTextOrDate,
@@ -480,9 +523,26 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 	private void EnsureDefaultOperators( bool overwrite )
 	{
 		if( overwrite || SelectedComparer is null )
-			SelectedComparer = OperatorList.FirstOrDefault( static o => o.Operator == Operators.ILike );
-		if( overwrite || SelectedPropertyOperator is null )
-			SelectedPropertyOperator = OperatorList.FirstOrDefault( static o => o.Operator == Operators.Equal );
+			SelectedComparer = FileNameOperatorList.FirstOrDefault( static o => o.Operator == Operators.ILike )
+				?? FileNameOperatorList.FirstOrDefault();
+		RefreshPropertyOperators( overwriteSelection: overwrite );
+	}
+
+	private void RefreshPropertyOperators( bool overwriteSelection )
+	{
+		IReadOnlyList<OperatorsRow> allowed = SearchRules.GetPropertyOperatorRows( SelectedPropertyType );
+		Operators? previousOp = overwriteSelection ? null : SelectedPropertyOperator?.Operator;
+		if( !ReferenceEquals( _currentPropertyOperators, allowed ) )
+		{
+			_currentPropertyOperators = allowed;
+			PropertyOperatorList.ReplaceAll( allowed );
+		}
+		OperatorsRow? matched = previousOp is { } op
+			? PropertyOperatorList.FirstOrDefault( o => o.Operator == op )
+			: null;
+		SelectedPropertyOperator = matched
+			?? PropertyOperatorList.FirstOrDefault( static o => o.Operator == Operators.Equal )
+			?? PropertyOperatorList.FirstOrDefault();
 	}
 
 	private static string CurrentAccountKey()

@@ -10,6 +10,14 @@ public readonly record struct ResolvedColumnSpec(
 	double Width,
 	double MinWidth );
 
+public readonly record struct GroupedColumnLayoutItem(
+	string Property,
+	string Header,
+	int GridColumnIndex,
+	bool AutoSize,
+	double Width,
+	double MinWidth );
+
 /// <summary>Pure-C# column width, order, and persistence rules for the entry table.</summary>
 public static class ColumnRules
 {
@@ -18,6 +26,17 @@ public static class ColumnRules
 	private const double DefaultAutoMinWidth = 180;
 	private const double DefaultFixedWidth = 100;
 	private const double DefaultDateWidth = 180;
+
+	public static IReadOnlyList<string> DefaultGroupedColumnOrder { get; } =
+	[
+		nameof( EntryRow.Name ),
+		nameof( EntryRow.Type ),
+		nameof( EntryRow.Size ),
+		nameof( EntryRow.Status ),
+		nameof( EntryRow.Checkout ),
+		nameof( EntryRow.LocalDate ),
+		nameof( EntryRow.RemoteDate ),
+	];
 
 	public static double MinVisibleWidth( string property ) => property switch
 	{
@@ -126,5 +145,60 @@ public static class ColumnRules
 			if( colCfg.Width < MinSavedWidth )
 				colCfg.Width = Math.Max( DefaultAutoMinWidth, minWidth ?? DefaultAutoMinWidth );
 		}
+	}
+
+	public static string ResolveColumnHeader(
+		string property,
+		IReadOnlyDictionary<string, OdooEntryColumnID?>? savedColumns,
+		IReadOnlyDictionary<string, OdooEntryColumnID?>? defaultColumns = null )
+	{
+		if( string.IsNullOrEmpty( property ) )
+			return string.Empty;
+		IReadOnlyDictionary<string, OdooEntryColumnID?> defaults = defaultColumns ?? new OdooEntryColumns().Columns;
+		OdooEntryColumnID? saved = savedColumns is not null && savedColumns.TryGetValue( property, out OdooEntryColumnID? s ) ? s : null;
+		OdooEntryColumnID? def = defaults.TryGetValue( property, out OdooEntryColumnID? d ) ? d : null;
+		return ResolveColumn( property, saved, def ).Header;
+	}
+
+	public static IReadOnlyList<GroupedColumnLayoutItem> ResolveGroupedColumns(
+		IReadOnlyDictionary<string, OdooEntryColumnID?>? savedColumns,
+		IReadOnlyDictionary<string, OdooEntryColumnID?>? defaultColumns = null )
+	{
+		IReadOnlyDictionary<string, OdooEntryColumnID?> defaults = defaultColumns ?? new OdooEntryColumns().Columns;
+		bool anyAuto = savedColumns is not null && savedColumns.Values.Any( static c => c?.Column.AutoSize == true );
+
+		List<(string Property, ResolvedColumnSpec Spec, bool AutoSize, int DefaultSlot)> resolved = new( DefaultGroupedColumnOrder.Count );
+		for( int i = 0; i < DefaultGroupedColumnOrder.Count; i++ )
+		{
+			string property = DefaultGroupedColumnOrder[ i ];
+			OdooEntryColumnID? saved = savedColumns is not null && savedColumns.TryGetValue( property, out OdooEntryColumnID? s ) ? s : null;
+			OdooEntryColumnID? def = defaults.TryGetValue( property, out OdooEntryColumnID? d ) ? d : null;
+			ResolvedColumnSpec spec = ResolveColumn( property, saved, def );
+			bool autoSize = spec.AutoSize || ( !anyAuto && string.Equals( property, nameof( EntryRow.Name ), StringComparison.Ordinal ) );
+			resolved.Add( ( property, spec, autoSize, i ) );
+		}
+
+		resolved.Sort( static ( a, b ) =>
+		{
+			int aOrder = a.Spec.DisplayIndex >= 0 ? a.Spec.DisplayIndex : int.MaxValue;
+			int bOrder = b.Spec.DisplayIndex >= 0 ? b.Spec.DisplayIndex : int.MaxValue;
+			int cmp = aOrder.CompareTo( bOrder );
+			return cmp != 0 ? cmp : a.DefaultSlot.CompareTo( b.DefaultSlot );
+		} );
+
+		GroupedColumnLayoutItem[] items = new GroupedColumnLayoutItem[ resolved.Count ];
+		for( int i = 0; i < resolved.Count; i++ )
+		{
+			(string property, ResolvedColumnSpec spec, bool autoSize, int _) = resolved[ i ];
+			double minWidth = autoSize ? Math.Max( DefaultAutoMinWidth, spec.MinWidth ) : 0;
+			items[ i ] = new GroupedColumnLayoutItem(
+				property,
+				spec.Header,
+				GridColumnIndex: i + 1,
+				AutoSize: autoSize,
+				Width: spec.Width,
+				MinWidth: minWidth );
+		}
+		return items;
 	}
 }

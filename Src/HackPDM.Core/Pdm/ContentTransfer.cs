@@ -22,6 +22,7 @@ public static class ContentTransfer
 	public static long MinThroughputBytesPerSecond { get; set; } = 256 * 1024;
 	public static int ChunkBytes { get; set; } = DefaultChunkBytes;
 	public static int MaxAttempts { get; set; } = 3;
+	internal static int RetryDelayBaseMs { get; set; } = 250;
 
 	public static bool IsLarge( long? size ) => size > InlineLimitBytes;
 
@@ -106,13 +107,16 @@ public static class ContentTransfer
 					() => OdooRpc.ExecuteAndParseAsync(
 						HpVersion.ModelName, "read_contents", [ versionId, offset, wanted ],
 						el => DecodeReadContents( el, ref scratch[ 0 ] ),
-						TimeoutMs( wanted, failures + 1 ), token ),
+						TimeoutMs( wanted, failures + 1 ), token, retryTransient: false ),
 					token ).ConfigureAwait( false );
 				TimeSpan rpcElapsed = Stopwatch.GetElapsedTime( rpcStart );
 				if( !reply.Ok )
 				{
 					if( ++failures >= MaxAttempts )
 						return Result<string>.Fail( $"download failed at byte {offset} of {size}: {reply.Error}" );
+					int delayMs = RetryDelayBaseMs > 0 ? ( failures == 1 ? RetryDelayBaseMs : RetryDelayBaseMs * 3 ) : 0;
+					if( delayMs > 0 )
+						await Task.Delay( delayMs, token ).ConfigureAwait( false );
 					continue;
 				}
 
@@ -280,11 +284,17 @@ public static class ContentTransfer
 
 				Result<int> reply = await OdooRpc.ExecuteAsync<int>(
 					UploadModel, "upload_chunk", [ id, offset, new ReadOnlyMemory<byte>( buffer, 0, read ) ],
-					TimeoutMs( read, failures + 1 ), token ).ConfigureAwait( false );
+					TimeoutMs( read, failures + 1 ), token, retryTransient: false ).ConfigureAwait( false );
 				if( !reply.Ok )
 				{
 					failures++;
 					lastError = reply.Error;
+					if( failures < MaxAttempts )
+					{
+						int delayMs = RetryDelayBaseMs > 0 ? ( failures == 1 ? RetryDelayBaseMs : RetryDelayBaseMs * 3 ) : 0;
+						if( delayMs > 0 )
+							await Task.Delay( delayMs, token ).ConfigureAwait( false );
+					}
 					continue;
 				}
 				if( reply.Value > offset )

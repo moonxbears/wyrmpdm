@@ -34,9 +34,46 @@ public class EntryStatusResolverTests
 	[InlineData( true, false, false, false, FileStatus.Ft )]
 	[InlineData( true, false, true, false, FileStatus.Lo )]
 	[InlineData( true, false, true, true, FileStatus.If )]
-	[InlineData( false, true, false, true, FileStatus.Ft )]
+	[InlineData( false, true, false, true, FileStatus.If )]
+	[InlineData( false, false, true, true, FileStatus.If )]
 	public void LocalOnlyFiles( bool restrict, bool filtered, bool known, bool ignored, FileStatus expected )
 		=> Assert.Equal( expected, EntryStatusResolver.ResolveLocal( restrict, filtered, known, ignored ) );
+
+	[Fact]
+	public void ResolveRemote_WorkstationNodeLock_ReturnsCmOnSameNode_AndCoOnOtherNode()
+	{
+		Assert.Equal(
+			FileStatus.Cm,
+			EntryStatusResolver.ResolveRemote( false, 7, 7, "abc", "abc", Newer, Older, checkoutNodeId: 3, myNodeId: 3 ) );
+		Assert.Equal(
+			FileStatus.Co,
+			EntryStatusResolver.ResolveRemote( false, 7, 7, "abc", "abc", Newer, Older, checkoutNodeId: 9, myNodeId: 3 ) );
+		Assert.Equal(
+			FileStatus.Cm,
+			EntryStatusResolver.ResolveRemote( false, 7, 7, "abc", "abc", Newer, Older, checkoutNodeId: null, myNodeId: 3 ) );
+		Assert.Equal(
+			FileStatus.Co,
+			EntryStatusResolver.ResolveRemote( false, 8, 7, "abc", "abc", Newer, Older, checkoutNodeId: 3, myNodeId: 3 ) );
+	}
+
+	[Fact]
+	public void FormatCheckoutDisplay_ShowsOtherMachineNotice_OnlyWhenCheckedOutByMeOnOtherNode()
+	{
+		Assert.True( EntryStatusResolver.IsCheckedOutByMeOnOtherNode( 7, 7, 9, 3 ) );
+		Assert.False( EntryStatusResolver.IsCheckedOutToCurrentWorkstation( 7, 7, 9, 3 ) );
+		Assert.Equal(
+			"Checked out by you on OTHER-PC",
+			EntryStatusResolver.FormatCheckoutDisplay( "Alice", 7, 7, 9, "OTHER-PC", 3 ) );
+		Assert.Equal(
+			"Checked out by you on node #9",
+			EntryStatusResolver.FormatCheckoutDisplay( "Alice", 7, 7, 9, null, 3 ) );
+		Assert.Equal(
+			"Alice",
+			EntryStatusResolver.FormatCheckoutDisplay( "Alice", 7, 7, 3, "MY-PC", 3 ) );
+		Assert.Equal(
+			"Bob",
+			EntryStatusResolver.FormatCheckoutDisplay( "Bob", 8, 7, 9, "OTHER-PC", 3 ) );
+	}
 }
 
 public class DirectoryTreeMergerTests

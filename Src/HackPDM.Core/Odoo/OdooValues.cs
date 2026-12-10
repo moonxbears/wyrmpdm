@@ -86,6 +86,17 @@ public static class OdooValues
 			_ => 0f,
 		};
 
+	public static double? ReadDouble( object? value )
+		=> value is null or false ? null : value switch
+		{
+			double d => d,
+			float f => f,
+			decimal m => (double)m,
+			int i => i,
+			long l => l,
+			_ => 0d,
+		};
+
 	public static bool? ReadBool( object? value )
 		=> value is null ? null : value is true;
 
@@ -155,6 +166,7 @@ public static class OdooValues
 	// Outbound helpers
 	public static object? OutBool( bool? value ) => value is true ? 1 : value is false ? 0 : null;
 	public static object? OutFloat( float? value ) => value is null ? null : Convert.ToDouble( value.Value );
+	public static object? OutDouble( double? value ) => value is double d && double.IsFinite( d ) ? d : null;
 	public static string? OutDateTime( DateTime? value ) => value?.ToString( "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture );
 	public static string? OutBytes( byte[]? value ) => value is null ? null : Convert.ToBase64String( value );
 	public static object? OutX2Many( MultiRecord? value )

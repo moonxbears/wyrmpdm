@@ -180,6 +180,87 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 
 	public void Remove( string key ) => CommitBatch( [ ( key, null ) ] );
 
+	/// <summary>Reloads all settings from disk, discarding stale cached values and synchronizing external edits.</summary>
+	public bool Reload()
+	{
+		string? errorToNotify = null;
+		bool ok = false;
+		_syncState.Gate.Wait();
+		try
+		{
+			using Mutex? crossProcessMutex = TryAcquireCrossProcessMutex( _canonicalPath, out bool mutexOwned, out Exception? lockTimeout );
+			if( lockTimeout is not null )
+			{
+				errorToNotify = RecordError( $"Settings could not be reloaded from '{FilePath}': {lockTimeout.Message}", lockTimeout );
+			}
+			else
+			{
+				try
+				{
+					FileStamp diskStamp = GetFileStamp( FilePath );
+					long syncEpoch = Volatile.Read( ref _syncState.WriteEpoch );
+					if( !File.Exists( FilePath ) )
+					{
+						lock( _gate )
+						{
+							_values.Clear();
+							_dirtyChanges.Clear();
+							_writtenVersion = _stateVersion;
+						}
+						_lastDiskStamp = default;
+						_lastSyncEpoch = syncEpoch;
+						_unreadableFileProtected = false;
+						Interlocked.Exchange( ref _unreadableErrorRecorded, 0 );
+						ok = true;
+					}
+					else
+					{
+						(Dictionary<string, JsonElement>? values, Exception? readError, bool isCorruptJson) = ReadJsonObject( FilePath );
+						if( values is not null )
+						{
+							lock( _gate )
+							{
+								_values.Clear();
+								foreach( KeyValuePair<string, JsonElement> kv in values )
+									_values[ kv.Key ] = kv.Value;
+								_dirtyChanges.Clear();
+								_writtenVersion = _stateVersion;
+							}
+							_lastDiskStamp = diskStamp;
+							_lastSyncEpoch = syncEpoch;
+							_unreadableFileProtected = false;
+							Interlocked.Exchange( ref _unreadableErrorRecorded, 0 );
+							ok = true;
+						}
+						else
+						{
+							errorToNotify = RecordError(
+								$"Settings file '{FilePath}' could not be reloaded ({readError?.Message ?? "unreadable"}).",
+								readError );
+							if( isCorruptJson && !EnsureBackedUp( FilePath ) && File.Exists( FilePath ) )
+							{
+								_unreadableFileProtected = true;
+								HackLogger.Warn( "Settings", $"Protecting unreadable settings file '{FilePath}' from overwrite because no backup could be created." );
+							}
+						}
+					}
+				}
+				finally
+				{
+					ReleaseMutexSafe( crossProcessMutex, mutexOwned );
+				}
+			}
+		}
+		finally
+		{
+			_syncState.Gate.Release();
+		}
+
+		if( errorToNotify is not null )
+			ErrorOccurred?.Invoke( errorToNotify );
+		return ok;
+	}
+
 	public int ImportMissing( IEnumerable<KeyValuePair<string, object?>> values )
 	{
 		List<(string Key, JsonElement? Element)>? added = null;
@@ -340,7 +421,8 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 	}
 
 	private static bool EnsureBackedUp( string filePath )
-		=> AtomicFileStore.TryBackUp( filePath ) is not null || AtomicFileStore.HasBackup( filePath );
+		=> AtomicFileStore.TryBackUp( filePath, AtomicFileStore.UnreadableBackupSuffix, useUtcTimestamp: true ) is not null
+			|| AtomicFileStore.HasBackup( filePath, AtomicFileStore.UnreadableBackupSuffix );
 
 	private static FileStamp GetFileStamp( string filePath )
 	{
@@ -426,6 +508,10 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		{
 			mutex?.Dispose();
 			owned = false;
+			HackLogger.Warn(
+				"Settings",
+				$"Cross-process settings mutex unavailable for '{canonicalPath}'; falling back to in-process lock: {e.Message}",
+				e );
 			return null;
 		}
 	}

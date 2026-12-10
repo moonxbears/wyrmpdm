@@ -84,7 +84,10 @@ public sealed class CoreOperationCatalog : IOperationCatalog
 			"Loads the Odoo directory tree.",
 			OperationKind.Query,
 			PdmOperationCapabilities.ReadOnly | PdmOperationCapabilities.Idempotent | PdmOperationCapabilities.RequiresAuth | PdmOperationCapabilities.OpenWorld | PdmOperationCapabilities.SupportsProgress,
-			[ new( "includeEntryCounts", "boolean", "Include entry counts per node", Required: false, DefaultJson: "false" ) ],
+			[
+				new( "includeEntryCounts", "boolean", "Include entry counts per node", Required: false, DefaultJson: "false" ),
+				new( "includeDeleted", "boolean", "Include logically deleted directories", Required: false, DefaultJson: "false" ),
+			],
 			typeof( DirectoryTreeQuery ), typeof( DirectoryTreeNodeDto ) ),
 
 		new( "pdm.find_directories", "vault", "Find Directories",
@@ -117,6 +120,7 @@ public sealed class CoreOperationCatalog : IOperationCatalog
 			[
 				new( "entryId", "integer", "Odoo hp.entry ID", Required: true, Minimum: 1 ),
 				new( "versionId", "integer", "Optional specific hp.version ID" ),
+				new( "allVersions", "boolean", "Include properties across all versions instead of latest only", DefaultJson: "false" ),
 			],
 			typeof( EntryDetailQuery ), typeof( EntryDetailsBundleDto ) ),
 
@@ -127,8 +131,18 @@ public sealed class CoreOperationCatalog : IOperationCatalog
 			[
 				new( "namePattern", "string", "File name pattern" ),
 				new( "pathPattern", "string", "Server path pattern" ),
+				new( "extension", "string", "File extension filter" ),
+				new( "fileTypeId", "integer", "Optional hp.type ID" ),
+				new( "categoryId", "integer", "Optional hp.category ID" ),
+				new( "propertyName", "string", "Property name to filter on" ),
+				new( "propertyValue", "string", "Property value to match" ),
+				new( "propertyOperator", "string", "Odoo comparison operator", DefaultJson: "\"ilike\"" ),
+				new( "latestOnly", "boolean", "Search latest versions only", DefaultJson: "true" ),
+				new( "includeDeleted", "boolean", "Include logically deleted entries", DefaultJson: "false" ),
 				new( "limit", "integer", "Maximum rows", DefaultJson: "500", Minimum: 1, Maximum: 5000 ),
 				new( "offset", "integer", "Result offset", DefaultJson: "0", Minimum: 0 ),
+				new( "presentLocally", "boolean", "Filter results to files present in the local vault", DefaultJson: "false" ),
+				new( "allVersions", "boolean", "Match property predicates across all historical versions", DefaultJson: "false" ),
 			],
 			typeof( SearchEntriesQuery ), typeof( SearchResultsDto ) ),
 
@@ -178,6 +192,7 @@ public sealed class CoreOperationCatalog : IOperationCatalog
 				new( "directoryId", "integer", "Directory ID" ),
 				new( "entryIds", "integer[]", "Specific entry IDs" ),
 				new( "recursive", "boolean", "Include child folders", DefaultJson: "false" ),
+				new( "overwriteLocalModified", "boolean", "Overwrite locally modified files", DefaultJson: "false" ),
 			],
 			typeof( PlanGetLatestRequest ), typeof( GetLatestPlanDto ) ),
 
@@ -188,6 +203,7 @@ public sealed class CoreOperationCatalog : IOperationCatalog
 			[
 				new( "directoryId", "integer", "Directory ID" ),
 				new( "entryIds", "integer[]", "Specific entry IDs" ),
+				new( "recursive", "boolean", "Include child folders", DefaultJson: "false" ),
 				new( "overwriteLocalModified", "boolean", "Overwrite locally modified files", DefaultJson: "false" ),
 				new( "expectedPlanDigest", "string", "Optional SHA-256 plan digest" ),
 			],
@@ -223,6 +239,7 @@ public sealed class CoreOperationCatalog : IOperationCatalog
 			[
 				new( "entryIds", "integer[]", "Entry IDs", Required: true ),
 				new( "includeDependencies", "boolean", "Include dependencies", DefaultJson: "true" ),
+				new( "forceOtherMachine", "boolean", "Allow releasing checkouts locked on another workstation node", DefaultJson: "false" ),
 			],
 			typeof( PlanUnCheckoutRequest ), typeof( UnCheckoutPlanDto ) ),
 
@@ -235,6 +252,7 @@ public sealed class CoreOperationCatalog : IOperationCatalog
 				new( "includeDependencies", "boolean", "Include dependencies", DefaultJson: "true" ),
 				new( "revertLocalChanges", "boolean", "Revert locally modified files", DefaultJson: "false" ),
 				new( "expectedPlanDigest", "string", "Optional SHA-256 plan digest" ),
+				new( "forceOtherMachine", "boolean", "Allow releasing checkouts locked on another workstation node", DefaultJson: "false" ),
 			],
 			typeof( ExecuteUnCheckoutCommand ), typeof( UnCheckoutOutcomeDto ) ),
 
@@ -246,6 +264,8 @@ public sealed class CoreOperationCatalog : IOperationCatalog
 				new( "localPaths", "string[]", "Local paths to commit" ),
 				new( "entryIds", "integer[]", "Checked-out entry IDs" ),
 				new( "directoryId", "integer", "Directory ID" ),
+				new( "recursive", "boolean", "Include child folders", DefaultJson: "false" ),
+				new( "comment", "string", "Optional commit comment" ),
 			],
 			typeof( PlanCommitRequest ), typeof( CommitPlanDto ) ),
 
@@ -255,7 +275,11 @@ public sealed class CoreOperationCatalog : IOperationCatalog
 			PdmOperationCapabilities.RequiresAuth | PdmOperationCapabilities.RequiresWorkspaceLock | PdmOperationCapabilities.SupportsProgress | PdmOperationCapabilities.SupportsPause | PdmOperationCapabilities.OpenWorld,
 			[
 				new( "localPaths", "string[]", "Local paths to commit" ),
-				new( "skipBrokenDependencies", "boolean", "Continue when dependencies are broken", DefaultJson: "false" ),
+				new( "entryIds", "integer[]", "Checked-out entry IDs" ),
+				new( "directoryId", "integer", "Directory ID" ),
+				new( "recursive", "boolean", "Include child folders", DefaultJson: "false" ),
+				new( "comment", "string", "Optional commit comment" ),
+				new( "skipBrokenDependencies", "boolean", "Skip parent assemblies with broken dependencies instead of failing commit", DefaultJson: "false" ),
 				new( "expectedPlanDigest", "string", "Optional SHA-256 plan digest" ),
 			],
 			typeof( ExecuteCommitCommand ), typeof( CommitOutcomeDto ) ),
@@ -264,7 +288,10 @@ public sealed class CoreOperationCatalog : IOperationCatalog
 			"Validates entries eligible for soft deletion.",
 			OperationKind.Plan,
 			PdmOperationCapabilities.ReadOnly | PdmOperationCapabilities.Idempotent | PdmOperationCapabilities.RequiresAuth | PdmOperationCapabilities.OpenWorld,
-			[ new( "entryIds", "integer[]", "Entry IDs", Required: true ) ],
+			[
+				new( "entryIds", "integer[]", "Entry IDs", Required: true ),
+				new( "deleteUnmodifiedLocalFiles", "boolean", "Also delete unmodified local working copies", DefaultJson: "false" ),
+			],
 			typeof( PlanLogicalDeleteRequest ), typeof( DeletePlanDto ) ),
 
 		new( "pdm.execute_logical_delete", "workflow", "Execute Logical Delete",
@@ -274,26 +301,32 @@ public sealed class CoreOperationCatalog : IOperationCatalog
 			[
 				new( "entryIds", "integer[]", "Entry IDs", Required: true ),
 				new( "expectedPlanDigest", "string", "Optional SHA-256 plan digest" ),
+				new( "deleteUnmodifiedLocalFiles", "boolean", "Also delete unmodified local working copies", DefaultJson: "false" ),
 			],
 			typeof( ExecuteLogicalDeleteCommand ), typeof( DeleteOutcomeDto ) ),
 
 		new( "pdm.plan_restore_deleted", "workflow", "Plan Restore Deleted",
-			"Finds deleted entries that can be restored.",
+			"Finds deleted entries and directories that can be restored.",
 			OperationKind.Plan,
 			PdmOperationCapabilities.ReadOnly | PdmOperationCapabilities.Idempotent | PdmOperationCapabilities.RequiresAuth | PdmOperationCapabilities.OpenWorld,
 			[
 				new( "entryIds", "integer[]", "Entry IDs" ),
 				new( "directoryId", "integer", "Directory ID" ),
+				new( "recursive", "boolean", "Restore nested subdirectories and entries recursively", DefaultJson: "false" ),
+				new( "directoryIds", "integer[]", "Deleted directory IDs to restore" ),
 			],
 			typeof( PlanRestoreRequest ), typeof( RestorePlanDto ) ),
 
 		new( "pdm.execute_restore_deleted", "workflow", "Execute Restore Deleted",
-			"Restores logically deleted entries in Odoo.",
+			"Restores logically deleted entries and directories in Odoo.",
 			OperationKind.Mutation,
 			PdmOperationCapabilities.RequiresAuth | PdmOperationCapabilities.RequiresWorkspaceLock | PdmOperationCapabilities.OpenWorld,
 			[
 				new( "entryIds", "integer[]", "Entry IDs" ),
 				new( "directoryId", "integer", "Directory ID" ),
+				new( "recursive", "boolean", "Restore nested subdirectories and entries recursively", DefaultJson: "false" ),
+				new( "expectedPlanDigest", "string", "Optional SHA-256 plan digest" ),
+				new( "directoryIds", "integer[]", "Deleted directory IDs to restore" ),
 			],
 			typeof( ExecuteRestoreCommand ), typeof( RestoreOutcomeDto ) ),
 
@@ -333,6 +366,7 @@ public sealed class CoreOperationCatalog : IOperationCatalog
 				new( "versionIds", "integer[]", "Version IDs", Required: true ),
 				new( "target", "string", "WorkingFolder or TempFolder", AllowedValues: [ "WorkingFolder", "TempFolder" ] ),
 				new( "conflictResolution", "string", "Fail, Skip, or Overwrite", AllowedValues: [ "Fail", "Skip", "Overwrite" ] ),
+				new( "expectedPlanDigest", "string", "Optional SHA-256 plan digest" ),
 			],
 			typeof( ExecuteDownloadVersionsCommand ), typeof( DownloadOutcomeDto ) ),
 

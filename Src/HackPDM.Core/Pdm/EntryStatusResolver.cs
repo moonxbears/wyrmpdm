@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Primitives;
 
@@ -6,15 +8,26 @@ namespace HackPDM.Core.Pdm;
 /// <summary>Pure status resolution comparing remote Odoo metadata against local disk state.</summary>
 public static class EntryStatusResolver
 {
-
 	public static FileStatus ResolveRemote(
 		bool? deleted, int? checkoutUserId, int myUserId, object? latestChecksum,
 		string? localChecksum, DateTime? remoteDate, DateTime? localModified )
+		=> ResolveRemote(
+			deleted, checkoutUserId, myUserId, latestChecksum, localChecksum, remoteDate, localModified,
+			checkoutNodeId: null, myNodeId: null );
+
+	public static FileStatus ResolveRemote(
+		bool? deleted, int? checkoutUserId, int myUserId, object? latestChecksum,
+		string? localChecksum, DateTime? remoteDate, DateTime? localModified,
+		int? checkoutNodeId, int? myNodeId )
 	{
 		if( deleted is not false )
 			return FileStatus.Dt;
 		if( checkoutUserId is not ( null or 0 ) )
-			return checkoutUserId == myUserId ? FileStatus.Cm : FileStatus.Co;
+		{
+			if( checkoutUserId != myUserId || IsCheckedOutByMeOnOtherNode( checkoutUserId, myUserId, checkoutNodeId, myNodeId ) )
+				return FileStatus.Co;
+			return FileStatus.Cm;
+		}
 
 		return latestChecksum switch
 		{
@@ -26,13 +39,52 @@ public static class EntryStatusResolver
 		};
 	}
 
+	public static bool IsCheckedOutByMeOnOtherNode(
+		int? checkoutUserId, int myUserId, int? checkoutNodeId, int? myNodeId )
+		=> myUserId > 0
+			&& checkoutUserId == myUserId
+			&& checkoutNodeId is > 0
+			&& myNodeId is > 0
+			&& checkoutNodeId != myNodeId;
+
+	public static bool IsCheckedOutToCurrentWorkstation(
+		int? checkoutUserId, int myUserId, int? checkoutNodeId, int? myNodeId )
+		=> myUserId > 0
+			&& checkoutUserId == myUserId
+			&& !IsCheckedOutByMeOnOtherNode( checkoutUserId, myUserId, checkoutNodeId, myNodeId );
+
+	public static string FormatCheckoutDisplay(
+		string? checkoutUserName, int? checkoutUserId, int myUserId,
+		int? checkoutNodeId, string? checkoutNodeName, int? myNodeId )
+	{
+		if( IsCheckedOutByMeOnOtherNode( checkoutUserId, myUserId, checkoutNodeId, myNodeId ) )
+		{
+			string nodeLabel = !string.IsNullOrWhiteSpace( checkoutNodeName )
+				? checkoutNodeName.Trim()
+				: checkoutNodeId is int nid and > 0 ? $"node #{nid}" : "another machine";
+			return $"Checked out by you on {nodeLabel}";
+		}
+		return checkoutUserName ?? string.Empty;
+	}
+
 	public static FileStatus ResolveLocal( bool restrictTypes, bool filtered, bool knownType, bool ignored )
-		=> restrictTypes && ignored
+		=> ignored
 			? FileStatus.If
 			: ( restrictTypes || filtered ) && !knownType ? FileStatus.Ft : FileStatus.Lo;
 
 	public static bool IsFilteredName( string? name )
-		=> OdooDefaults.Instance?.Lookups.EntryFilterRegex is { } regex && regex.IsMatch( name ?? "" );
+	{
+		if( OdooDefaults.Instance?.Lookups.EntryFilterRegex is not { } regex )
+			return false;
+		try
+		{
+			return regex.IsMatch( name ?? "" );
+		}
+		catch( RegexMatchTimeoutException )
+		{
+			return false;
+		}
+	}
 }
 
 public enum EntryOpenTarget

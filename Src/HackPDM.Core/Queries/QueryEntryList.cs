@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
@@ -28,11 +26,32 @@ public interface IQueryEntryList
 
 public sealed class QueryEntryList : IQueryEntryList
 {
-	private const int MaxCachedChecksums = 10_000;
+	private const int DefaultMaxCachedChecksums = 10_000;
 	private static readonly int[] RetryDelaysMs = [ 200, 400, 800 ];
 
-	private readonly record struct CachedChecksum( long Length, long LastWriteUtcTicks, string Sha1 );
-	private readonly ConcurrentDictionary<string, CachedChecksum> _checksumCache = new( PwaPaths.PathComparer );
+	private sealed record ChecksumCacheEntry( string Path, long Length, long LastWriteUtcTicks, string Sha1 );
+
+	private readonly int _maxCachedChecksums;
+	private readonly Lock _checksumGate = new();
+	private readonly Dictionary<string, LinkedListNode<ChecksumCacheEntry>> _checksumCache;
+	private readonly LinkedList<ChecksumCacheEntry> _checksumOrder = new();
+
+	public QueryEntryList() : this( DefaultMaxCachedChecksums ) { }
+
+	internal QueryEntryList( int maxCachedChecksums )
+	{
+		_maxCachedChecksums = Math.Max( 1, maxCachedChecksums );
+		_checksumCache = new Dictionary<string, LinkedListNode<ChecksumCacheEntry>>( PwaPaths.PathComparer );
+	}
+
+	internal int ChecksumCacheCount
+	{
+		get
+		{
+			lock( _checksumGate )
+				return _checksumCache.Count;
+		}
+	}
 
 	public Task<EntryListResult> LoadAsync(
 		int? directoryId, string? treePath, bool includeDeleted, bool filterUnknownTypes, CancellationToken token )
@@ -68,7 +87,7 @@ public sealed class QueryEntryList : IQueryEntryList
 			: [];
 
 		progress?.Report( new EntryLoadProgress( "Preparing entry list…" ) );
-		return Shape( remote, resolvedLocals, localOnlyFiles, OdooDefaults.Instance, filterUnknownTypes );
+		return Shape( remote, resolvedLocals, localOnlyFiles, OdooDefaults.Instance, filterUnknownTypes, directoryId );
 	}
 
 	public async Task<EntryRow?> RefreshRowAsync(
@@ -79,14 +98,14 @@ public sealed class QueryEntryList : IQueryEntryList
 		HackFile? local = await ReadLocalFileWithRetryAsync( localPath, remote, token ).ConfigureAwait( false );
 		OdooDefaults defaults = OdooDefaults.Instance;
 		if( remote is not null )
-			return ShapeRemoteRow( remote, local, defaults );
-		return local is null ? null : ShapeLocalRow( local, filterUnknownTypes, defaults );
+			return ShapeRemoteRow( remote, local, defaults, existing?.DirectoryId );
+		return local is null ? null : ShapeLocalRow( local, filterUnknownTypes, defaults, existing?.DirectoryId );
 	}
 
 	/// <summary>Pure projection converting loaded remote entries and local files into display rows.</summary>
 	internal static EntryListResult Shape(
 		IReadOnlyList<RemoteEntryDto>? remote, HackFile?[]? resolvedLocals, IReadOnlyList<HackFile> localOnlyFiles,
-		OdooDefaults defaults, bool filterUnknownTypes )
+		OdooDefaults defaults, bool filterUnknownTypes, int? directoryId = null )
 	{
 		int remoteCount = remote?.Count ?? 0;
 		List<EntryRow> rows = new( remoteCount + localOnlyFiles.Count );
@@ -99,32 +118,46 @@ public sealed class QueryEntryList : IQueryEntryList
 				HackFile? local = resolvedLocals is not null && i < resolvedLocals.Length ? resolvedLocals[ i ] : null;
 				if( local is not null )
 					matchedCount++;
-				rows.Add( ShapeRemoteRow( remote[ i ], local, defaults ) );
+				rows.Add( ShapeRemoteRow( remote[ i ], local, defaults, directoryId ) );
 			}
 		}
 
 		for( int i = 0; i < localOnlyFiles.Count; i++ )
-			rows.Add( ShapeLocalRow( localOnlyFiles[ i ], filterUnknownTypes, defaults ) );
+			rows.Add( ShapeLocalRow( localOnlyFiles[ i ], filterUnknownTypes, defaults, directoryId ) );
 
 		return new EntryListResult( rows, remoteCount, localOnlyFiles.Count, matchedCount );
 	}
 
-	internal static EntryRow ShapeRemoteRow( RemoteEntryDto entry, HackFile? local, OdooDefaults defaults )
+	internal static EntryRow ShapeRemoteRow(
+		RemoteEntryDto entry, HackFile? local, OdooDefaults defaults, int? directoryId = null )
 	{
 		OdooLookupCache lookups = defaults.Lookups;
 		HpUser? checkout = entry.CheckoutUserId is int userId ? lookups.IdToUser.GetValueOrDefault( userId ) : null;
+		int? myNodeId = lookups.MyNode?.id;
+		int? checkoutNodeId = entry.CheckoutNodeId;
+		string? checkoutNodeName = !string.IsNullOrWhiteSpace( entry.CheckoutNodeName )
+			? entry.CheckoutNodeName
+			: checkoutNodeId is int nid ? lookups.HpNodes?.FirstOrDefault( n => n.id == nid )?.name : null;
+
 		object latestChecksum = (object?)ResolveRemoteChecksum( entry ) ?? false;
 		FileStatus status = EntryStatusResolver.ResolveRemote(
 			entry.Deleted, entry.CheckoutUserId, defaults.OdooId, latestChecksum,
-			local?.Checksum, entry.LatestDate ?? default, local?.ModifiedDate );
+			local?.Checksum, entry.LatestDate ?? default, local?.ModifiedDate,
+			checkoutNodeId, myNodeId );
+		bool isCheckedOutByMeOnOtherNode = !entry.Deleted
+			&& EntryStatusResolver.IsCheckedOutByMeOnOtherNode( entry.CheckoutUserId, defaults.OdooId, checkoutNodeId, myNodeId );
 
 		return new EntryRow
 		{
 			Id = entry.Id,
+			DirectoryId = directoryId,
 			Name = entry.Name,
 			Type = entry.Type,
 			Size = entry.Size,
 			Checkout = checkout,
+			CheckoutNodeId = checkoutNodeId,
+			CheckoutNodeName = checkoutNodeName,
+			IsCheckedOutByMeOnOtherNode = isCheckedOutByMeOnOtherNode,
 			ReprType = local?.Exists is true ? EntryReprType.Both : EntryReprType.Remote,
 			LatestReleaseId = entry.LatestReleaseId,
 			LatestId = entry.LatestVersionId,
@@ -138,25 +171,34 @@ public sealed class QueryEntryList : IQueryEntryList
 		};
 	}
 
-	internal static EntryRow ShapeLocalRow( HackFile file, bool filterUnknownTypes, OdooDefaults defaults )
+	internal static EntryRow ShapeLocalRow(
+		HackFile file, bool filterUnknownTypes, OdooDefaults defaults, int? directoryId = null )
 	{
 		OdooLookupCache lookups = defaults.Lookups;
 		string extension = file.TypeExt?.ToLowerInvariant() ?? "";
+		bool knownType = lookups.TryResolveType( file.Name, out HpType? resolvedType );
 		FileStatus status = EntryStatusResolver.ResolveLocal(
 			lookups.RestrictTypes is true, filterUnknownTypes,
-			lookups.ExtToType.ContainsKey( extension ), EntryStatusResolver.IsFilteredName( file.Name ) );
+			knownType, EntryStatusResolver.IsFilteredName( file.Name ) );
+		HpCategory? category = lookups.TryResolveCategory( file.Name, out HpCategory? resolvedCategory )
+			? resolvedCategory
+			: lookups.ExtToCat.GetValueOrDefault( extension );
+		string displayType = !string.IsNullOrWhiteSpace( resolvedType?.file_ext )
+			? resolvedType.file_ext.Trim().TrimStart( '.' )
+			: extension.TrimStart( '.' );
 
 		return new EntryRow
 		{
 			Id = null,
+			DirectoryId = directoryId,
 			Name = file.Name,
-			Type = extension.TrimStart( '.' ),
+			Type = displayType,
 			Size = file.FileSize,
 			LocalDate = file.ModifiedDate,
 			RemoteDate = null,
 			Status = status,
 			Checkout = null,
-			Category = lookups.ExtToCat.GetValueOrDefault( extension ),
+			Category = category,
 			FullName = file.FullPath,
 			LocalFile = file.Exists is true ? file.Info : null,
 			ReprType = EntryReprType.Local,
@@ -180,7 +222,31 @@ public sealed class QueryEntryList : IQueryEntryList
 			HackLogger.Error( "EntryList", $"Entries of directory {id} could not be read: {entries.Error}" );
 			throw new OdooException( $"Could not load directory entries: {entries.Error}" );
 		}
-		return entries.Value;
+
+		IReadOnlyList<RemoteEntryDto>? list = entries.Value;
+		if( list is not { Count: > 0 } )
+			return list;
+
+		int[] missingNodeIds = [ .. list
+			.Where( static e => e.CheckoutUserId is > 0 && e.CheckoutNodeId is null && e.Id > 0 )
+			.Select( static e => e.Id )
+			.Distinct() ];
+		if( missingNodeIds.Length == 0 )
+			return list;
+
+		Dictionary<int, (int? NodeId, string? NodeName)> nodesByEntry = await OdooVersionQueries
+			.FetchCheckoutNodesByEntryIdsAsync( missingNodeIds, token ).ConfigureAwait( false );
+		if( nodesByEntry.Count == 0 )
+			return list;
+
+		List<RemoteEntryDto> enriched = new( list.Count );
+		foreach( RemoteEntryDto item in list )
+		{
+			enriched.Add( nodesByEntry.TryGetValue( item.Id, out (int? NodeId, string? NodeName) node )
+				? item with { CheckoutNodeId = node.NodeId, CheckoutNodeName = node.NodeName }
+				: item );
+		}
+		return enriched;
 	}
 
 	private static bool TryFastChecksum( RemoteEntryDto? entry, long localLength, out string? checksum )
@@ -292,21 +358,53 @@ public sealed class QueryEntryList : IQueryEntryList
 		return hack;
 	}
 
-	private string? GetOrComputeChecksum( FileInfo fileInfo )
+	internal string? GetOrComputeChecksum( FileInfo fileInfo )
 	{
 		long length = fileInfo.Length;
 		long ticks = fileInfo.LastWriteTimeUtc.Ticks;
 		string path = fileInfo.FullName;
-		if( _checksumCache.TryGetValue( path, out CachedChecksum cached )
-			&& cached.Length == length && cached.LastWriteUtcTicks == ticks )
-			return cached.Sha1;
+
+		lock( _checksumGate )
+		{
+			if( _checksumCache.TryGetValue( path, out LinkedListNode<ChecksumCacheEntry>? node )
+				&& node.Value.Length == length
+				&& node.Value.LastWriteUtcTicks == ticks )
+			{
+				if( !ReferenceEquals( _checksumOrder.First, node ) )
+				{
+					_checksumOrder.Remove( node );
+					_checksumOrder.AddFirst( node );
+				}
+				return node.Value.Sha1;
+			}
+		}
 
 		string? sha1 = Checksums.OfFile( path );
 		if( sha1 is not null )
 		{
-			if( _checksumCache.Count >= MaxCachedChecksums )
-				_checksumCache.Clear();
-			_checksumCache[ path ] = new CachedChecksum( length, ticks, sha1 );
+			ChecksumCacheEntry entry = new( path, length, ticks, sha1 );
+			lock( _checksumGate )
+			{
+				if( _checksumCache.TryGetValue( path, out LinkedListNode<ChecksumCacheEntry>? existing ) )
+				{
+					existing.Value = entry;
+					if( !ReferenceEquals( _checksumOrder.First, existing ) )
+					{
+						_checksumOrder.Remove( existing );
+						_checksumOrder.AddFirst( existing );
+					}
+				}
+				else
+				{
+					LinkedListNode<ChecksumCacheEntry> fresh = _checksumOrder.AddFirst( entry );
+					_checksumCache[ path ] = fresh;
+					while( _checksumCache.Count > _maxCachedChecksums && _checksumOrder.Last is { } oldest )
+					{
+						_checksumOrder.RemoveLast();
+						_checksumCache.Remove( oldest.Value.Path );
+					}
+				}
+			}
 		}
 		return sha1;
 	}

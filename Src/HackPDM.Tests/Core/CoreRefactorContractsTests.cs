@@ -599,13 +599,13 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		[
 			new() { id = 0, prop_name = "Ignored", text_value = "skip" },
 			new() { id = 1, version_id = 101, sw_config_name = "Default", prop_name = "Material", text_value = "Steel" },
-			new() { id = 2, version_id = 102, sw_config_name = "", prop_name = "Mass", number_value = 2.5f },
+			new() { id = 2, version_id = 102, sw_config_name = "", prop_name = "Mass", number_value = 2.5d },
 		];
 		List<PropertiesRow> shapedProps = QueryEntryDetails.ShapeProperties( props );
 		Assert.Equal( 2, shapedProps.Count );
 		Assert.Equal( 102, shapedProps[ 0 ].Version );
 		Assert.Equal( PropertyType.Number, shapedProps[ 0 ].Type );
-		Assert.Equal( 2.5f, shapedProps[ 0 ].ValueData );
+		Assert.Equal( 2.5d, shapedProps[ 0 ].ValueData );
 		Assert.Equal( 101, shapedProps[ 1 ].Version );
 		Assert.Equal( PropertyType.Text, shapedProps[ 1 ].Type );
 		Assert.Equal( "Steel", shapedProps[ 1 ].ValueData );
@@ -652,5 +652,294 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		Assert.True( mineHistorical.IsEntryCheckedOutToCurrentUser );
 		Assert.False( otherHistorical.IsEntryCheckedOutToCurrentUser );
 		Assert.Null( alreadySet.IsEntryCheckedOutToCurrentUser );
+	}
+
+	[Fact]
+	public void PdmDtos_Order1TrailingFields_RoundTripThroughSourceGeneratedJson()
+	{
+		SessionStatusDto session = new(
+			IsAuthenticated: true, UserId: 42, Username: "alice", Database: "pdm", OdooUrl: "https://odoo.test",
+			NodeId: 7, NodeName: "WS-01", RootDirectoryId: 1, VaultRootPath: @"C:\vault", TempRootPath: @"C:\temp",
+			VersionMismatchMessage: null, IsPdmAdmin: true, CredentialStoreDegraded: true );
+		SessionStatusDto? sessionOut = JsonSerializer.Deserialize(
+			JsonSerializer.Serialize( session, PdmContractsJsonContext.Default.SessionStatusDto ),
+			PdmContractsJsonContext.Default.SessionStatusDto );
+		Assert.Equal( session, sessionOut );
+
+		FileTypeDto fileType = new( 5, "Creo Part", "prt", null, 2, false, TypeRegex: @"\.prt\.\d+$" );
+		FileTypeDto? fileTypeOut = JsonSerializer.Deserialize(
+			JsonSerializer.Serialize( fileType, PdmContractsJsonContext.Default.FileTypeDto ),
+			PdmContractsJsonContext.Default.FileTypeDto );
+		Assert.Equal( fileType, fileTypeOut );
+
+		DirectoryTreeQuery treeQuery = new( IncludeEntryCounts: true, IncludeDeleted: true );
+		DirectoryTreeQuery? treeQueryOut = JsonSerializer.Deserialize(
+			JsonSerializer.Serialize( treeQuery, PdmContractsJsonContext.Default.DirectoryTreeQuery ),
+			PdmContractsJsonContext.Default.DirectoryTreeQuery );
+		Assert.Equal( treeQuery, treeQueryOut );
+
+		DirectoryTreeNodeDto treeNode = new( 2, "OldDir", "root / OldDir", 1, 0, [], IsDeleted: true );
+		DirectoryTreeNodeDto? treeNodeOut = JsonSerializer.Deserialize(
+			JsonSerializer.Serialize( treeNode, PdmContractsJsonContext.Default.DirectoryTreeNodeDto ),
+			PdmContractsJsonContext.Default.DirectoryTreeNodeDto );
+		Assert.NotNull( treeNodeOut );
+		Assert.True( treeNodeOut!.IsDeleted );
+
+		EntryDto entry = new(
+			"part.sldprt", @"root\part.sldprt", "sldprt", "SolidWorks Part", "Parts", "alice",
+			@"C:\vault\part.sldprt", 10, 2, 100, 3, 512, "deadbeef", null, null, FileStatus.Co,
+			Deleted: false, LocalOnly: false, CheckedOutToCurrentUser: false, CheckoutNodeId: 77, CheckoutNodeName: "WS-CAD-02" );
+		EntryDto? entryOut = JsonSerializer.Deserialize(
+			JsonSerializer.Serialize( entry, PdmContractsJsonContext.Default.EntryDto ),
+			PdmContractsJsonContext.Default.EntryDto );
+		Assert.Equal( entry, entryOut );
+
+		EntryDetailQuery detailQuery = new( EntryId: 10, VersionId: 100, AllVersions: true );
+		EntryDetailQuery? detailQueryOut = JsonSerializer.Deserialize(
+			JsonSerializer.Serialize( detailQuery, PdmContractsJsonContext.Default.EntryDetailQuery ),
+			PdmContractsJsonContext.Default.EntryDetailQuery );
+		Assert.Equal( detailQuery, detailQueryOut );
+
+		SearchEntriesQuery searchQuery = new( NamePattern: "part", PresentLocally: true, AllVersions: true );
+		SearchEntriesQuery? searchQueryOut = JsonSerializer.Deserialize(
+			JsonSerializer.Serialize( searchQuery, PdmContractsJsonContext.Default.SearchEntriesQuery ),
+			PdmContractsJsonContext.Default.SearchEntriesQuery );
+		Assert.Equal( searchQuery, searchQueryOut );
+
+		PlanUnCheckoutRequest planUnco = new( [ 5 ], IncludeDependencies: true, ForceOtherMachine: true );
+		PlanUnCheckoutRequest? planUncoOut = JsonSerializer.Deserialize(
+			JsonSerializer.Serialize( planUnco, PdmContractsJsonContext.Default.PlanUnCheckoutRequest ),
+			PdmContractsJsonContext.Default.PlanUnCheckoutRequest );
+		Assert.True( planUncoOut!.ForceOtherMachine );
+
+		ExecuteUnCheckoutCommand execUnco = new( [ 5 ], IncludeDependencies: true, RevertLocalChanges: false, ExpectedPlanDigest: "abc", ForceOtherMachine: true );
+		ExecuteUnCheckoutCommand? execUncoOut = JsonSerializer.Deserialize(
+			JsonSerializer.Serialize( execUnco, PdmContractsJsonContext.Default.ExecuteUnCheckoutCommand ),
+			PdmContractsJsonContext.Default.ExecuteUnCheckoutCommand );
+		Assert.True( execUncoOut!.ForceOtherMachine );
+
+		UnCheckoutOutcomeDto uncoOutcome = new( [ 5 ], 1, 0, ItemErrors: null, FailedCount: 2 );
+		UnCheckoutOutcomeDto? uncoOutcomeOut = JsonSerializer.Deserialize(
+			JsonSerializer.Serialize( uncoOutcome, PdmContractsJsonContext.Default.UnCheckoutOutcomeDto ),
+			PdmContractsJsonContext.Default.UnCheckoutOutcomeDto );
+		Assert.Equal( 2, uncoOutcomeOut!.FailedCount );
+
+		PlanLogicalDeleteRequest planDel = new( [ 5 ], DeleteUnmodifiedLocalFiles: true );
+		PlanLogicalDeleteRequest? planDelOut = JsonSerializer.Deserialize(
+			JsonSerializer.Serialize( planDel, PdmContractsJsonContext.Default.PlanLogicalDeleteRequest ),
+			PdmContractsJsonContext.Default.PlanLogicalDeleteRequest );
+		Assert.True( planDelOut!.DeleteUnmodifiedLocalFiles );
+
+		ExecuteLogicalDeleteCommand execDel = new( [ 5 ], ExpectedPlanDigest: "def", DeleteUnmodifiedLocalFiles: true );
+		ExecuteLogicalDeleteCommand? execDelOut = JsonSerializer.Deserialize(
+			JsonSerializer.Serialize( execDel, PdmContractsJsonContext.Default.ExecuteLogicalDeleteCommand ),
+			PdmContractsJsonContext.Default.ExecuteLogicalDeleteCommand );
+		Assert.True( execDelOut!.DeleteUnmodifiedLocalFiles );
+
+		PlanRestoreRequest planRestore = new( EntryIds: [ 5 ], DirectoryId: 2, Recursive: true, DirectoryIds: [ 2, 3 ] );
+		PlanRestoreRequest? planRestoreOut = JsonSerializer.Deserialize(
+			JsonSerializer.Serialize( planRestore, PdmContractsJsonContext.Default.PlanRestoreRequest ),
+			PdmContractsJsonContext.Default.PlanRestoreRequest );
+		Assert.Equal<int>( [ 2, 3 ], planRestoreOut!.DirectoryIds! );
+
+		ExecuteRestoreCommand execRestore = new( EntryIds: [ 5 ], DirectoryId: 2, Recursive: true, ExpectedPlanDigest: "ghi", DirectoryIds: [ 2, 3 ] );
+		ExecuteRestoreCommand? execRestoreOut = JsonSerializer.Deserialize(
+			JsonSerializer.Serialize( execRestore, PdmContractsJsonContext.Default.ExecuteRestoreCommand ),
+			PdmContractsJsonContext.Default.ExecuteRestoreCommand );
+		Assert.Equal<int>( [ 2, 3 ], execRestoreOut!.DirectoryIds! );
+
+		RestoreOutcomeDto restoreOutcome = new( [ 5 ], 0, RestoredDirectoryIds: [ 2, 3 ], RestoredDirectoryCount: 2 );
+		RestoreOutcomeDto? restoreOutcomeOut = JsonSerializer.Deserialize(
+			JsonSerializer.Serialize( restoreOutcome, PdmContractsJsonContext.Default.RestoreOutcomeDto ),
+			PdmContractsJsonContext.Default.RestoreOutcomeDto );
+		Assert.Equal<int>( [ 2, 3 ], restoreOutcomeOut!.RestoredDirectoryIds! );
+		Assert.Equal( 2, restoreOutcomeOut.RestoredDirectoryCount );
+	}
+
+	[Fact]
+	public void OperationCatalog_ExposesOrder1Parameters_AndPreservesPlanDigestCapability()
+	{
+		CoreOperationCatalog catalog = CoreOperationCatalog.Instance;
+
+		Assert.True( catalog.TryGet( "pdm.directory_tree", out OperationDescriptor treeDesc ) );
+		Assert.Contains( treeDesc.Parameters, static p => p.Name == "includeDeleted" );
+
+		Assert.True( catalog.TryGet( "pdm.entry_details", out OperationDescriptor detailDesc ) );
+		Assert.Contains( detailDesc.Parameters, static p => p.Name == "allVersions" );
+
+		Assert.True( catalog.TryGet( "pdm.search_entries", out OperationDescriptor searchDesc ) );
+		Assert.Contains( searchDesc.Parameters, static p => p.Name == "presentLocally" );
+		Assert.Contains( searchDesc.Parameters, static p => p.Name == "allVersions" );
+
+		Assert.True( catalog.TryGet( "pdm.execute_uncheckout", out OperationDescriptor uncoDesc ) );
+		Assert.Contains( uncoDesc.Parameters, static p => p.Name == "forceOtherMachine" );
+
+		Assert.True( catalog.TryGet( "pdm.execute_logical_delete", out OperationDescriptor delDesc ) );
+		Assert.Contains( delDesc.Parameters, static p => p.Name == "deleteUnmodifiedLocalFiles" );
+
+		Assert.True( catalog.TryGet( "pdm.execute_restore_deleted", out OperationDescriptor restoreDesc ) );
+		Assert.Contains( restoreDesc.Parameters, static p => p.Name == "directoryIds" );
+		Assert.Contains( restoreDesc.Parameters, static p => p.Name == "expectedPlanDigest" );
+
+		Assert.True( catalog.TryGet( "pdm.execute_commit", out OperationDescriptor commitDesc ) );
+		Assert.Contains( commitDesc.Parameters, static p => p.Name == "comment" );
+		Assert.Contains( commitDesc.Parameters, static p => p.Name == "directoryId" );
+		Assert.Contains( commitDesc.Parameters, static p => p.Name == "recursive" );
+
+		Assert.True( catalog.TryGet( "pdm.execute_download_versions", out OperationDescriptor dlDesc ) );
+		Assert.Contains( dlDesc.Parameters, static p => p.Name == "expectedPlanDigest" );
+	}
+
+	[Fact]
+	public void OdooLookupCache_TryResolveType_MatchesTypeRegexMultiPartExtensions_AndFallsBackToExt()
+	{
+		HpCategory creoCat = new() { id = 11, name = "Creo" };
+		HpCategory swCat = new() { id = 12, name = "SolidWorks" };
+		HpType creoType = new() { id = 1, file_ext = "prt", type_regex = @"\.prt\.\d+$", cat_id = 11 };
+		HpType swType = new() { id = 2, file_ext = "sldprt", cat_id = 12 };
+		HpType invalidRegexType = new() { id = 3, file_ext = "step", type_regex = "[unclosed" };
+
+		OdooLookupCache cache = new()
+		{
+			HpTypes = [ creoType, swType, invalidRegexType ],
+			HpCategories = [ creoCat, swCat ],
+			IdToCategory = new() { [ 11 ] = creoCat, [ 12 ] = swCat },
+			ExtToType = new( StringComparer.OrdinalIgnoreCase ) { [ ".sldprt" ] = swType, [ ".step" ] = invalidRegexType },
+			ExtToCat = new( StringComparer.OrdinalIgnoreCase ) { [ ".sldprt" ] = swCat },
+		};
+
+		Assert.True( cache.TryResolveType( "bracket.prt.25", out HpType? resolvedCreo ) );
+		Assert.Same( creoType, resolvedCreo );
+		Assert.True( cache.TryResolveType( @"Projects\Sub\BRACKET.PRT.7", out HpType? resolvedNested ) );
+		Assert.Same( creoType, resolvedNested );
+		Assert.True( cache.TryResolveCategory( "bracket.prt.25", out HpCategory? resolvedCreoCat ) );
+		Assert.Same( creoCat, resolvedCreoCat );
+
+		Assert.True( cache.TryResolveType( "plate.SLDPRT", out HpType? resolvedSw ) );
+		Assert.Same( swType, resolvedSw );
+		Assert.True( cache.TryResolveType( "model.step", out HpType? resolvedStep ) );
+		Assert.Same( invalidRegexType, resolvedStep );
+		Assert.False( cache.TryResolveType( "unknown.xyz", out HpType? missing ) );
+		Assert.Null( missing );
+		Assert.False( cache.TryResolveType( null, out _ ) );
+
+		// Initializer-only cache (without pre-populated ExtToType) still resolves by HpTypes file_ext
+		OdooLookupCache initOnly = new() { HpTypes = [ new() { id = 9, file_ext = ".sldasm" } ] };
+		Assert.True( initOnly.TryResolveType( "asm.SLDASM", out HpType? initResolved ) );
+		Assert.Equal( 9, initResolved?.id );
+	}
+
+	[Fact]
+	public void OdooLookupCache_EnforceSandboxIsolation_DefaultsToEnabled_AndRespectsFalse()
+	{
+		Assert.True( OdooLookupCache.Empty.IsSandboxIsolationEnforced );
+		Assert.True( new OdooLookupCache { EnforceSandboxIsolation = null }.IsSandboxIsolationEnforced );
+		Assert.True( new OdooLookupCache { EnforceSandboxIsolation = true }.IsSandboxIsolationEnforced );
+		Assert.False( new OdooLookupCache { EnforceSandboxIsolation = false }.IsSandboxIsolationEnforced );
+	}
+
+	[Fact]
+	public void HpEntry_CanUnCheckOut_EnforcesWorkstationNodeLock_UnlessForceOtherMachine()
+	{
+		HpEntry sameNode = new() { id = 1, checkout_user = 7, checkout_node = new Many2One { id = 3, name = "MY-PC" } };
+		HpEntry otherNode = new() { id = 2, checkout_user = 7, checkout_node = new Many2One { id = 9, name = "OTHER-PC" } };
+		HpEntry noNode = new() { id = 3, checkout_user = 7, checkout_node = null };
+		HpEntry otherUser = new() { id = 4, checkout_user = 8, checkout_node = new Many2One { id = 3, name = "MY-PC" } };
+
+		Assert.False( sameNode.IsCheckedOutByUserOnOtherNode( userId: 7, nodeId: 3 ) );
+		Assert.True( sameNode.CanUnCheckOut( userId: 7, nodeId: 3, forceOtherMachine: false ) );
+
+		Assert.True( otherNode.IsCheckedOutByUserOnOtherNode( userId: 7, nodeId: 3 ) );
+		Assert.False( otherNode.CanUnCheckOut( userId: 7, nodeId: 3, forceOtherMachine: false ) );
+		Assert.True( otherNode.CanUnCheckOut( userId: 7, nodeId: 3, forceOtherMachine: true ) );
+
+		Assert.False( noNode.IsCheckedOutByUserOnOtherNode( userId: 7, nodeId: 3 ) );
+		Assert.True( noNode.CanUnCheckOut( userId: 7, nodeId: 3, forceOtherMachine: false ) );
+
+		Assert.False( otherUser.CanUnCheckOut( userId: 7, nodeId: 3, forceOtherMachine: true ) );
+	}
+
+	[Fact]
+	public void OdooDirectoryDtos_AndVersionQueries_MapCheckoutNodeAndDeletedState()
+	{
+		Dictionary<string, object?> row = new()
+		{
+			[ "id" ] = 10,
+			[ "type" ] = "sldprt",
+			[ "checkout" ] = 7,
+			[ "checkout_node" ] = new object[] { 77, "WS-CAD-02" },
+			[ "fullname" ] = "root / part.sldprt",
+			[ "size" ] = 1024L,
+			[ "latest" ] = 100,
+			[ "deleted" ] = false,
+		};
+		RemoteEntryDto parsed = RemoteEntryDto.FromRow( "part.sldprt", row );
+		Assert.Equal( 77, parsed.CheckoutNodeId );
+		Assert.Equal( "WS-CAD-02", parsed.CheckoutNodeName );
+
+		Dictionary<string, object?> altRow = new()
+		{
+			[ "id" ] = 11,
+			[ "checkout" ] = 7,
+			[ "checkout_node_id" ] = 88,
+			[ "checkout_node_name" ] = "WS-LAPTOP",
+		};
+		RemoteEntryDto parsedAlt = RemoteEntryDto.FromRow( "plate.sldprt", altRow );
+		Assert.Equal( 88, parsedAlt.CheckoutNodeId );
+		Assert.Equal( "WS-LAPTOP", parsedAlt.CheckoutNodeName );
+
+		SubdirectoryDto dir = SubdirectoryDto.FromRow( new Dictionary<string, object?>
+		{
+			[ "id" ] = 5,
+			[ "name" ] = "Archived",
+			[ "deleted" ] = true,
+		} );
+		Assert.True( dir.IsDeleted );
+
+		HpVersion sameNodeVer = new() { id = 1, entry_id = 10, checkout_user = null };
+		HpVersion otherNodeVer = new() { id = 2, entry_id = 20, checkout_user = null };
+		HpEntry[] entries =
+		[
+			new() { id = 10, checkout_user = 7, checkout_node = 3 },
+			new() { id = 20, checkout_user = 7, checkout_node = 9 },
+		];
+		OdooVersionQueries.ShapeCheckoutOwnership( [ sameNodeVer, otherNodeVer ], entries, currentUserId: 7, currentNodeId: 3 );
+		Assert.True( sameNodeVer.IsEntryCheckedOutToCurrentUser );
+		Assert.False( otherNodeVer.IsEntryCheckedOutToCurrentUser );
+	}
+
+	[Fact]
+	public void EntryRow_DirectoryId_AndOtherMachineCheckoutText_WorkAccurately()
+	{
+		RemoteEntryDto remote = new( "part.sldprt", Id: 100, "sldprt", 7, null, @"root\part.sldprt", 128, 200, null, "abc", null, Deleted: false, CheckoutNodeId: 9, CheckoutNodeName: "OTHER-PC" );
+		EntryRow row = new()
+		{
+			Id = 100,
+			DirectoryId = 42,
+			Remote = remote,
+			Checkout = new HpUser { id = 7, name = "Alice" },
+			CheckoutNodeId = 9,
+			CheckoutNodeName = "OTHER-PC",
+			IsCheckedOutByMeOnOtherNode = true,
+		};
+
+		IEntryFileSource source = row;
+		Assert.Equal( 100, source.EntryId );
+		Assert.Equal( 42, source.DirectoryId );
+		Assert.Equal( "Checked out by you on OTHER-PC", row.CheckoutText );
+
+		row.CheckoutNodeName = null;
+		Assert.Equal( "Checked out by you on node #9", row.CheckoutText );
+
+		row.IsCheckedOutByMeOnOtherNode = false;
+		Assert.Equal( "Alice", row.CheckoutText );
+	}
+
+	[Fact]
+	public void PdmEnums_RemovedDeadFileStatusDs_AndExposeSandboxSettingKey()
+	{
+		Assert.DoesNotContain( "Ds", Enum.GetNames<FileStatus>() );
+		Assert.Equal( 64, (ushort)HackResult.SandboxedDependency );
+		Assert.Equal( "enforce_sandbox_isolation", PdmConstants.EnforceSandboxIsolationKey );
 	}
 }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 
+using HackPDM.Core.Configuration;
 using HackPDM.Core.Contracts;
 using HackPDM.Infrastructure;
 using HackPDM.Presentation.Contracts;
@@ -86,7 +87,10 @@ internal static class UiLockCoordinator
 					popup.IsOpen = false;
 			}
 		}
-		catch { }
+		catch( Exception ex )
+		{
+			HackLogger.Debug( nameof( UiLockCoordinator ), $"Failed closing open popups: {ex.Message}", ex );
+		}
 	}
 
 	public static bool IsDescendantOf( DependencyObject? node, DependencyObject? ancestor )
@@ -190,7 +194,13 @@ internal static class UiLockCoordinator
 
 			ApplyLockVisuals( entry, window, isLocked, activeOperation );
 		}
-		catch { }
+		catch( Exception ex )
+		{
+			HackLogger.Warn(
+				nameof( UiLockCoordinator ),
+				$"Failed to apply UI lock state (locked={isLocked}) to '{entry.PresetKey ?? window.GetType().Name}': {ex.Message}",
+				ex );
+		}
 	}
 
 	private static void ApplyLockVisuals( TrackedWindow entry, Window window, bool isLocked, string? activeOperation )

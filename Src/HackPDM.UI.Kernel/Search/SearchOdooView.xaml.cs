@@ -4,9 +4,11 @@ using System.Threading.Tasks;
 
 using HackPDM.Controls;
 using HackPDM.Core.Configuration;
+using HackPDM.Core.Odoo;
 using HackPDM.Core.Services;
 using HackPDM.Infrastructure;
 using HackPDM.Presentation.Contracts;
+using HackPDM.Presentation.Search;
 using HackPDM.Shell;
 using HackPDM.UI.Kernel.Hosting;
 using HackPDM.Windowing;
@@ -285,8 +287,15 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 			PropertySection.SetGrid( compact ? 2 : 0, compact ? 0 : 2 );
 		}
 
-		CheckboxesPanel.Orientation = veryNarrow ? Orientation.Vertical : Orientation.Horizontal;
-		CheckboxesPanel.Spacing = compact ? ( veryNarrow ? 4 : 8 ) : 16;
+		Orientation checkboxOrientation = veryNarrow ? Orientation.Vertical : Orientation.Horizontal;
+		double checkboxSpacing = compact ? ( veryNarrow ? 4 : 8 ) : 16;
+		CheckboxesPanel.Orientation = checkboxOrientation;
+		CheckboxesPanel.Spacing = checkboxSpacing;
+		if( ScopeCheckboxesPanel is not null )
+		{
+			ScopeCheckboxesPanel.Orientation = checkboxOrientation;
+			ScopeCheckboxesPanel.Spacing = checkboxSpacing;
+		}
 	}
 
 	private void PropertySection_SizeChanged( object sender, SizeChangedEventArgs e )
@@ -382,4 +391,11 @@ public sealed partial class SearchOdooView : Page, IDockablePanel
 
 	private async void OdooSearchPropValue_KeyDown( object sender, KeyRoutedEventArgs e )
 		=> await PageHelpers.ExecuteOnEnterAsync( e, ViewModel.AddPropertyCommand, "Search", "Add property filter" );
+}
+
+/// <summary>Formats search <see cref="Operators"/> for display, distinguishing <see cref="Operators.Unset"/> from <see cref="Operators.Equal"/>.</summary>
+public sealed partial class SearchOperatorLabelConverter : OneWayConverter
+{
+	public override object? Convert( object? value, Type targetType, object? parameter, string language )
+		=> value is Operators op ? SearchRules.FormatOperatorLabel( op ) : string.Empty;
 }

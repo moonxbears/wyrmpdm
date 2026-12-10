@@ -217,7 +217,7 @@ public sealed class RpcAndWorkflowProductionTests
 	}
 
 	[Fact]
-	public async Task DownloadOperations_SupportsInlineZeroByteVersions_AndThrowsOnVaultChecksumRpcFailure()
+	public async Task DownloadOperations_SupportsInlineZeroByteVersions_AndHandlesVaultChecksumRpcFailureGracefully()
 	{
 		await using OdooTestHost host = OdooMock.Create()
 			.OnRows( HpVersion.ModelName, "read",
@@ -244,8 +244,14 @@ public sealed class RpcAndWorkflowProductionTests
 		Assert.True( ( File.GetAttributes( localPath ) & FileAttributes.ReadOnly ) != 0 );
 		File.SetAttributes( localPath, FileAttributes.Normal );
 		File.WriteAllText( localPath, "edited locally" );
-		await Assert.ThrowsAsync<OdooException>(
-			() => OpDownload.FilterVersionsToDownloadAsync( [ inlineEmpty ], CancellationToken.None, new() ) );
+		OpDownload.DownloadSummary conflictSummary = new();
+		List<HpVersion> readyAfterError = await OpDownload.FilterVersionsToDownloadAsync(
+			[ inlineEmpty ], CancellationToken.None, conflictSummary );
+		Assert.Empty( readyAfterError );
+		Assert.Single( conflictSummary.Failed );
+		Assert.Contains( 500, conflictSummary.FailedIds );
+		Assert.Single( conflictSummary.ItemErrors );
+		Assert.Equal( "edited locally", File.ReadAllText( localPath ) );
 	}
 
 	[Fact]
@@ -512,9 +518,9 @@ public sealed class RpcAndWorkflowProductionTests
 		OdooDefaults.Instance.Lookups = TestKit.PropCache( ( 1, "Mass", "number" ), ( 2, "Approved", "yesno" ) );
 
 		Assert.True( OdooDefaults.Instance.ExtToProp.ContainsKey( "MASS" ) );
-		Assert.Equal( PropertyType.Number, new HpVersionProperty { prop_id = 1, number_value = 0f, yesno_value = false }.GetValueType() );
-		Assert.Equal( PropertyType.Yesno, new HpVersionProperty { prop_id = 2, number_value = 0f, yesno_value = false }.GetValueType() );
-		Assert.Equal( PropertyType.Number, new HpVersionProperty { number_value = 0f }.GetValueType() );
+		Assert.Equal( PropertyType.Number, new HpVersionProperty { prop_id = 1, number_value = 0d, yesno_value = false }.GetValueType() );
+		Assert.Equal( PropertyType.Yesno, new HpVersionProperty { prop_id = 2, number_value = 0d, yesno_value = false }.GetValueType() );
+		Assert.Equal( PropertyType.Number, new HpVersionProperty { number_value = 0d }.GetValueType() );
 		Assert.Equal( PropertyType.Yesno, new HpVersionProperty { yesno_value = false }.GetValueType() );
 	}
 
@@ -623,7 +629,7 @@ public sealed class RpcAndWorkflowProductionTests
 		Assert.Equal( "Alice", Assert.Single( await details.GetHistoryAsync( entry ) ).ModUser?.name );
 		PropertiesRow prop = Assert.Single( await details.GetPropertiesAsync( entry ) );
 		Assert.Equal( PropertyType.Number, prop.Type );
-		Assert.Equal( 0f, prop.ValueData );
+		Assert.Equal( 0d, prop.ValueData );
 
 		DirectoryNode? root = await new QueryTree().LoadAsync();
 		Assert.NotNull( root );

@@ -1,6 +1,5 @@
 using System;
 using System.Diagnostics;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -55,7 +54,7 @@ internal static class HackUpdater
 				$"Recommended client update {serverUpdate.Version} available from server (current {ClientUpdate.CurrentText})." );
 			await PromptInstallAsync(
 				serverUpdate,
-				$"A newer version of HackPDM ({serverUpdate.Version}) is available (you are running {ClientUpdate.CurrentText}).\n\nDownload and install the update now?",
+				UpdateRules.FormatRecommendedUpdatePrompt( serverUpdate, ClientUpdate.CurrentText ),
 				"HackPDM Update Available",
 				MessageBoxIcon.Information,
 				token );
@@ -85,41 +84,53 @@ internal static class HackUpdater
 		if( !installer.Ok )
 		{
 			HackLogger.Error( LogCategory, $"Client update aborted: {installer.Error}" );
-			await dialogs.ShowMessageAsync( $"The update was not installed: {installer.Error}", "Update", MessageBoxButtons.OK, MessageBoxIcon.Warning );
-			return false;
-		}
-
-		string installerPath = installer.Value!;
-		HackLogger.Info( LogCategory, $"Verified update package ready at '{installerPath}'" );
-		bool started = await Task.Run( () => OperatingSystem.IsWindows()
-			? LaunchWindowsInstaller( installerPath )
-			: Shell.OpenFolder( Path.GetDirectoryName( installerPath )! ), token );
-
-		if( !started )
-		{
-			HackLogger.Warn( LogCategory, $"Could not launch verified update at '{installerPath}'" );
 			await dialogs.ShowMessageAsync(
-				$"The update was downloaded to {installerPath} but could not be opened; run it from there.",
+				UpdateRules.FormatDownloadFailedMessage( installer.Error, update.DownloadUrl ),
 				"Update",
 				MessageBoxButtons.OK,
 				MessageBoxIcon.Warning );
 			return false;
 		}
 
-		if( OperatingSystem.IsWindows() )
+		string installerPath = installer.Value!;
+		HackLogger.Info( LogCategory, $"Verified update package ready at '{installerPath}'" );
+		UpdateDownloadAction action = UpdateRules.GetDownloadAction( installerPath );
+
+		if( action == UpdateDownloadAction.LaunchWindowsInstaller )
 		{
+			bool started = await Task.Run( () => LaunchWindowsInstaller( installerPath ), token );
+			if( !started )
+			{
+				HackLogger.Warn( LogCategory, $"Could not launch verified update at '{installerPath}'" );
+				await dialogs.ShowMessageAsync(
+					UpdateRules.FormatLaunchFailedMessage( installerPath ),
+					"Update",
+					MessageBoxButtons.OK,
+					MessageBoxIcon.Warning );
+				return false;
+			}
+
 			HackLogger.Info( LogCategory, "Installer launched; exiting HackPDM for upgrade." );
 			await HackApp.ShutdownForUpdateAsync( CancellationToken.None );
 			Environment.Exit( 0 );
+			return true;
 		}
-		else
+
+		string? folderPath = UpdateRules.ResolveDownloadFolderPath( installerPath );
+		bool folderOpened = !string.IsNullOrWhiteSpace( folderPath )
+			&& await Task.Run( () => Shell.OpenFolder( folderPath ), token );
+		if( !folderOpened )
 		{
-			await dialogs.ShowMessageAsync(
-				$"The checked update is in {installerPath}. Close HackPDM and install it.",
-				"Update",
-				MessageBoxButtons.OK,
-				MessageBoxIcon.Information );
+			HackLogger.Warn(
+				LogCategory,
+				$"Could not open download folder '{folderPath ?? "(unresolved)"}' for verified archive '{installerPath}'." );
 		}
+
+		await dialogs.ShowMessageAsync(
+			UpdateRules.FormatManualExtractMessage( installerPath, folderOpened ),
+			"Update Downloaded",
+			MessageBoxButtons.OK,
+			folderOpened ? MessageBoxIcon.Information : MessageBoxIcon.Warning );
 		return true;
 	}
 
@@ -130,7 +141,7 @@ internal static class HackUpdater
 		return GetServerUpdateInfo( isMandatory: true ) is { } mandatoryUpdate
 			? PromptInstallAsync(
 				mandatoryUpdate,
-				$"{baseMsg}\n\nDownload and install the published version now?",
+				UpdateRules.FormatMandatoryUpdatePrompt( mandatoryUpdate, reason ),
 				title,
 				MessageBoxIcon.Warning,
 				token )
@@ -174,8 +185,9 @@ internal static class HackUpdater
 				return true;
 			}
 		}
-		catch
+		catch( Exception ex )
 		{
+			HackLogger.Warn( LogCategory, $"Direct Windows installer launch failed for '{path}': {ex.Message}", ex );
 		}
 		return Shell.OpenFile( path );
 	}

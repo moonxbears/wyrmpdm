@@ -1,3 +1,5 @@
+using HackPDM.Tests.Operations;
+
 namespace HackPDM.Tests.Core;
 
 public sealed class AdaptiveTransferTests
@@ -121,5 +123,67 @@ public sealed class AdaptiveTransferTests
 		tracker.EndTransfer();
 		clockMs = 49_000;
 		Assert.Equal( 30.0, tracker.CurrentMbps, precision: 2 );
+	}
+
+	[Fact]
+	public void Controller_UpdatesBothByteAndCountAxes_AndRecoversCountAfterSlowdown()
+	{
+		TransferThrottle controller = Throttle( maxBatch: 50 );
+		controller.RecordRpcSample( 50 * 10 * KiB, fileCount: 50, TimeSpan.FromSeconds( 6 ) );
+		int reducedCount = controller.CurrentBatchCount;
+		long initialBytes = controller.CurrentBatchBytes;
+		Assert.True( reducedCount < 50 );
+
+		// A fast batch hitting the reduced count cap while also carrying >=50% of byte budget
+		// must advance BOTH count and byte axes in the same sample.
+		controller.RecordRpcSample( 5 * MiB, fileCount: reducedCount, TimeSpan.FromMilliseconds( 400 ) );
+		Assert.True( controller.CurrentBatchCount > reducedCount );
+		Assert.True( controller.CurrentBatchBytes > initialBytes );
+
+		// Subsequent fast medium-file batches below count cap still allow count recovery.
+		int afterMixed = controller.CurrentBatchCount;
+		controller.RecordRpcSample( 6 * MiB, fileCount: 20, TimeSpan.FromMilliseconds( 250 ) );
+		Assert.True( controller.CurrentBatchCount > afterMixed );
+	}
+
+	[Fact]
+	public void Controller_FastSmallFileBatch_RecoversDepressedByteBudget()
+	{
+		TransferThrottle controller = Throttle( maxBatch: 50 );
+		FeedSamples( controller, 4, 5 * MiB, 2, TimeSpan.FromSeconds( 10 ) );
+		long depressedBytes = controller.CurrentBatchBytes;
+		Assert.True( depressedBytes < 2 * MiB );
+
+		// Fast count-dominated batch still proves higher throughput than the depressed byte EWMA.
+		controller.RecordRpcSample( 400 * KiB, fileCount: 50, TimeSpan.FromMilliseconds( 100 ) );
+		Assert.True( controller.CurrentBatchBytes > depressedBytes );
+	}
+}
+
+[Collection( SharedStateCollection.Name )]
+public sealed class ContentTransferRetryTests
+{
+	[Fact]
+	public async Task ContentTransfer_DownloadAsync_DoesNotStackRetriesWithOdooRpc()
+	{
+		int prevDelay = ContentTransfer.RetryDelayBaseMs;
+		int prevAttempts = ContentTransfer.MaxAttempts;
+		ContentTransfer.RetryDelayBaseMs = 0;
+		ContentTransfer.MaxAttempts = 3;
+		try
+		{
+			await using OdooTestHost host = new( _ => new MockHttpResponse( 503, "Service Unavailable", "busy" ) );
+			using MemoryStream destination = new();
+
+			Result<string> result = await ContentTransfer.DownloadAsync( 99, 1024, destination );
+
+			Assert.False( result.Ok );
+			Assert.Equal( 3, host.Calls.Count );
+		}
+		finally
+		{
+			ContentTransfer.RetryDelayBaseMs = prevDelay;
+			ContentTransfer.MaxAttempts = prevAttempts;
+		}
 	}
 }

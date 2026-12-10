@@ -1,5 +1,6 @@
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
+using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Primitives;
 using HackPDM.Core.SolidWorks;
@@ -7,19 +8,129 @@ using HackPDM.Core.SolidWorks.Format;
 
 namespace HackPDM.Core.Ops;
 
-/// <summary>Builds and stages entry, version, dependency relationship, and SolidWorks property records.</summary>
+/// <summary>Reference to either an existing <c>hp.directory</c> or an atomically staged <c>hp.record.staged</c> directory row.</summary>
+internal readonly record struct StagedDirectoryRef( int DirectoryId, bool IsStaged, bool IsSandboxed = false );
+
+/// <summary>Structured outcome for SolidWorks metadata/relationship staging validation.</summary>
+internal readonly record struct MetadataStageResult( bool Ok, HackResult FailureReason = HackResult.Clean, string? Error = null );
+
+/// <summary>Builds and stages directory, entry, version, dependency relationship, and SolidWorks property records.</summary>
 internal static class OpCommitStaging
 {
 	internal const string UploadSource = "__upload_source";
 	internal const string UploadChecksum = "__upload_sha1";
+	internal const string InternalDirStagedKey = "__internal__dir_staged";
+	internal const string DirStagedIdKey = "dir_staged_id";
+	internal const string InternalParentStagedKey = "__internal__parent_staged";
+	internal const string InternalParentExistingKey = "__internal__parent_existing";
+	internal const string ParentStagedIdKey = "parent_staged_id";
 
-	public static HpEntry? NewEntry( HackFile hack, int dirId, HpPDMCommit? commit = null )
+	internal static async Task<StagedDirectoryRef> StageMissingDirectoriesAsync(
+		IReadOnlyList<string> segments,
+		HpPDMCommit commit,
+		Dictionary<string, StagedDirectoryRef>? cache = null,
+		CancellationToken token = default,
+		OperationPauseController? pause = null )
+	{
+		List<string> path = [ PwaPaths.Root, .. segments ];
+		string fullKey = PrefixKey( path, path.Count - 1 );
+		if( TryGetCachedDirectory( cache, fullKey, out StagedDirectoryRef cachedFull ) )
+			return cachedFull;
+
+		int startIndex = 0;
+		StagedDirectoryRef parentRef = default;
+		bool haveParent = false;
+
+		if( cache is not null )
+		{
+			for( int i = path.Count - 2; i >= 0; i-- )
+			{
+				if( TryGetCachedDirectory( cache, PrefixKey( path, i ), out StagedDirectoryRef prefixRef ) && prefixRef.IsStaged )
+				{
+					parentRef = prefixRef;
+					startIndex = i + 1;
+					haveParent = true;
+					break;
+				}
+			}
+		}
+
+		if( !haveParent )
+		{
+			LastAvailableDirectory last = ( await OperationPauseController.RunScopedAsync(
+				pause, () => HpDirectory.LastAvailableDirectory( path, token ), token ).ConfigureAwait( false ) ).Unwrap();
+			int existingIndex = Math.Clamp( last.Index, 0, path.Count - 1 );
+			parentRef = new StagedDirectoryRef( last.DirectoryId, IsStaged: false );
+			CacheDirectory( cache, PrefixKey( path, existingIndex ), parentRef );
+			startIndex = existingIndex + 1;
+		}
+
+		if( startIndex >= path.Count )
+			return parentRef;
+
+		if( commit.id is not int commitId || commitId <= 0 )
+		{
+			HpDirectory[]? eager = await OperationPauseController.RunScopedAsync(
+				pause, () => HpDirectory.CreateNew( segments, token ), token ).ConfigureAwait( false );
+			HpDirectory lastDir = eager?.LastOrDefault()
+				?? throw new InvalidOperationException( $"{HpDirectory.ModelName} didn't create any records" );
+			StagedDirectoryRef eagerRef = new( lastDir.id ?? 0, IsStaged: false, IsSandboxed: lastDir.sandboxed is true );
+			CacheDirectory( cache, fullKey, eagerRef );
+			return eagerRef;
+		}
+
+		Many2One? defaultCategory = OdooDefaults.Instance.Lookups.HpCategories?.Any( static c => c.id == 1 ) is true ? 1 : null;
+		for( int i = startIndex; i < path.Count; i++ )
+		{
+			token.ThrowIfCancellationRequested();
+			string prefixKey = PrefixKey( path, i );
+			if( TryGetCachedDirectory( cache, prefixKey, out StagedDirectoryRef alreadyStaged ) )
+			{
+				parentRef = alreadyStaged;
+				continue;
+			}
+
+			HpDirectory missing = new()
+			{
+				name = path[ i ],
+				parent_id = parentRef.DirectoryId,
+				sandboxed = false,
+				deleted = false,
+				default_cat = defaultCategory,
+				commit_id = new Many2One { id = commitId },
+			};
+			HpRecordStaged stagedDir = missing.PreStageRec( false )
+				?? throw new InvalidOperationException( $"directory '{path[ i ]}' could not be prepared for staging" );
+			stagedDir.payload ??= [];
+			if( parentRef.IsStaged )
+			{
+				stagedDir.payload[ InternalParentStagedKey ] = true;
+				stagedDir.payload[ ParentStagedIdKey ] = parentRef.DirectoryId;
+			}
+			else
+			{
+				stagedDir.payload[ InternalParentExistingKey ] = true;
+			}
+
+			int stagedId = await OperationPauseController.RunScopedAsync(
+				pause, () => stagedDir.CreateAsync( token: token ), token ).ConfigureAwait( false );
+			if( stagedId <= 0 )
+				throw new InvalidOperationException( $"directory '{path[ i ]}' could not be staged: {stagedDir.LastError}" );
+
+			parentRef = new StagedDirectoryRef( stagedId, IsStaged: true );
+			CacheDirectory( cache, prefixKey, parentRef );
+		}
+
+		return parentRef;
+	}
+
+	public static HpEntry? NewEntry( HackFile hack, int dirId, HpPDMCommit? commit = null, bool isStagedDirectory = false )
 	{
 		HpType? type = TypeOf( hack, out bool restricted );
 		if( restricted )
 			return null;
 
-		return new HpEntry
+		HpEntry entry = new()
 		{
 			commit_id = new Many2One { id = commit?.id },
 			name = hack.Name,
@@ -30,6 +141,12 @@ internal static class OpCommitStaging
 			cat_id = type?.cat_id?.id,
 			type_id = type?.id,
 		};
+		if( isStagedDirectory )
+		{
+			entry.HashedValues[ InternalDirStagedKey ] = true;
+			entry.HashedValues[ DirStagedIdKey ] = dirId;
+		}
+		return entry;
 	}
 
 	public static async Task<HpEntry?> FindRemoteEntryAsync( HpEntry entry, CancellationToken token = default )
@@ -51,7 +168,13 @@ internal static class OpCommitStaging
 
 	public static async Task<HpRecordStaged?> StageEntryAsync( HpEntry entry, CancellationToken token = default )
 	{
-		HpRecordStaged? staged = await entry.StageRecAsync( false, token: token ).ConfigureAwait( false );
+		HpRecordStaged? staged = entry.PreStageRec( false );
+		if( staged is not null )
+		{
+			CopyStagedDirectoryMarkers( entry.HashedValues, staged.payload );
+			await staged.CreateAsync( token: token ).ConfigureAwait( false );
+			entry.LastError = staged.LastError;
+		}
 		entry.returnType = staged?.id is null or 0 ? EntryReturnType.Failed : EntryReturnType.Staged;
 		return staged;
 	}
@@ -59,7 +182,7 @@ internal static class OpCommitStaging
 	internal static HpVersion? PrepareVersion(
 		HackFile hack, HpEntry entry, int commitId, byte[]? preReadPreview = null, bool hasPreReadPreview = false )
 		=> NewVersion( hack, entry.id, entry.dir_id, entry.windows_complete_name,
-			(Many2One?)commitId, preReadPreview, hasPreReadPreview );
+			(Many2One?)commitId, preReadPreview, hasPreReadPreview, stagedDirMarkers: null );
 
 	internal static HpVersion? PrepareVersion(
 		HackFile hack, HpRecordStaged stagedEntry, byte[]? preReadPreview = null, bool hasPreReadPreview = false )
@@ -67,7 +190,7 @@ internal static class OpCommitStaging
 			hack, stagedEntry.id,
 			stagedEntry.payload?.GetValueOrDefault( nameof( HpEntry.dir_id ) ) as int?,
 			stagedEntry.payload?.GetValueOrDefault( nameof( HpEntry.windows_complete_name ) ) as string,
-			stagedEntry.commit_id, preReadPreview, hasPreReadPreview );
+			stagedEntry.commit_id, preReadPreview, hasPreReadPreview, stagedEntry.payload );
 
 	internal static async Task<HpRecordStaged?> StageVersionAsync(
 		HpVersion? version, bool existingEntry, Action<string>? reportError, Action<long>? onBytesUploaded,
@@ -103,6 +226,7 @@ internal static class OpCommitStaging
 			return null;
 		if( uploadId is { } id )
 			staged.payload![ "upload_id" ] = id;
+		CopyStagedDirectoryMarkers( version.HashedValues, staged.payload );
 
 		staged.CreateTimeoutMs = ContentTransfer.TimeoutMs( inlineBytes );
 		await OperationPauseController.RunScopedAsync( pause, () => staged.CreateAsync( token: token ), token )
@@ -119,48 +243,109 @@ internal static class OpCommitStaging
 		return null;
 	}
 
+	internal static MetadataStageResult ValidateSwMetadataRead( string? fileName, string? readError, bool ignoreReadErrors )
+	{
+		if( string.IsNullOrEmpty( readError ) )
+			return new MetadataStageResult( Ok: true );
+		if( ignoreReadErrors )
+			return new MetadataStageResult( Ok: true, Error: readError );
+		return new MetadataStageResult(
+			Ok: false,
+			FailureReason: HackResult.CorruptDepFile,
+			Error: $"{fileName}: SolidWorks metadata read failed ({readError}); aborting commit (pass ignoreReadErrors to override)." );
+	}
+
 	internal static async Task<bool> StageMetadataAsync(
 		HpRecordStaged version, List<string[]>? preReadDependencies, List<SwFileReader.SwProperty>? preReadProperties,
 		SwReferenceResolver? sharedResolver = null, CancellationToken token = default )
+		=> ( await StageMetadataDetailedAsync(
+			version, preReadDependencies, preReadProperties, sharedResolver, sandboxedDirectoryPaths: null, token )
+			.ConfigureAwait( false ) ).Ok;
+
+	internal static async Task<MetadataStageResult> StageMetadataDetailedAsync(
+		HpRecordStaged version,
+		List<string[]>? preReadDependencies,
+		List<SwFileReader.SwProperty>? preReadProperties,
+		SwReferenceResolver? sharedResolver = null,
+		IReadOnlyList<string>? sandboxedDirectoryPaths = null,
+		CancellationToken token = default )
 	{
 		token.ThrowIfCancellationRequested();
 		if( SolidWorksFileOf( version ) is not { } file )
-			return true;
+			return new MetadataStageResult( Ok: true );
 
-		List<HpRecordStaged>? rels = BuildRelationshipRows( version, file, preReadDependencies, sharedResolver, token );
-		if( rels is null )
-			return false;
+		(List<HpRecordStaged>? rels, MetadataStageResult relCheck) = BuildRelationshipRows(
+			version, file, preReadDependencies, sharedResolver, sandboxedDirectoryPaths, token );
+		if( !relCheck.Ok || rels is null )
+			return relCheck;
+
 		List<HpRecordStaged>? props = BuildPropertyRows( version, file, preReadProperties );
 		if( props is null )
-			return false;
+			return new MetadataStageResult( Ok: false, HackResult.CorruptDepFile, $"Unable to stage properties for '{Path.GetFileName( file )}'." );
 
 		if( rels.Count == 0 && props.Count == 0 )
-			return true;
+			return new MetadataStageResult( Ok: true );
 		List<HpRecordStaged> combined = rels.Count == 0 ? props : props.Count == 0 ? rels : [ .. rels, .. props ];
 		if( await HpRecordStaged.MultiCreateAsync( combined, token: token ).ConfigureAwait( false ) is { Ok: false } failed )
 		{
 			HackLogger.Error( nameof( OpCommitStaging ), $"Unable to stage relationships/properties: {failed.Error}" );
-			return false;
+			return new MetadataStageResult( Ok: false, HackResult.PropogatedFailure, $"Unable to stage relationships/properties: {failed.Error}" );
 		}
-		return true;
+		return new MetadataStageResult( Ok: true );
 	}
 
-	private static List<HpRecordStaged>? BuildRelationshipRows(
+	private static (List<HpRecordStaged>? Rows, MetadataStageResult Status) BuildRelationshipRows(
 		HpRecordStaged version, string file, List<string[]>? preReadDependencies,
-		SwReferenceResolver? sharedResolver, CancellationToken token )
+		SwReferenceResolver? sharedResolver, IReadOnlyList<string>? sandboxedDirectoryPaths, CancellationToken token )
 	{
 		try
 		{
 			SwReferenceResolver resolver = sharedResolver ?? new( HackDefaults.Instance?.PwaPathAbsolute );
-			List<SwDependencies.Reference> references = preReadDependencies is not null
-				? [ .. preReadDependencies.Select( dep =>
-					new SwDependencies.Reference( dep[ 1 ], resolver.Resolve( dep[ 1 ], file, token ) ) ) ]
-				: SwDependencies.Of( file, resolver, token );
-
-			return [ .. references.Select( reference =>
+			List<SwDependencies.Reference> references;
+			if( preReadDependencies is not null )
 			{
+				references = new List<SwDependencies.Reference>( preReadDependencies.Count );
+				for( int i = 0; i < preReadDependencies.Count; i++ )
+				{
+					token.ThrowIfCancellationRequested();
+					string stored = preReadDependencies[ i ][ 1 ];
+					SwReferenceResolution resolved = resolver.ResolveDetailed( stored, file, token );
+					references.Add( new SwDependencies.Reference( stored, resolved ) );
+				}
+			}
+			else
+			{
+				references = SwDependencies.Of( file, resolver, token );
+			}
+
+			bool enforceSandbox = OdooDefaults.Instance.Lookups.IsSandboxIsolationEnforced
+				&& sandboxedDirectoryPaths is { Count: > 0 };
+			List<HpRecordStaged> rows = new( references.Count );
+			foreach( SwDependencies.Reference reference in references )
+			{
+				token.ThrowIfCancellationRequested();
+				if( reference.IsAmbiguous
+					|| ( reference.Tier == ResolutionTier.VaultSearch && ( reference.Local is null || reference.SharedParentFolders < 1 ) ) )
+				{
+					string candidates = reference.AmbiguousCandidates is { Count: > 0 } c
+						? string.Join( ", ", c )
+						: "no shared parent folders";
+					string msg = $"AmbiguousReference: cannot stage unconfirmed Tier-4 reference '{reference.Stored}' in '{Path.GetFileName( file )}' ({candidates}).";
+					HackLogger.Warn( nameof( OpCommitStaging ), msg );
+					return ( null, new MetadataStageResult( Ok: false, HackResult.MissingDepFile, msg ) );
+				}
+
+				if( enforceSandbox
+					&& reference.Local is { Length: > 0 } localChild
+					&& DependencyScanner.IsSandboxedDependencyViolation( file, localChild, sandboxedDirectoryPaths ) )
+				{
+					string msg = $"SandboxedDependency: non-sandboxed '{Path.GetFileName( file )}' cannot reference sandboxed dependency '{Path.GetFileName( localChild )}'.";
+					HackLogger.Warn( nameof( OpCommitStaging ), msg );
+					return ( null, new MetadataStageResult( Ok: false, HackResult.SandboxedDependency, msg ) );
+				}
+
 				string path = reference.Local ?? reference.Stored;
-				return new HpRecordStaged
+				rows.Add( new HpRecordStaged
 				{
 					commit_id = version.commit_id,
 					committing_id = version.commit_id,
@@ -176,8 +361,9 @@ internal static class OpCommitStaging
 							[ "version_staged_id" ] = version.id,
 						},
 					},
-				};
-			} ) ];
+				} );
+			}
+			return ( rows, new MetadataStageResult( Ok: true ) );
 		}
 		catch( OperationCanceledException )
 		{
@@ -186,7 +372,7 @@ internal static class OpCommitStaging
 		catch( Exception e )
 		{
 			HackLogger.Error( nameof( OpCommitStaging ), $"Unable to create relationships: {e.Message}", e );
-			return null;
+			return ( null, new MetadataStageResult( Ok: false, HackResult.CorruptDepFile, $"Unable to create relationships: {e.Message}" ) );
 		}
 	}
 
@@ -202,7 +388,7 @@ internal static class OpCommitStaging
 				: ( SolidWorksUtil.DocMgr?.GetProperties( file ) ?? [] )
 					.Select( static p => ( p.Item1, p.Item2, p.Item3, (object?)p.Item4 ) );
 
-			foreach( var (config, name, type, value) in source )
+			foreach( (string config, string name, string type, object? value) in source )
 			{
 				if( HpVersionProperty.FromSwProperty( config, name, type, value, versionId, version.commit_id )
 					?.PreStageRec( false ) is { } staged )
@@ -220,7 +406,8 @@ internal static class OpCommitStaging
 
 	private static HpVersion? NewVersion(
 		HackFile hack, Many2One? entryId, Many2One? dirId, string? serverName,
-		Many2One? commit, byte[]? preReadPreview, bool hasPreReadPreview )
+		Many2One? commit, byte[]? preReadPreview, bool hasPreReadPreview,
+		Dictionary<string, object?>? stagedDirMarkers )
 	{
 		TypeOf( hack, out bool restricted );
 		if( restricted )
@@ -244,6 +431,7 @@ internal static class OpCommitStaging
 			commit_id = commit,
 			HashedValues = { [ nameof( HpVersion.windows_complete_name ) ] = serverName },
 		};
+		CopyStagedDirectoryMarkers( stagedDirMarkers, version.HashedValues );
 		if( uploadFrom is not null )
 		{
 			version.HashedValues[ UploadSource ] = uploadFrom;
@@ -251,6 +439,43 @@ internal static class OpCommitStaging
 				version.HashedValues[ UploadChecksum ] = sha1;
 		}
 		return version;
+	}
+
+	private static void CopyStagedDirectoryMarkers(
+		Dictionary<string, object?>? source, Dictionary<string, object?>? target )
+	{
+		if( source is null || target is null )
+			return;
+		if( source.TryGetValue( InternalDirStagedKey, out object? isStaged ) && isStaged is true )
+		{
+			target[ InternalDirStagedKey ] = true;
+			if( source.TryGetValue( DirStagedIdKey, out object? stagedId ) && stagedId is not null )
+				target[ DirStagedIdKey ] = stagedId;
+		}
+	}
+
+	private static string PrefixKey( List<string> path, int inclusiveEnd )
+		=> inclusiveEnd == 0 ? path[ 0 ] : string.Join( PwaPaths.NameSeparator, path.GetRange( 0, inclusiveEnd + 1 ) );
+
+	private static bool TryGetCachedDirectory(
+		Dictionary<string, StagedDirectoryRef>? cache, string key, out StagedDirectoryRef value )
+	{
+		if( cache is null )
+		{
+			value = default;
+			return false;
+		}
+		lock( cache )
+			return cache.TryGetValue( key, out value );
+	}
+
+	private static void CacheDirectory(
+		Dictionary<string, StagedDirectoryRef>? cache, string key, StagedDirectoryRef value )
+	{
+		if( cache is null )
+			return;
+		lock( cache )
+			cache[ key ] = value;
 	}
 
 	private static bool LargeFileOnDisk( HackFile hack )
@@ -272,7 +497,7 @@ internal static class OpCommitStaging
 		{
 			return File.ReadAllBytes( hack.FullPath ?? "" );
 		}
-		catch( Exception ex )
+		catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException )
 		{
 			HackLogger.Error( nameof( OpCommitStaging ), $"Failed reading '{hack.FullPath}': {ex.Message}", ex );
 			return null;
@@ -294,12 +519,12 @@ internal static class OpCommitStaging
 		}
 	}
 
-	private static HpType? TypeOf( HackFile hack, out bool restricted )
+	internal static HpType? TypeOf( HackFile hack, out bool restricted )
 	{
 		OdooLookupCache lookups = OdooDefaults.Instance.Lookups;
-		HpType? type = null;
-		bool known = hack.TypeExt is { Length: > 0 } ext && lookups.ExtToType.TryGetValue( ext, out type );
-		restricted = lookups.RestrictTypes is true && !known;
+		string? fileName = !string.IsNullOrEmpty( hack.Name ) ? hack.Name : hack.FullPath;
+		bool known = lookups.TryResolveType( fileName, out HpType? type );
+		restricted = lookups.RestrictTypes is true && !lookups.IsCurrentUserPdmAdmin && !known;
 		return type;
 	}
 

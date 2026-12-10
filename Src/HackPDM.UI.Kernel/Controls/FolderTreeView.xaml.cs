@@ -181,18 +181,22 @@ public sealed partial class FolderTreeView : UserControl
 		UiGuards.RunSuppressed( ref _suppressExpansionEvents, () =>
 		{
 			foreach( TreeViewNode root in FolderTree.RootNodes )
-				SetSubtreeExpanded( root, expanded );
+				SetSubtreeExpanded( root, expanded, keepRootOpen: !expanded );
 			AllExpandedChanged?.Invoke();
 			_decorator?.OnBranchStructureChanged( FolderTree, CurrentSelectedNode );
 		} );
 	}
 
-	private static void SetSubtreeExpanded( TreeViewNode node, bool expanded )
+	private static void SetSubtreeExpanded( TreeViewNode node, bool expanded, bool keepRootOpen )
 	{
-		node.IsExpanded = expanded;
-		node.LinkedData?.NotifyBranchChanged();
+		bool targetExpanded = ( keepRootOpen && node.Depth == 0 ) || expanded;
+		if( node.Children.Count > 0 && node.IsExpanded != targetExpanded )
+		{
+			node.IsExpanded = targetExpanded;
+			node.LinkedData?.NotifyBranchChanged();
+		}
 		foreach( TreeViewNode child in node.Children )
-			SetSubtreeExpanded( child, expanded );
+			SetSubtreeExpanded( child, expanded, keepRootOpen: false );
 	}
 
 	private void TreeViewItem_Loaded( object sender, RoutedEventArgs e )
@@ -200,21 +204,30 @@ public sealed partial class FolderTreeView : UserControl
 		if( sender is not TreeViewItem item )
 			return;
 
-		if( _decorator is not null )
-		{
-			TreeData? nodeData = item.DataContext as TreeData ?? FolderTree.NodeFromContainer( item )?.LinkedData;
-			if( nodeData is not null )
-			{
-				ContentPresenter? leadingHost = FindLeadingDecoratorHost( item );
-				if( leadingHost is not null && leadingHost.Content is null )
-				{
-					UIElement? leading = _decorator.CreateItemLeadingElement( nodeData );
-					SetSlot( leadingHost, leading );
-				}
-			}
-		}
-
+		RefreshItemDecorator( item );
 		ItemLoaded?.Invoke( item );
+	}
+
+	private void TreeViewItem_DataContextChanged( FrameworkElement sender, DataContextChangedEventArgs args )
+	{
+		if( sender is TreeViewItem item )
+			RefreshItemDecorator( item );
+	}
+
+	private void RefreshItemDecorator( TreeViewItem item )
+	{
+		if( _decorator is null )
+			return;
+		TreeData? nodeData = item.DataContext as TreeData ?? FolderTree.NodeFromContainer( item )?.LinkedData;
+		if( nodeData is null )
+			return;
+		ContentPresenter? leadingHost = FindLeadingDecoratorHost( item );
+		if( leadingHost is not null && !ReferenceEquals( leadingHost.Tag, nodeData ) )
+		{
+			leadingHost.Tag = nodeData;
+			UIElement? leading = _decorator.CreateItemLeadingElement( nodeData );
+			SetSlot( leadingHost, leading );
+		}
 	}
 
 	private static ContentPresenter? FindLeadingDecoratorHost( DependencyObject root )

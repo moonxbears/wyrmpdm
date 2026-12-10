@@ -91,7 +91,10 @@ public sealed class KernelModule : IFeatureModule
 		services.Ui.TryAdd<IDesktopShellService>( _ => new DesktopShellService() );
 		services.Ui.TryAdd<IFilePickerService>( _ => new FilePickerService() );
 		services.Ui.TryAdd<INavigationService>( _ => new NavigationService() );
-		services.Ui.TryAdd<ISettingsNavigationService>( sp => new SettingsNavigationService( sp.GetRequired<INavigationService>() ) );
+		services.Ui.TryAdd( _ => new SettingsSectionNavigationState() );
+		services.Ui.TryAdd<ISettingsNavigationService>( sp => new SettingsSectionNavigator(
+			sp.GetRequired<INavigationService>(),
+			sp.GetRequired<SettingsSectionNavigationState>() ) );
 		services.Ui.TryAdd<IDockablePanelService>( sp => new DockablePanelService(
 			sp.GetRequired<IUiConfigStore>(),
 			sp.Pdm.Session ) );
@@ -288,15 +291,6 @@ internal sealed class ClipboardService : IClipboardService
 internal sealed class DisplayScaleProvider : IDisplayScaleProvider
 {
 	public double GetCurrentDpiScale() => WindowHelper.GetCurrentDpiScale();
-}
-
-internal sealed class SettingsNavigationService( INavigationService navigation ) : ISettingsNavigationService
-{
-	public void OpenSettingsSection( string sectionKey )
-	{
-		ApplicationSettingsView.RequestInitialSection( sectionKey );
-		navigation.NavigateTo( NavPageId.Settings );
-	}
 }
 
 internal sealed class DefaultKernelThemeController : IThemeController

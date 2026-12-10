@@ -86,7 +86,7 @@ jobs:
             exit 1
           fi
           test "$(find publish/HackPDM-Lite/Assets/Icons -maxdepth 1 -type f -name '*.svg' | wc -l)" -eq 86
-          test "$(find publish/HackPDM-Lite/Assets/StatusIcons -maxdepth 1 -type f -name '*.svg' | wc -l)" -eq 10
+          test "$(find publish/HackPDM-Lite/Assets/StatusIcons -maxdepth 1 -type f -name '*.svg' | wc -l)" -eq 9
 
       - name: Add Linux desktop entry
         if: matrix.rid == 'linux-x64'

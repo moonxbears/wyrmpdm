@@ -83,7 +83,11 @@ public static class AtomicFileStore
 		}
 	}
 
-	public static string? TryBackUp( string filePath, string suffix = "unreadable", bool useUtcTimestamp = false )
+	public const string UnreadableBackupSuffix = "unreadable";
+	public const string CorruptUiConfigBackupSuffix = "uiconfig-corrupt";
+
+	public static string? TryBackUp(
+		string filePath, string suffix = UnreadableBackupSuffix, bool useUtcTimestamp = true )
 	{
 		try
 		{
@@ -102,7 +106,7 @@ public static class AtomicFileStore
 		}
 	}
 
-	public static bool HasBackup( string filePath, string suffix = "unreadable" )
+	public static bool HasBackup( string filePath, string suffix = UnreadableBackupSuffix )
 	{
 		try
 		{

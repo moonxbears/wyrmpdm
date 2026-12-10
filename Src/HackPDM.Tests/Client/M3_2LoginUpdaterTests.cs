@@ -215,4 +215,154 @@ public sealed class M3_2LoginUpdaterTests
 		Assert.Null( rejectionReason );
 		Assert.Null( info );
 	}
+
+	[Theory]
+	[InlineData( "https://example.com/HackPDM-Lite-1.3.0-win-x64-setup.exe", true, UpdateDownloadAction.LaunchWindowsInstaller )]
+	[InlineData( "https://example.com/HackPDM-Lite-1.3.0-linux-x64.tar.gz", false, UpdateDownloadAction.OpenArchiveFolderForManualInstall )]
+	[InlineData( "https://example.com/HackPDM-Lite-1.3.0-osx-arm64.tar.gz?token=abc", false, UpdateDownloadAction.OpenArchiveFolderForManualInstall )]
+	[InlineData( "https://example.com/HackPDM-Lite-1.3.0-linux-x64.tar.gz", true, UpdateDownloadAction.OpenArchiveFolderForManualInstall )]
+	[InlineData( "/tmp/updates/HackPDM-Lite-1.3.0-linux-x64.tgz", true, UpdateDownloadAction.OpenArchiveFolderForManualInstall )]
+	[InlineData( "https://example.com/HackPDM-Lite-1.3.0-win-x64-setup.exe", false, UpdateDownloadAction.OpenArchiveFolderForManualInstall )]
+	public void UpdateRules_GetDownloadAction_DistinguishesWindowsInstallerVsUnixArchive(
+		string packageUrlOrPath,
+		bool isWindows,
+		UpdateDownloadAction expected )
+	{
+		UpdateDownloadAction actual = UpdateRules.GetDownloadAction( packageUrlOrPath, isWindows );
+		Assert.Equal( expected, actual );
+	}
+
+	[Fact]
+	public void UpdateRules_FormatInstallButtonTextAndLockName_ArePlatformAware()
+	{
+		Assert.Equal(
+			"Download & Install 1.3.0",
+			UpdateRules.FormatInstallButtonText( "1.3.0", "https://example.com/setup.exe", isWindows: true ) );
+		Assert.Equal(
+			"Download & Install",
+			UpdateRules.FormatInstallButtonText( null, "https://example.com/setup.exe", isWindows: true ) );
+		Assert.Equal(
+			"Install Update",
+			UpdateRules.FormatOperationLockName( "https://example.com/setup.exe", isWindows: true ) );
+
+		string unixBtn = UpdateRules.FormatInstallButtonText( "1.3.0", "https://example.com/hackpdm-1.3.0-linux-x64.tar.gz", isWindows: false );
+		Assert.Equal( "Download Update 1.3.0", unixBtn );
+		Assert.DoesNotContain( "Install", unixBtn, StringComparison.OrdinalIgnoreCase );
+		Assert.Equal(
+			"Download Update",
+			UpdateRules.FormatInstallButtonText( null, "https://example.com/hackpdm-1.3.0-osx-arm64.tar.gz", isWindows: false ) );
+		Assert.Equal(
+			"Download Update",
+			UpdateRules.FormatOperationLockName( "https://example.com/hackpdm-1.3.0-linux-x64.tar.gz", isWindows: false ) );
+	}
+
+	[Fact]
+	public void UpdateRules_UnixPromptsAndManualExtractCopy_ExplainTarGzAndFolderOpen()
+	{
+		UpdateInfo unixUpdate = new(
+			"1.3.0",
+			"https://example.com/HackPDM-Lite-1.3.0-linux-x64.tar.gz",
+			ValidSha,
+			UpdateRules.DefaultReleaseNotesUrl,
+			"GitHub Releases",
+			IsMandatory: false );
+		UpdateInfo winUpdate = unixUpdate with { DownloadUrl = "https://example.com/HackPDM-Lite-1.3.0-win-x64-setup.exe" };
+
+		string winRecommended = UpdateRules.FormatRecommendedUpdatePrompt( winUpdate, "1.2.0", isWindows: true );
+		Assert.Contains( "Download and install", winRecommended, StringComparison.OrdinalIgnoreCase );
+
+		string unixRecommended = UpdateRules.FormatRecommendedUpdatePrompt( unixUpdate, "1.2.0", isWindows: false );
+		Assert.DoesNotContain( "Download and install", unixRecommended, StringComparison.OrdinalIgnoreCase );
+		Assert.Contains( ".tar.gz", unixRecommended, StringComparison.OrdinalIgnoreCase );
+		Assert.Contains( "download folder", unixRecommended, StringComparison.OrdinalIgnoreCase );
+
+		string unixMandatory = UpdateRules.FormatMandatoryUpdatePrompt( unixUpdate, "Requires >=1.3.0", isWindows: false );
+		Assert.Contains( "Requires >=1.3.0", unixMandatory, StringComparison.Ordinal );
+		Assert.Contains( ".tar.gz", unixMandatory, StringComparison.OrdinalIgnoreCase );
+		Assert.DoesNotContain( "Download and install", unixMandatory, StringComparison.OrdinalIgnoreCase );
+
+		const string archivePath = "/tmp/hackpdm-updates/HackPDM-Lite-1.3.0-linux-x64.tar.gz";
+		string openedMsg = UpdateRules.FormatManualExtractMessage( archivePath, folderOpened: true );
+		Assert.Contains( "HackPDM-Lite-1.3.0-linux-x64.tar.gz", openedMsg, StringComparison.Ordinal );
+		Assert.Contains( archivePath, openedMsg, StringComparison.Ordinal );
+		Assert.Contains( "download folder has been opened", openedMsg, StringComparison.OrdinalIgnoreCase );
+		Assert.Contains( "Close HackPDM", openedMsg, StringComparison.Ordinal );
+		Assert.Contains( ".tar.gz", openedMsg, StringComparison.OrdinalIgnoreCase );
+
+		string fallbackMsg = UpdateRules.FormatManualExtractMessage( archivePath, folderOpened: false );
+		Assert.Contains( "/tmp/hackpdm-updates", fallbackMsg, StringComparison.Ordinal );
+		Assert.Contains( "Could not open the download folder", fallbackMsg, StringComparison.OrdinalIgnoreCase );
+		Assert.Contains( ".tar.gz", fallbackMsg, StringComparison.OrdinalIgnoreCase );
+
+		string unixStatusOk = UpdateRules.FormatPostUpdateStatus( true, unixUpdate.DownloadUrl, isWindows: false );
+		Assert.Contains( ".tar.gz", unixStatusOk, StringComparison.OrdinalIgnoreCase );
+		Assert.Equal( "Update archive was not downloaded.", UpdateRules.FormatPostUpdateStatus( false, unixUpdate.DownloadUrl, isWindows: false ) );
+		Assert.Equal( "Update package downloaded.", UpdateRules.FormatPostUpdateStatus( true, winUpdate.DownloadUrl, isWindows: true ) );
+		Assert.Equal( "Update was not installed.", UpdateRules.FormatPostUpdateStatus( false, winUpdate.DownloadUrl, isWindows: true ) );
+
+		Assert.Equal( string.Empty, UpdateRules.FormatPlatformUpdateHint( isWindows: true ) );
+		Assert.Contains( ".tar.gz", UpdateRules.FormatPlatformUpdateHint( isWindows: false ), StringComparison.OrdinalIgnoreCase );
+	}
+
+	[Theory]
+	[InlineData( "/tmp/hackpdm/HackPDM-Lite-1.3.0-linux-x64.tar.gz", "/tmp/hackpdm" )]
+	[InlineData( "/HackPDM-Lite-1.3.0-linux-x64.tar.gz", "/" )]
+	[InlineData( @"C:\Users\dev\AppData\Local\Temp\HackPDM\setup.exe", @"C:\Users\dev\AppData\Local\Temp\HackPDM" )]
+	[InlineData( "archive.tar.gz", null )]
+	[InlineData( "   ", null )]
+	[InlineData( null, null )]
+	public void UpdateRules_ResolveDownloadFolderPath_HandlesWindowsAndPosixPaths( string? packagePath, string? expectedFolder )
+	{
+		string? actual = UpdateRules.ResolveDownloadFolderPath( packagePath );
+		Assert.Equal( expectedFolder, actual );
+	}
+
+	[Theory]
+	[InlineData( "https://github.com/moonxbears/wyrmpdm/releases/tag/v1.3.0", true )]
+	[InlineData( "http://intranet.local/releases/v1.3.0", true )]
+	[InlineData( "file:///C:/Windows/System32/calc.exe", false )]
+	[InlineData( @"\\evil\share\run.exe", false )]
+	[InlineData( "javascript:alert(1)", false )]
+	[InlineData( "ms-msdt:/id", false )]
+	[InlineData( "cmd.exe", false )]
+	[InlineData( "", false )]
+	[InlineData( null, false )]
+	public void UpdateRules_TryNormalizeHttpUrl_AllowsStrictlyHttpAndHttps( string? raw, bool expectedAllowed )
+	{
+		bool ok = UpdateRules.TryNormalizeHttpUrl( raw, out string? safeUrl );
+		Assert.Equal( expectedAllowed, ok );
+		if( expectedAllowed )
+			Assert.NotNull( safeUrl );
+		else
+			Assert.Null( safeUrl );
+	}
+
+	[Fact]
+	public void ResolveServerUpdateInfo_DropsNonHttpReleaseNotesUrlFromManifest()
+	{
+		const string manifestJson = $$"""
+			{
+			  "required_version": ">=1.0.0",
+			  "release_notes_url": "file:///C:/Windows/System32/calc.exe",
+			  "editions": {
+			    "lite": {
+			      "latest_version": "1.3.0",
+			      "packages": {
+			        "linux-x64": { "url": "https://example.com/lite-linux-1.3.0.tar.gz", "sha256": "{{ValidSha}}" }
+			      }
+			    }
+			  }
+			}
+			""";
+
+		UpdateInfo? info = UpdateRules.ResolveServerUpdateInfo(
+			new Version( 1, 1, 0 ), requiredRequirement: null,
+			latestVersion: null, downloadUrl: null, rawSha256: null,
+			clientReleasesJson: manifestJson, isMandatory: false, out string? rejectionReason,
+			edition: "lite", runtimeIdentifier: "linux-x64", allowLegacyScalarFallback: false, isWindows: false );
+
+		Assert.Null( rejectionReason );
+		Assert.NotNull( info );
+		Assert.Equal( UpdateRules.DefaultReleaseNotesUrl, info.ReleaseNotesUrl );
+	}
 }

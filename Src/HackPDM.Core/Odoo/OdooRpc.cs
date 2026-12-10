@@ -69,7 +69,8 @@ internal static class OdooRpc
 		IReadOnlyList<object?> args,
 		Func<JsonElement, Result<T>> parse,
 		int? timeoutMs = null,
-		CancellationToken token = default )
+		CancellationToken token = default,
+		bool retryTransient = true )
 	{
 		OdooConnectionSettings conn = Settings.Connection;
 		if( OdooEndpoint.InsecureReason( conn.OdooUrl, allowPlainHttp: !conn.OdooUseHttps ) is { } insecure )
@@ -80,7 +81,7 @@ internal static class OdooRpc
 			Params = new() { Service = service, Method = method, Args = [ .. args.Select( OdooValues.ToRpc ) ] },
 		};
 
-		int maxAttempts = IsIdempotentCall( service, method, args ) ? 3 : 1;
+		int maxAttempts = retryTransient && IsIdempotentCall( service, method, args ) ? 3 : 1;
 		for( int attempt = 1; attempt <= maxAttempts; attempt++ )
 		{
 			try
@@ -116,8 +117,9 @@ internal static class OdooRpc
 		string method,
 		IReadOnlyList<object?> args,
 		int? timeoutMs = null,
-		CancellationToken token = default )
-		=> ExecuteAndParseAsync( model, method, args, Convert<T>, timeoutMs, token );
+		CancellationToken token = default,
+		bool retryTransient = true )
+		=> ExecuteAndParseAsync( model, method, args, Convert<T>, timeoutMs, token, retryTransient );
 
 	internal static Task<Result<T>> ExecuteAndParseAsync<T>(
 		string model,
@@ -125,7 +127,8 @@ internal static class OdooRpc
 		IReadOnlyList<object?> args,
 		Func<JsonElement, Result<T>> parse,
 		int? timeoutMs = null,
-		CancellationToken token = default )
+		CancellationToken token = default,
+		bool retryTransient = true )
 	{
 		OdooConnectionSettings conn = Settings.Connection;
 		return CallAndParseAsync(
@@ -134,7 +137,8 @@ internal static class OdooRpc
 			[ conn.OdooDb, Settings.OdooId, conn.OdooPass, model, method, .. args ],
 			parse,
 			timeoutMs,
-			token );
+			token,
+			retryTransient );
 	}
 
 	public static async Task<Result<int>> LoginAsync( int? timeoutMs = null, CancellationToken token = default )
@@ -202,9 +206,9 @@ internal static class OdooRpc
 		return chunk;
 	}
 
-	/// <summary>How many chunked lookups run at once: the server's concurrency setting, kept between 2 and 4.</summary>
+	/// <summary>How many chunked lookups run at once: the server's concurrency setting, kept between 1 and 4.</summary>
 	public static int ChunkParallelism
-		=> Math.Clamp( OdooDefaults.Instance?.Lookups.ConcurrencySize ?? OdooLookupCache.DefaultConcurrency, 2, 4 );
+		=> Math.Clamp( OdooDefaults.Instance?.Lookups.ConcurrencySize ?? OdooLookupCache.DefaultConcurrency, 1, 4 );
 
 	/// <summary>
 	/// Fetches <paramref name="items"/> in chunks of at most <paramref name="chunkSize"/> and returns one page per chunk, in order.
@@ -304,11 +308,16 @@ internal static class OdooRpc
 			? ValueTask.FromResult( Result<bool>.Success( true ) )
 			: new( ExecuteAsync<bool>( model, "unlink", [ ids ], timeoutMs, token ) );
 
-	public static Task<Result<int>> CreateCommitAsync( int? timeoutMs = null, CancellationToken token = default )
+	public static Task<Result<int>> CreateCommitAsync(
+		int? timeoutMs = null,
+		CancellationToken token = default,
+		string? comment = null )
 	{
-		Dictionary<string, object?> values = Settings.Lookups.MyNode?.id is int nodeId and > 0
-			? new Dictionary<string, object?> { [ nameof( HpPDMCommit.node_by ) ] = nodeId }
-			: [];
+		Dictionary<string, object?> values = [];
+		if( Settings.Lookups.MyNode?.id is int nodeId and > 0 )
+			values[ nameof( HpPDMCommit.node_by ) ] = nodeId;
+		if( !string.IsNullOrWhiteSpace( comment ) )
+			values[ nameof( HpPDMCommit.name ) ] = comment.Trim();
 		return CreateAsync( HpPDMCommit.ModelName, values, timeoutMs, token );
 	}
 

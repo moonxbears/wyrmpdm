@@ -11,7 +11,7 @@ public sealed class HpVersionProperty : HpRecord<HpVersionProperty>, IOdooModel<
 		OdooField<HpVersionProperty>.String( nameof( prop_name ), static ( r, v ) => r.prop_name = v, static r => r.prop_name ),
 		OdooField<HpVersionProperty>.String( nameof( sw_config_name ), static ( r, v ) => r.sw_config_name = v, static r => r.sw_config_name ),
 		OdooField<HpVersionProperty>.String( nameof( text_value ), static ( r, v ) => r.text_value = v, static r => r.text_value ),
-		OdooField<HpVersionProperty>.Float( nameof( number_value ), static ( r, v ) => r.number_value = v, static r => r.number_value ),
+		OdooField<HpVersionProperty>.Double( nameof( number_value ), static ( r, v ) => r.number_value = v, static r => r.number_value ),
 		OdooField<HpVersionProperty>.Bool( nameof( yesno_value ), static ( r, v ) => r.yesno_value = v, static r => r.yesno_value ),
 		OdooField<HpVersionProperty>.DateTime( nameof( date_value ), static ( r, v ) => r.date_value = v, static r => r.date_value ),
 		OdooField<HpVersionProperty>.Many2One( nameof( version_id ), static ( r, v ) => r.version_id = v, static r => r.version_id ),
@@ -21,7 +21,7 @@ public sealed class HpVersionProperty : HpRecord<HpVersionProperty>, IOdooModel<
 	public string? prop_name { get; set; }
 	public string? sw_config_name { get; set; }
 	public string? text_value { get; set; }
-	public float? number_value { get; set; }
+	public double? number_value { get; set; }
 	public bool? yesno_value { get; set; }
 	public DateTime? date_value { get; set; }
 	public Many2One? version_id { get; set; }
@@ -49,7 +49,7 @@ public sealed class HpVersionProperty : HpRecord<HpVersionProperty>, IOdooModel<
 			return PropertyType.Text;
 		if( date_value is not null )
 			return PropertyType.Date;
-		if( number_value is not null and not 0f )
+		if( number_value is not null and not 0d )
 			return PropertyType.Number;
 		if( yesno_value is true )
 			return PropertyType.Yesno;
@@ -103,11 +103,24 @@ public sealed class HpVersionProperty : HpRecord<HpVersionProperty>, IOdooModel<
 					property.yesno_value = parsedBool;
 				break;
 			case "number":
-				if( value is float f )
-					property.number_value = f;
+				if( value is double d )
+				{
+					if( double.IsFinite( d ) )
+						property.number_value = d;
+				}
+				else if( value is float f )
+				{
+					if( float.IsFinite( f ) )
+						property.number_value = f;
+				}
 				else if( value is IConvertible )
 				{
-					try { property.number_value = Convert.ToSingle( value, CultureInfo.InvariantCulture ); }
+					try
+					{
+						double converted = Convert.ToDouble( value, CultureInfo.InvariantCulture );
+						if( double.IsFinite( converted ) )
+							property.number_value = converted;
+					}
 					catch( Exception e ) when( e is FormatException or OverflowException or InvalidCastException ) { }
 				}
 				break;

@@ -43,6 +43,9 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 	[ObservableProperty] public partial string OdooUser { get; set; } = string.Empty;
 	[ObservableProperty] public partial string OdooPass { get; set; } = string.Empty;
 	[ObservableProperty] public partial bool OdooUseHttps { get; set; }
+	[ObservableProperty] public partial bool IsKeyringDegraded { get; set; }
+	[ObservableProperty] public partial string KeyringWarningTitle { get; set; } = string.Empty;
+	[ObservableProperty] public partial string KeyringWarningMessage { get; set; } = string.Empty;
 
 	partial void OnOdooUserChanged( string value ) => _userDirty |= !_loadingCredentials;
 	partial void OnOdooPassChanged( string value ) => _passDirty |= !_loadingCredentials;
@@ -68,6 +71,17 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 		OdooPort = d.OdooPort ?? "";
 		OdooDb = d.OdooDb ?? "";
 		OdooUseHttps = d.OdooUseHttps;
+		RefreshKeyringWarning();
+	}
+
+	public void RefreshKeyringWarning()
+	{
+		bool degraded = _session?.CredentialStoreDegraded ?? CrossPlatformCredentialManager.IsDegraded;
+		string? detail = _session?.CredentialStoreDegradedWarning ?? CrossPlatformCredentialManager.DegradedWarning;
+		KeyringWarningBanner banner = ProfileStatusRules.BuildKeyringWarning( degraded, detail );
+		IsKeyringDegraded = banner.IsVisible;
+		KeyringWarningTitle = banner.Title;
+		KeyringWarningMessage = banner.Message;
 	}
 
 	protected override void OnOperationLockChanged() => SubmitCommand.NotifyCanExecuteChanged();
@@ -102,6 +116,7 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 				if( !_passDirty && string.IsNullOrEmpty( OdooPass ) )
 					OdooPass = pass;
 			} );
+			RefreshKeyringWarning();
 		}
 		catch( OperationCanceledException ) when( token.IsCancellationRequested )
 		{
@@ -154,8 +169,9 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 				{
 					await pending;
 				}
-				catch
+				catch( Exception ex )
 				{
+					HackLogger.Debug( LogCategory, $"Pending credential load did not complete cleanly: {ex.Message}", ex );
 				}
 			}
 
@@ -216,8 +232,9 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 				existingUser = defaults.OdooUser;
 				existingPass = defaults.OdooPass;
 			}
-			catch
+			catch( Exception ex )
 			{
+				HackLogger.Debug( LogCategory, $"Reading existing Odoo credentials failed: {ex.Message}", ex );
 			}
 		}
 
@@ -260,11 +277,7 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 
 	private async Task ResetSessionAfterConnectionChangeAsync()
 	{
-		if( _session is not null )
-		{
-			_session.IsLoggedIn = false;
-			_session.VersionMismatchMessage = null;
-		}
+		_session?.ResetSessionState( clearVersionMismatch: true );
 		EntryIcons.ClearServerCache();
 		_fileManagerState.Reset();
 		if( _accountChanged is not null )
@@ -275,18 +288,24 @@ public sealed partial class OdooSettingsViewModel : OperationLockedViewModelBase
 
 	private void ReportSavedSettings( string user, CredentialPersistenceAction action, bool? credSaved, string db, string url )
 	{
+		RefreshKeyringWarning();
 		if( credSaved == true && action is CredentialPersistenceAction.Save or CredentialPersistenceAction.Delete )
 			_credentialsLoadSucceeded = true;
 
 		if( action == CredentialPersistenceAction.Save )
 		{
-			if( credSaved == true )
+			if( credSaved == true && !IsKeyringDegraded )
 			{
 				string target = OdooDefaults.Instance.OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials;
 				_session?.LogInfo( ProfileStatusCategory.Settings, $"Credentials saved to keyring ({target})." );
 			}
 			else
-				_session?.LogWarning( ProfileStatusCategory.Settings, "Credentials could not be stored in the system keyring." );
+			{
+				string warningText = IsKeyringDegraded && KeyringWarningMessage.Length > 0
+					? KeyringWarningMessage
+					: "Credentials could not be stored in the system keyring; password is kept in memory for this session only.";
+				_session?.LogWarning( ProfileStatusCategory.Settings, warningText );
+			}
 		}
 		else if( action == CredentialPersistenceAction.Delete )
 		{

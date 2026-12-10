@@ -6,7 +6,7 @@ namespace HackPDM.Core.Primitives;
 /// <summary>Converts between server names (root\a\b\file), server directories (root / a / b), and local paths.</summary>
 public static class PwaPaths
 {
-	public const string Root = "root";
+	public const string DefaultRoot = "root";
 	public const char NameSeparator = '\\';
 	public const string DirectorySeparator = " / ";
 
@@ -16,6 +16,7 @@ public static class PwaPaths
 		OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
 	internal static readonly char[] AnySeparator = [ '\\', '/' ];
+	private static readonly string[] DirectorySeparatorOnly = [ DirectorySeparator ];
 	private static readonly string[] MixedSeparators = [ DirectorySeparator, "\\", "/" ];
 	private static readonly char[] OsSeparators = Path.DirectorySeparatorChar == Path.AltDirectorySeparatorChar
 		? [ Path.DirectorySeparatorChar ]
@@ -30,6 +31,7 @@ public static class PwaPaths
 
 	private static Func<string> _getVaultAbsolute = static () => "";
 	private static Func<string> _getVaultRelative = static () => "";
+	private static Func<string?> _getServerRoot = static () => null;
 	private static VaultFullCache? _vaultFullCache;
 
 	private sealed record VaultFullCache( string Raw, string Normalized );
@@ -39,6 +41,11 @@ public static class PwaPaths
 		Volatile.Write( ref _getVaultAbsolute, getVaultAbsolute ?? ( static () => "" ) );
 		Volatile.Write( ref _getVaultRelative, getVaultRelative ?? ( static () => "" ) );
 	}
+
+	internal static void ConfigureServerRootProvider( Func<string?>? getServerRoot )
+		=> Volatile.Write( ref _getServerRoot, getServerRoot ?? ( static () => null ) );
+
+	public static string Root => ResolveServerRoot();
 
 	public static string Vault => Volatile.Read( ref _getVaultAbsolute )();
 
@@ -71,8 +78,8 @@ public static class PwaPaths
 	{
 		if( string.IsNullOrEmpty( serverPath ) )
 			return [];
-		string[] segments = serverPath.Split( MixedSeparators, StringSplitOptions.RemoveEmptyEntries );
-		return segments is [ var first, .. ] && IsRootName( first.AsSpan() ) ? segments[ 1.. ] : segments;
+		string[] segments = SplitServerPath( serverPath );
+		return segments is [ string first, .. ] && IsRootName( first.AsSpan() ) ? segments[ 1.. ] : segments;
 	}
 
 	/// <summary>Splits an Odoo <c>hp.directory.complete_name</c> (<c>"root / Sub / Leaf"</c>) into segments below the root folder.</summary>
@@ -80,7 +87,7 @@ public static class PwaPaths
 	{
 		if( string.IsNullOrWhiteSpace( completeName ) )
 			return [];
-		string[] parts = completeName.Split( MixedSeparators, StringSplitOptions.RemoveEmptyEntries );
+		string[] parts = SplitServerPath( completeName );
 		return parts.Length <= 1 ? [] : parts[ 1.. ];
 	}
 
@@ -101,7 +108,7 @@ public static class PwaPaths
 		string rootDirectory, string relativePath, bool matchExistingCase = true, bool allowRoot = false )
 	{
 		string? resolved = ResolveInsideRoot( rootDirectory, relativePath, allowRoot );
-		return resolved is null || !matchExistingCase || OperatingSystem.IsWindows() || string.IsNullOrEmpty( relativePath )
+		return resolved is null || !matchExistingCase || string.IsNullOrEmpty( relativePath )
 			? resolved
 			: ResolveExistingSegmentsCaseInsensitive( rootDirectory, relativePath, resolved, allowRoot );
 	}
@@ -129,10 +136,9 @@ public static class PwaPaths
 
 	internal static bool ContainsTraversalSegment( string path )
 	{
-		SegmentEnumerator e = new( path.AsSpan() );
-		while( e.MoveNext() )
+		foreach( string seg in path.Split( MixedSeparators, StringSplitOptions.RemoveEmptyEntries ) )
 		{
-			if( e.Current is "." or ".." )
+			if( seg is "." or ".." )
 				return true;
 		}
 		return false;
@@ -192,16 +198,18 @@ public static class PwaPaths
 	{
 		if( TryGetRelativeToVault( localPath ) is not { } relative )
 			return null;
+		string root = Root;
 		ReadOnlySpan<char> trimmed = relative.AsSpan().Trim( AnySeparator );
-		return trimmed.IsEmpty ? Root : string.Concat( Root, "\\", trimmed ).Replace( '/', '\\' );
+		return trimmed.IsEmpty ? root : string.Concat( root, "\\", trimmed ).Replace( '/', '\\' );
 	}
 
 	public static string? ToServerDirectory( string? localPath )
 	{
 		if( TryGetRelativeToVault( localPath ) is not { } relative )
 			return null;
+		string root = Root;
 		string[] segments = relative.Split( AnySeparator, StringSplitOptions.RemoveEmptyEntries );
-		return segments.Length == 0 ? Root : $"{Root}{DirectorySeparator}{string.Join( DirectorySeparator, segments )}";
+		return segments.Length == 0 ? root : $"{root}{DirectorySeparator}{string.Join( DirectorySeparator, segments )}";
 	}
 
 	internal static string EscapeLikeLiteral( string value )
@@ -209,9 +217,22 @@ public static class PwaPaths
 			.Replace( "%", "\\%", StringComparison.Ordinal )
 			.Replace( "_", "\\_", StringComparison.Ordinal );
 
+	private static string ResolveServerRoot()
+	{
+		string? configured = Volatile.Read( ref _getServerRoot )();
+		return string.IsNullOrWhiteSpace( configured ) ? DefaultRoot : configured.Trim();
+	}
+
+	private static string[] SplitServerPath( string path )
+		=> path.Contains( DirectorySeparator, StringComparison.Ordinal ) && !path.Contains( '\\' )
+			? path.Split( DirectorySeparatorOnly, StringSplitOptions.RemoveEmptyEntries )
+			: path.Split( MixedSeparators, StringSplitOptions.RemoveEmptyEntries );
+
 	private static bool IsRootName( ReadOnlySpan<char> segment )
 	{
-		if( segment.Equals( Root, StringComparison.OrdinalIgnoreCase ) )
+		string root = ResolveServerRoot();
+		if( segment.Equals( root, StringComparison.OrdinalIgnoreCase )
+			|| segment.Equals( DefaultRoot, StringComparison.OrdinalIgnoreCase ) )
 			return true;
 		string rel = Volatile.Read( ref _getVaultRelative )();
 		return rel.Length > 0 && segment.Equals( rel, StringComparison.OrdinalIgnoreCase );
@@ -312,7 +333,8 @@ public static class PwaPaths
 	private static string? ResolveExistingSegmentsCaseInsensitive(
 		string rootDirectory, string relativePath, string exactTarget, bool allowRoot )
 	{
-		if( Path.Exists( exactTarget ) )
+		bool caseSensitiveFs = !OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS();
+		if( caseSensitiveFs && Path.Exists( exactTarget ) )
 			return exactTarget;
 		try
 		{
@@ -329,7 +351,7 @@ public static class PwaPaths
 				if( stillExists )
 				{
 					string exactSeg = Path.Combine( current, seg );
-					if( isLast ? Path.Exists( exactSeg ) : Directory.Exists( exactSeg ) )
+					if( caseSensitiveFs && ( isLast ? Path.Exists( exactSeg ) : Directory.Exists( exactSeg ) ) )
 					{
 						current = exactSeg;
 						continue;
@@ -354,9 +376,12 @@ public static class PwaPaths
 
 	private static string? FindCaseInsensitiveEntry( string parentDir, string targetName, bool directoriesOnly )
 	{
+		string pattern = OperatingSystem.IsWindows() && !targetName.AsSpan().ContainsAny( '*', '?' )
+			? targetName
+			: "*";
 		IEnumerable<string> entries = directoriesOnly
-			? Directory.EnumerateDirectories( parentDir, "*", ShallowEnumOptions )
-			: Directory.EnumerateFileSystemEntries( parentDir, "*", ShallowEnumOptions );
+			? Directory.EnumerateDirectories( parentDir, pattern, ShallowEnumOptions )
+			: Directory.EnumerateFileSystemEntries( parentDir, pattern, ShallowEnumOptions );
 		return entries
 			.Where( c => string.Equals( Path.GetFileName( c ), targetName, StringComparison.OrdinalIgnoreCase ) )
 			.OrderBy( Path.GetFileName, StringComparer.Ordinal )
@@ -446,6 +471,8 @@ public static class PwaPaths
 
 	private ref struct SegmentEnumerator( ReadOnlySpan<char> path )
 	{
+		private readonly bool _useDirectorySeparatorOnly =
+			path.Contains( DirectorySeparator, StringComparison.Ordinal ) && !path.Contains( '\\' );
 		private ReadOnlySpan<char> _remaining = path;
 		private bool _firstChecked;
 		public ReadOnlySpan<char> Current { get; private set; }
@@ -454,10 +481,20 @@ public static class PwaPaths
 		{
 			while( !_remaining.IsEmpty )
 			{
-				int idxDir = _remaining.IndexOf( DirectorySeparator, StringComparison.Ordinal );
-				int idxSlash = _remaining.IndexOfAny( '\\', '/' );
-				int splitAt = idxDir >= 0 && ( idxSlash < 0 || idxDir <= idxSlash ) ? idxDir : idxSlash;
-				int sepLen = splitAt == idxDir && idxDir >= 0 ? DirectorySeparator.Length : 1;
+				int splitAt;
+				int sepLen;
+				if( _useDirectorySeparatorOnly )
+				{
+					splitAt = _remaining.IndexOf( DirectorySeparator, StringComparison.Ordinal );
+					sepLen = DirectorySeparator.Length;
+				}
+				else
+				{
+					int idxDir = _remaining.IndexOf( DirectorySeparator, StringComparison.Ordinal );
+					int idxSlash = _remaining.IndexOfAny( '\\', '/' );
+					splitAt = idxDir >= 0 && ( idxSlash < 0 || idxDir <= idxSlash ) ? idxDir : idxSlash;
+					sepLen = splitAt == idxDir && idxDir >= 0 ? DirectorySeparator.Length : 1;
+				}
 				ReadOnlySpan<char> seg = splitAt >= 0 ? _remaining[ ..splitAt ] : _remaining;
 				_remaining = splitAt >= 0 ? _remaining[ ( splitAt + sepLen ).. ] : default;
 				if( seg.IsEmpty )

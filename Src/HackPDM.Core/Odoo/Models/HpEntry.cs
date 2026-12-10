@@ -34,8 +34,27 @@ public sealed class HpEntry : HpRecord<HpEntry>, IOdooModel<HpEntry>
 
 	public bool CanCheckOut() => ( checkout_user?.id is null or 0 ) && deleted is not true;
 
+	public bool IsCheckedOutByUser( int? userId = null )
+	{
+		int effectiveUser = userId ?? OdooDefaults.Instance.OdooId;
+		return effectiveUser > 0 && checkout_user?.id is int holder && holder == effectiveUser;
+	}
+
+	public bool IsCheckedOutByUserOnOtherNode( int? userId = null, int? nodeId = null )
+	{
+		if( !IsCheckedOutByUser( userId ) )
+			return false;
+		int? myNodeId = nodeId ?? OdooDefaults.Instance.Lookups.MyNode?.id;
+		int? heldNodeId = checkout_node?.id;
+		return heldNodeId is > 0 && myNodeId is > 0 && heldNodeId != myNodeId;
+	}
+
 	public bool CanUnCheckOut( int? userId = null )
-		=> checkout_user is not null && checkout_user == ( userId ?? OdooDefaults.Instance.OdooId );
+		=> CanUnCheckOut( userId, nodeId: null, forceOtherMachine: false );
+
+	public bool CanUnCheckOut( int? userId, int? nodeId, bool forceOtherMachine = false )
+		=> IsCheckedOutByUser( userId )
+			&& ( forceOtherMachine || !IsCheckedOutByUserOnOtherNode( userId, nodeId ) );
 
 	public override string ToString() => name ?? "";
 }

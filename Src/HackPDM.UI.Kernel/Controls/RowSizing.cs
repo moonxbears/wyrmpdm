@@ -21,10 +21,12 @@ using WinUI.TableView;
 
 namespace HackPDM.Controls;
 
-/// <summary>Shared scaled column widths for the grouped entry list so rows do not attach per-row <c>Loaded</c> handlers.</summary>
+/// <summary>Shared scaled column widths, headers, and ordering for the grouped entry list so rows stay synced with saved column settings.</summary>
 [Bindable]
 public sealed partial class GroupedEntryColumnWidths : ObservableObject
 {
+	private readonly Dictionary<string, GroupedColumnLayoutItem> _byProperty = new( StringComparer.Ordinal );
+	private IReadOnlyList<GroupedColumnLayoutItem> _layout;
 	private double _scale;
 	private double _padX;
 	private double _tracking;
@@ -37,18 +39,74 @@ public sealed partial class GroupedEntryColumnWidths : ObservableObject
 		_padX = typography.EffectiveCellPadX;
 		_tracking = typography.EffectiveTracking;
 		_iconWidth = RowSizing.ComputeGroupedIconColumnWidth( typography );
+		_layout = ColumnRules.ResolveGroupedColumns( savedColumns: null );
+		IndexLayout( _layout );
 		RowSizing.RegisterGroupedColumns( this );
 	}
 
+	public event Action? LayoutChanged;
+
+	public IReadOnlyList<GroupedColumnLayoutItem> Layout => _layout;
 	public GridLength Icon => new( _iconWidth );
-	public GridLength Type => Scale( 74 );
-	public GridLength Size => Scale( 90 );
-	public GridLength Status => Scale( 70 );
-	public GridLength Checkout => Scale( 106 );
-	public GridLength LocalDate => Scale( 180 );
-	public GridLength RemoteDate => Scale( 180 );
+	public GridLength Name => GetWidthForProperty( "Name" );
+	public double NameMinWidth => GetMinWidthForProperty( "Name" );
+	public GridLength Type => GetWidthForProperty( "Type" );
+	public GridLength Size => GetWidthForProperty( "Size" );
+	public GridLength Status => GetWidthForProperty( "Status" );
+	public GridLength Checkout => GetWidthForProperty( "Checkout" );
+	public GridLength LocalDate => GetWidthForProperty( "LocalDate" );
+	public GridLength RemoteDate => GetWidthForProperty( "RemoteDate" );
+
+	public GridLength GetWidthForProperty( string property )
+	{
+		if( _byProperty.TryGetValue( property, out GroupedColumnLayoutItem item ) )
+			return item.AutoSize ? new GridLength( 1, GridUnitType.Star ) : Scale( item.Width );
+		return property switch
+		{
+			"Name" => new GridLength( 1, GridUnitType.Star ),
+			"Type" => Scale( 74 ),
+			"Size" => Scale( 90 ),
+			"Status" => Scale( 70 ),
+			"Checkout" => Scale( 106 ),
+			"LocalDate" or "RemoteDate" => Scale( 180 ),
+			_ => Scale( 100 ),
+		};
+	}
+
+	public double GetMinWidthForProperty( string property )
+		=> _byProperty.TryGetValue( property, out GroupedColumnLayoutItem item ) && item.AutoSize
+			? Math.Max( 160, item.MinWidth )
+			: 0;
+
+	public int GetGridColumnForProperty( string property )
+		=> _byProperty.TryGetValue( property, out GroupedColumnLayoutItem item ) ? item.GridColumnIndex : -1;
+
+	public string GetHeaderForProperty( string property )
+		=> _byProperty.TryGetValue( property, out GroupedColumnLayoutItem item ) ? item.Header : property;
+
+	public void ApplyColumns( OdooEntryColumns columnsSettings )
+	{
+		ArgumentNullException.ThrowIfNull( columnsSettings );
+		ApplyColumns( ColumnRules.ResolveGroupedColumns( columnsSettings.Columns ) );
+	}
+
+	public void ApplyColumns( IReadOnlyList<GroupedColumnLayoutItem> layout )
+	{
+		ArgumentNullException.ThrowIfNull( layout );
+		_layout = layout;
+		IndexLayout( layout );
+		OnPropertyChanged( string.Empty );
+		LayoutChanged?.Invoke();
+	}
 
 	private GridLength Scale( double baseWidth ) => new( RowSizing.ScaledColumnWidth( baseWidth ) );
+
+	private void IndexLayout( IReadOnlyList<GroupedColumnLayoutItem> layout )
+	{
+		_byProperty.Clear();
+		for( int i = 0; i < layout.Count; i++ )
+			_byProperty[ layout[ i ].Property ] = layout[ i ];
+	}
 
 	internal void UpdateScale( double scale, double iconWidth )
 	{
@@ -63,6 +121,7 @@ public sealed partial class GroupedEntryColumnWidths : ObservableObject
 		_tracking = typography.EffectiveTracking;
 		_iconWidth = iconWidth;
 		OnPropertyChanged( string.Empty );
+		LayoutChanged?.Invoke();
 	}
 }
 
@@ -203,10 +262,25 @@ public static class RowSizing
 		return Math.Ceiling( Math.Round( iconH * IconBaseRatio ) + 6 );
 	}
 
+	private static IReadOnlyList<GroupedColumnLayoutItem>? _lastGroupedLayout;
+
+	public static event Action? GroupedColumnsChanged;
+
 	internal static void RegisterGroupedColumns( GroupedEntryColumnWidths widths )
 	{
 		GroupedColumnSets.RemoveAll( static r => !r.TryGetTarget( out _ ) );
 		GroupedColumnSets.Add( new( widths ) );
+		if( _lastGroupedLayout is { } latest )
+			widths.ApplyColumns( latest );
+	}
+
+	/// <summary>Applies resolved grouped column widths, headers, and ordering to every live grouped column set.</summary>
+	public static void ApplyGroupedColumns( IReadOnlyList<GroupedColumnLayoutItem> layout )
+	{
+		ArgumentNullException.ThrowIfNull( layout );
+		_lastGroupedLayout = layout;
+		ForEachAlive( GroupedColumnSets, widths => widths.ApplyColumns( layout ) );
+		GroupedColumnsChanged?.Invoke();
 	}
 
 	/// <summary>Resizes every list, tree, icon, and table row on screen to the current typography settings.</summary>
@@ -225,6 +299,7 @@ public static class RowSizing
 			Math.Clamp( storedRowHeight, DisplaySettings.MinRowHeight, DisplaySettings.MaxRowHeight ) );
 		EntryIcons.UpdateTargetDipSize( ComputeIconHeight( entryRowH ) );
 		ForEachAlive( GroupedColumnSets, widths => widths.UpdateScale( scale, groupedIconWidth ) );
+		GroupedColumnsChanged?.Invoke();
 
 		HashSet<TreeView> treesToRefresh = [];
 		ForEachAlive( Rows, element => Apply( element, treesToRefresh ) );
@@ -511,9 +586,12 @@ public static class RowSizing
 
 		double listFont = typography.EffectiveListFontSize;
 		double badgeFont = Math.Max( 8.5, listFont - 2.5 );
-		double iconSize = Math.Max( 12, Math.Round( treeH - FolderIconVerticalPadTotal ) );
+		double iconSize = Math.Clamp( Math.Round( treeH - FolderIconVerticalPadTotal ), 14, 28 );
 		FontFamily font = typography.CurrentFontFamily;
 		int spacing = typography.CharacterSpacing;
+
+		if( Math.Abs( item.MinHeight - treeH ) > 0.05 )
+			item.MinHeight = treeH;
 
 		VisualTreeWalker.Walk( item, node =>
 		{

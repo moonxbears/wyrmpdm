@@ -8,9 +8,9 @@ public sealed record StoredCredential( string? UserName, string? Password );
 
 /// <summary>A place to keep passwords, normally the operating system's keychain.</summary>
 /// <remarks>
-/// Implementations report failures through their return values and a note on standard error; they don't throw for
+/// Implementations report failures through their return values and a warning log; they don't throw for
 /// an unreachable store. <see cref="CrossPlatformCredentialManager"/> picks the store for
-/// the platform and falls back to a file when a call fails.
+/// the platform and falls back to an in-memory session-only store when a call fails.
 /// </remarks>
 public interface ICredentialStore
 {
@@ -37,10 +37,7 @@ public interface ICredentialStore
 
 internal sealed record CredentialSecretPayload( string? U, string? P );
 
-internal sealed record CredentialEntry( string UserName, string Password );
-
 [JsonSerializable( typeof( CredentialSecretPayload ) )]
-[JsonSerializable( typeof( Dictionary<string, CredentialEntry> ) )]
 internal sealed partial class CredentialJsonContext : JsonSerializerContext;
 
 /// <summary>Stores that hold one secret string per item keep the user name and password in it as JSON.</summary>

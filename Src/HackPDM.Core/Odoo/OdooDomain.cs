@@ -1,3 +1,5 @@
+using System.Collections;
+
 namespace HackPDM.Core.Odoo;
 
 public enum Operators
@@ -44,14 +46,95 @@ public static class OperatorNames
 		Operators.ILikeEqual => "=ilike",
 		_ => op.ToString(),
 	};
+
+	public static bool TryParseOdooOperator( string? raw, out Operators op )
+	{
+		switch( raw?.Trim().ToLowerInvariant() )
+		{
+			case "=":
+				op = Operators.Equal;
+				return true;
+			case "!=":
+				op = Operators.NotEqual;
+				return true;
+			case ">":
+				op = Operators.GreaterThan;
+				return true;
+			case ">=":
+				op = Operators.GreaterThanOrEqual;
+				return true;
+			case "<":
+				op = Operators.LessThan;
+				return true;
+			case "<=":
+				op = Operators.LessThanOrEqual;
+				return true;
+			case "unset" or "is unset":
+				op = Operators.Unset;
+				return true;
+			case "like":
+				op = Operators.Like;
+				return true;
+			case "=like":
+				op = Operators.LikeEqual;
+				return true;
+			case "not like":
+				op = Operators.NotLike;
+				return true;
+			case "not ilike":
+				op = Operators.NotILike;
+				return true;
+			case "in":
+				op = Operators.In;
+				return true;
+			case "not in":
+				op = Operators.NotIn;
+				return true;
+			case "child_of":
+				op = Operators.ChildOf;
+				return true;
+			case "parent_of":
+				op = Operators.ParentOf;
+				return true;
+			case "ilike":
+				op = Operators.ILike;
+				return true;
+			case "=ilike":
+				op = Operators.ILikeEqual;
+				return true;
+			default:
+				op = default;
+				return false;
+		}
+	}
 }
 
 /// <summary>One condition of an Odoo domain: (field, op, value).</summary>
 public sealed record DomainTerm( string Field, string Op, object? Value )
 {
 	public DomainTerm( string field, Operators op, object? value )
-		: this( field, op.ToOdoo(), op == Operators.Unset && value is null ? false : value ) { }
+		: this( field, op.ToOdoo(), NormalizeValue( op, value ) ) { }
+
 	internal object?[] ToRpc() => [ Field, Op, OdooValues.ToRpc( Value ) ];
+
+	private static object? NormalizeValue( Operators op, object? value )
+	{
+		if( op == Operators.Unset )
+			return value is null || ( value is string s && string.IsNullOrWhiteSpace( s ) ) ? false : value;
+
+		if( op is Operators.In or Operators.NotIn )
+		{
+			if( value is null )
+				return Array.Empty<object>();
+			if( value is string csv )
+				return OdooDomain.SplitListValues( csv );
+			if( value is IEnumerable )
+				return value;
+			return new object[] { value };
+		}
+
+		return value;
+	}
 }
 
 /// <summary>Immutable Odoo prefix-notation search domain.</summary>
@@ -65,6 +148,11 @@ public sealed class OdooDomain : IReadOnlyList<object>
 	private OdooDomain( object[] items ) => _items = items;
 
 	public static OdooDomain All { get; } = new( [] );
+
+	public static string[] SplitListValues( string? raw )
+		=> string.IsNullOrWhiteSpace( raw )
+			? []
+			: raw.Split( ',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries );
 
 	public static OdooDomain Where( string field, string op, object? value ) => All.And( field, op, value );
 	public static OdooDomain Where( string field, Operators op, object? value ) => All.And( field, op, value );

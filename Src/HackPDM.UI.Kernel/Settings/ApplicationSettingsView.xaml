@@ -3,23 +3,33 @@
 	x:Class="HackPDM.Settings.ApplicationSettingsView"
 	xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
 	xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-	Background="Transparent">
+	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+	Background="{ThemeResource BackgroundBrush}"
+	mc:Ignorable="d">
 
-	<Grid RowDefinitions="Auto,*">
-		<StackPanel Grid.Row="0" Margin="20,16,20,8" Spacing="2">
-			<TextBlock Style="{StaticResource HackSectionHeaderStyle}" Text="Settings" />
+	<Grid RowDefinitions="Auto,Auto,*">
+		<StackPanel Grid.Row="0" Margin="24,20,24,8" Spacing="4">
+			<TextBlock Style="{StaticResource HeadlineSmall}" Text="Settings" />
 			<TextBlock
-				Style="{StaticResource HackMutedTextStyle}"
-				Text="Application settings, diagnostics, and updates" />
+				Foreground="{ThemeResource OnSurfaceVariantBrush}"
+				Style="{StaticResource BodyMedium}"
+				Text="Application settings, diagnostics, and updates." />
 		</StackPanel>
 
 		<TabView
 			x:Name="SettingsSections"
 			Grid.Row="1"
+			Margin="16,0"
 			IsAddTabButtonVisible="False"
 			SelectionChanged="SettingsSections_SelectionChanged"
-			TabWidthMode="SizeToContent">
-			<Frame x:Name="SectionFrame" />
-		</TabView>
+			TabWidthMode="SizeToContent" />
+		<Border
+			Grid.Row="1"
+			Height="1"
+			VerticalAlignment="Bottom"
+			Background="{ThemeResource OutlineVariantBrush}" />
+
+		<Frame x:Name="SectionFrame" Grid.Row="2" />
 	</Grid>
 </Page>

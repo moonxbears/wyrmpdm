@@ -113,6 +113,47 @@ public sealed class AppSettingsBackend(
 
 	public AppUiConfig LoadUiConfig() => LoadUiConfig( GetOrOpen() );
 
+	/// <summary>Reloads settings.json and UiConfig from disk, discarding any unsaved debounced snapshot.</summary>
+	public bool Reload()
+	{
+		CancellationTokenSource? debounceToCancel;
+		lock( _saveGate )
+		{
+			_pendingUiConfig = null;
+			_debounceDeadlineTick = 0;
+			debounceToCancel = _debounceCts;
+			_debounceCts = null;
+		}
+		if( debounceToCancel is not null )
+		{
+			debounceToCancel.Cancel();
+			debounceToCancel.Dispose();
+		}
+
+		_writeSemaphore.Wait();
+		try
+		{
+			JsonFileSettingsProvider settings = GetOrOpen();
+			if( !settings.Reload() )
+			{
+				_unreadableFileProtected = settings.IsWriteProtected;
+				return false;
+			}
+			_unreadableFileProtected = settings.IsWriteProtected;
+			Interlocked.Exchange( ref _unreadableWarnLogged, 0 );
+			Interlocked.Exchange( ref _corruptBackupCreated, 0 );
+			AppUiConfig reloaded = LoadUiConfig( settings );
+			Volatile.Write( ref _globalData, reloaded );
+		}
+		finally
+		{
+			_writeSemaphore.Release();
+		}
+
+		onGlobalDataChanged?.Invoke();
+		return true;
+	}
+
 	public AppUiConfig LoadUiConfig( JsonFileSettingsProvider settings )
 	{
 		JsonElement raw = settings.Get<JsonElement>( UiConfigKey );
@@ -176,20 +217,7 @@ public sealed class AppSettingsBackend(
 	}
 
 	public static string? TryBackUpFile( string filePath, string suffix )
-	{
-		try
-		{
-			if( !File.Exists( filePath ) )
-				return null;
-			string backupPath = UniquePath( $"{filePath}.{suffix}-{DateTime.UtcNow:yyyyMMdd-HHmmss}" );
-			File.Copy( filePath, backupPath, overwrite: false );
-			return backupPath;
-		}
-		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
-		{
-			return null;
-		}
-	}
+		=> AtomicFileStore.TryBackUp( filePath, suffix, useUtcTimestamp: true );
 
 	public static object? UnwrapLocalSettingValue( object? value )
 	{
@@ -246,7 +274,7 @@ public sealed class AppSettingsBackend(
 		{
 			if( !HasUnreadableBackup( settingsFilePath ) )
 			{
-				if( TryBackUpFile( settingsFilePath, "unreadable" ) is { } backupPath )
+				if( TryBackUpFile( settingsFilePath, AtomicFileStore.UnreadableBackupSuffix ) is { } backupPath )
 					HackLogger.Warn( "Settings", $"Backed up unreadable settings file to '{backupPath}'." );
 				else
 				{
@@ -478,24 +506,12 @@ public sealed class AppSettingsBackend(
 	private void CreateUiConfigCorruptBackupOnce()
 	{
 		if( Interlocked.Exchange( ref _corruptBackupCreated, 1 ) == 0
-			&& TryBackUpFile( settingsFilePath, "uiconfig-corrupt" ) is { } backupPath )
+			&& TryBackUpFile( settingsFilePath, AtomicFileStore.CorruptUiConfigBackupSuffix ) is { } backupPath )
 			HackLogger.Warn( "Settings", $"Backed up settings with corrupt {UiConfigKey} to '{backupPath}'." );
 	}
 
 	private static bool HasUnreadableBackup( string filePath )
-	{
-		try
-		{
-			string? dir = Path.GetDirectoryName( filePath );
-			string fileName = Path.GetFileName( filePath );
-			if( string.IsNullOrEmpty( dir ) || !Directory.Exists( dir ) )
-				return false;
-			foreach( string _ in Directory.EnumerateFiles( dir, $"{fileName}.unreadable-*" ) )
-				return true;
-		}
-		catch( Exception e ) when( e is IOException or UnauthorizedAccessException ) { }
-		return false;
-	}
+		=> AtomicFileStore.HasBackup( filePath, AtomicFileStore.UnreadableBackupSuffix );
 
 	private void TryImportLegacyAppConfig( JsonFileSettingsProvider settings )
 	{

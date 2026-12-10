@@ -71,7 +71,10 @@ internal static class OdooTransport
 {
 	private static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds( 100 );
 	private static readonly ConcurrentDictionary<(IWebProxy? Proxy, bool Pooled), Lazy<HttpClient>> HttpClients = new();
-	private static readonly ConcurrentDictionary<string, bool> ClosesConnections = new( StringComparer.OrdinalIgnoreCase );
+	private static readonly ConcurrentDictionary<string, long> ClosesConnections = new( StringComparer.OrdinalIgnoreCase );
+
+	internal static TimeSpan ClosesConnectionsTtl { get; set; } = TimeSpan.FromMinutes( 5 );
+	internal static Func<long> NowMs { get; set; } = static () => Environment.TickCount64;
 
 	private static HttpClient CreateHttpClient( IWebProxy? proxy, bool pooled )
 	{
@@ -96,16 +99,39 @@ internal static class OdooTransport
 
 	private static string AuthorityOf( string url ) => new Uri( url ).GetLeftPart( UriPartial.Authority );
 
+	internal static void ResetConnectionReuseCache() => ClosesConnections.Clear();
+
 	internal static bool ServerClosesConnections( string url )
-		=> !ClosesConnections.IsEmpty && ClosesConnections.ContainsKey( AuthorityOf( url ) );
+	{
+		if( ClosesConnections.IsEmpty )
+			return false;
+		string authority = AuthorityOf( url );
+		if( !ClosesConnections.TryGetValue( authority, out long expiresAtMs ) )
+			return false;
+		if( NowMs() < expiresAtMs )
+			return true;
+		ClosesConnections.TryRemove( new KeyValuePair<string, long>( authority, expiresAtMs ) );
+		return false;
+	}
 
 	private static void NoteConnectionReuse( string url, HttpResponseMessage response )
 	{
 		bool keepAlive = response.Version >= HttpVersion.Version11
 			? response.Headers.ConnectionClose != true
 			: response.Headers.Connection.Contains( "keep-alive", StringComparer.OrdinalIgnoreCase );
+		string authority = AuthorityOf( url );
 		if( !keepAlive )
-			ClosesConnections.TryAdd( AuthorityOf( url ), true );
+		{
+			long ttlMs = (long)Math.Max( 0, ClosesConnectionsTtl.TotalMilliseconds );
+			if( ttlMs > 0 )
+				ClosesConnections[ authority ] = NowMs() + ttlMs;
+			else
+				ClosesConnections.TryRemove( authority, out _ );
+		}
+		else if( !ClosesConnections.IsEmpty )
+		{
+			ClosesConnections.TryRemove( authority, out _ );
+		}
 	}
 
 	private static CancellationTokenSource RequestTimeout( int timeoutMs )

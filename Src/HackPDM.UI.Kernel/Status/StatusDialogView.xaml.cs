@@ -10,6 +10,7 @@ using HackPDM.Core.Services;
 using HackPDM.Infrastructure;
 using HackPDM.Presentation.Configuration;
 using HackPDM.Presentation.Contracts;
+using HackPDM.Presentation.Status;
 using HackPDM.Settings;
 using HackPDM.Shell;
 using HackPDM.UI.Kernel.Contracts;
@@ -364,6 +365,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		bool sameOpen = _activeHoverKind == kind && IsHoverOpen;
 		_activeHoverKind = kind;
 
+		ViewModel.FlushPendingLogs();
 		CategoryMeta meta = MetaFor( kind );
 		ObservableRingBuffer<BasicStatusMessage> source = kind switch
 		{
@@ -371,6 +373,7 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 			StatusMessage.INFO => ViewModel.OInfo,
 			_ => ViewModel.OWarnings,
 		};
+		int totalCount = ViewModel.GetTotalCount( kind );
 
 		int take = Math.Min( source.Count, HoverMaxMessages );
 		if( HasHoverMessagesChanged( source, take ) )
@@ -390,12 +393,12 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 				hoverCard.BorderBrush = accent;
 			HoverEmptyText.Text = meta.EmptyMessage;
 		}
-		HoverTitle.Text = $"{meta.Title} ({source.Count})";
-		int hidden = source.Count - take;
-		HoverOverflowText.Text = hidden > 0 ? $"+{hidden} more in full Status Log…" : string.Empty;
+		HoverTitle.Text = TransferProgressModel.FormatHoverPopupTitle( meta.Title, source.Count, totalCount );
+		string overflowText = TransferProgressModel.FormatHoverOverflowText( take, source.Count, totalCount );
+		HoverOverflowText.Text = overflowText;
 		HoverItems.Visibility = ( take > 0 ).ToVisibility();
 		HoverEmptyText.Visibility = ( take == 0 ).ToVisibility();
-		HoverOverflowText.Visibility = ( hidden > 0 ).ToVisibility();
+		HoverOverflowText.Visibility = ( overflowText.Length > 0 ).ToVisibility();
 
 		if( !sameOpen )
 			PresentHoverCard( anchorPill, xamlRoot );

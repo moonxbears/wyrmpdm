@@ -10,6 +10,8 @@ namespace HackPDM.Presentation.Status;
 
 public enum OperationOutcome { None, Succeeded, Cancelled, Failed }
 
+public readonly record struct LogSeverityTotals( int Info, int Warnings, int Errors );
+
 public readonly record struct TransferChannelSnapshot( long OpBytes, long SessionBytes, bool Active, double Mbps );
 
 public readonly record struct ProgressSnapshot(
@@ -98,6 +100,9 @@ public sealed class TransferProgressModel
 	private int _outerScopeDepth;
 	private int _opWarningCount;
 	private int _opErrorCount;
+	private int _totalInfoCount;
+	private int _totalWarningCount;
+	private int _totalErrorCount;
 	private OperationOutcome _lastOutcome = OperationOutcome.None;
 
 	public TransferProgressModel( Func<long>? getTimestamp = null, long? timestampFrequency = null )
@@ -144,6 +149,39 @@ public sealed class TransferProgressModel
 		}
 	}
 
+	public int TotalInfoCount
+	{
+		get
+		{
+			lock( _gate )
+				return _totalInfoCount;
+		}
+	}
+
+	public int TotalWarningCount
+	{
+		get
+		{
+			lock( _gate )
+				return _totalWarningCount;
+		}
+	}
+
+	public int TotalErrorCount
+	{
+		get
+		{
+			lock( _gate )
+				return _totalErrorCount;
+		}
+	}
+
+	public LogSeverityTotals CaptureLogTotals()
+	{
+		lock( _gate )
+			return new LogSeverityTotals( _totalInfoCount, _totalWarningCount, _totalErrorCount );
+	}
+
 	public void BeginOuterScope()
 	{
 		lock( _gate )
@@ -170,12 +208,25 @@ public sealed class TransferProgressModel
 	{
 		lock( _gate )
 		{
-			if( !_isInProcess && _outerScopeDepth == 0 )
-				return;
-			if( status == StatusMessage.WARNING )
-				_opWarningCount++;
-			else if( status == StatusMessage.ERROR )
-				_opErrorCount++;
+			bool inOperation = _isInProcess || _outerScopeDepth > 0;
+			switch( status )
+			{
+				case StatusMessage.WARNING:
+					_totalWarningCount++;
+					if( inOperation )
+						_opWarningCount++;
+					break;
+				case StatusMessage.ERROR:
+					_totalErrorCount++;
+					if( inOperation )
+						_opErrorCount++;
+					break;
+				case StatusMessage.PROCESSING or StatusMessage.SUCCESS:
+					break;
+				default:
+					_totalInfoCount++;
+					break;
+			}
 		}
 	}
 
@@ -282,6 +333,7 @@ public sealed class TransferProgressModel
 			_activeTokens.Clear();
 			ResetCountersLocked( maxCount: 0 );
 			ResetOutcomeLocked();
+			ResetLogTotalsLocked();
 			return ( true, UpdateRateTimerLocked( start: false ) );
 		}
 	}
@@ -453,6 +505,29 @@ public sealed class TransferProgressModel
 		};
 	}
 
+	public static string FormatHoverPopupTitle( string title, int retainedCount, int totalCount )
+	{
+		int retained = Math.Max( 0, retainedCount );
+		int effectiveTotal = Math.Max( retained, totalCount );
+		return effectiveTotal > retained
+			? $"{title} ({retained} of {effectiveTotal})"
+			: $"{title} ({effectiveTotal})";
+	}
+
+	public static string FormatHoverOverflowText( int displayedCount, int retainedCount, int totalCount )
+	{
+		int displayed = Math.Max( 0, displayedCount );
+		int retained = Math.Max( displayed, retainedCount );
+		int effectiveTotal = Math.Max( retained, totalCount );
+		int hiddenRetained = retained - displayed;
+		int trimmed = effectiveTotal - retained;
+		if( trimmed > 0 && hiddenRetained > 0 )
+			return $"+{hiddenRetained} more in full Status Log ({trimmed} older trimmed)…";
+		if( trimmed > 0 )
+			return $"{trimmed} older trimmed from Status Log…";
+		return hiddenRetained > 0 ? $"+{hiddenRetained} more in full Status Log…" : string.Empty;
+	}
+
 	public static string FormatEta( double seconds )
 	{
 		if( double.IsNaN( seconds ) || double.IsInfinity( seconds ) || seconds < 0 )
@@ -556,6 +631,13 @@ public sealed class TransferProgressModel
 		_opErrorCount = 0;
 		_opWasCancelled = false;
 		_lastOutcome = OperationOutcome.None;
+	}
+
+	private void ResetLogTotalsLocked()
+	{
+		_totalInfoCount = 0;
+		_totalWarningCount = 0;
+		_totalErrorCount = 0;
 	}
 
 	private void RecordCompletionFlagsLocked( bool wasCancelled, bool hasErrors )

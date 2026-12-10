@@ -4,6 +4,7 @@
 
   <PropertyGroup>
     <LangVersion>14</LangVersion>
+    <UnoDisableGenerateAssemblyInfoWorkaround>true</UnoDisableGenerateAssemblyInfoWorkaround>
   </PropertyGroup>
 
   <!-- The one HackPDM version: the client's assembly, file and package versions all come from it.

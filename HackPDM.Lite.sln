@@ -57,16 +57,16 @@ Global
 		{FD85995D-9A7F-4DC7-9C57-874E4BD25844}.Release|x64.Build.0 = Release|Any CPU
 		{FD85995D-9A7F-4DC7-9C57-874E4BD25844}.Release|x86.ActiveCfg = Release|Any CPU
 		{FD85995D-9A7F-4DC7-9C57-874E4BD25844}.Release|x86.Build.0 = Release|Any CPU
-		{F5C1674F-593E-4B74-916B-9AFEEC160A2D}.Debug|Any CPU.ActiveCfg = Debug|x86
-		{F5C1674F-593E-4B74-916B-9AFEEC160A2D}.Debug|Any CPU.Build.0 = Debug|x86
+		{F5C1674F-593E-4B74-916B-9AFEEC160A2D}.Debug|Any CPU.ActiveCfg = Debug|x64
+		{F5C1674F-593E-4B74-916B-9AFEEC160A2D}.Debug|Any CPU.Build.0 = Debug|x64
 		{F5C1674F-593E-4B74-916B-9AFEEC160A2D}.Debug|ARM64.ActiveCfg = Debug|ARM64
 		{F5C1674F-593E-4B74-916B-9AFEEC160A2D}.Debug|ARM64.Build.0 = Debug|ARM64
 		{F5C1674F-593E-4B74-916B-9AFEEC160A2D}.Debug|x64.ActiveCfg = Debug|x64
 		{F5C1674F-593E-4B74-916B-9AFEEC160A2D}.Debug|x64.Build.0 = Debug|x64
 		{F5C1674F-593E-4B74-916B-9AFEEC160A2D}.Debug|x86.ActiveCfg = Debug|x86
 		{F5C1674F-593E-4B74-916B-9AFEEC160A2D}.Debug|x86.Build.0 = Debug|x86
-		{F5C1674F-593E-4B74-916B-9AFEEC160A2D}.Release|Any CPU.ActiveCfg = Release|x86
-		{F5C1674F-593E-4B74-916B-9AFEEC160A2D}.Release|Any CPU.Build.0 = Release|x86
+		{F5C1674F-593E-4B74-916B-9AFEEC160A2D}.Release|Any CPU.ActiveCfg = Release|x64
+		{F5C1674F-593E-4B74-916B-9AFEEC160A2D}.Release|Any CPU.Build.0 = Release|x64
 		{F5C1674F-593E-4B74-916B-9AFEEC160A2D}.Release|ARM64.ActiveCfg = Release|ARM64
 		{F5C1674F-593E-4B74-916B-9AFEEC160A2D}.Release|ARM64.Build.0 = Release|ARM64
 		{F5C1674F-593E-4B74-916B-9AFEEC160A2D}.Release|x64.ActiveCfg = Release|x64
@@ -101,5 +101,8 @@ Global
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {7B92C441-5D1A-4A98-B6E2-8C2F1D0E43B1}
+	EndGlobalSection
+	GlobalSection(SharedMSBuildProjectFiles) = preSolution
+		Src\HackPDM.UI.Kernel\HackPDM.UI.Kernel.projitems*{f5c1674f-593e-4b74-916b-9afeec160a2d}*SharedItemsImports = 5
 	EndGlobalSection
 EndGlobal

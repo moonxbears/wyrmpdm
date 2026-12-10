@@ -11,6 +11,7 @@ using HackPDM.Presentation.Contracts;
 using HackPDM.Presentation.Navigation;
 using HackPDM.Presentation.Windowing;
 using HackPDM.Search;
+using HackPDM.Settings;
 using HackPDM.Status;
 using HackPDM.UI.Kernel.Contracts;
 using HackPDM.UI.Kernel.Hosting;
@@ -54,18 +55,6 @@ public sealed partial class HomeView : Page
 			new( colors.DarkSelected.ToUiColor() ),
 			new( colors.LightUnselected.ToUiColor() ),
 			new( colors.LightSelected.ToUiColor() ) );
-
-	private static readonly NavIconTint SearchTint = CreateTint( new(
-		HackPDM.Core.Primitives.ArgbColor.FromPacked( 0xFF_7AB6F2 ),
-		HackPDM.Core.Primitives.ArgbColor.FromPacked( 0xFF_9ACEFF ),
-		HackPDM.Core.Primitives.ArgbColor.FromPacked( 0xFF_2165AA ),
-		HackPDM.Core.Primitives.ArgbColor.FromPacked( 0xFF_15508E ) ) );
-
-	private static readonly NavIconTint StatusTint = CreateTint( new(
-		HackPDM.Core.Primitives.ArgbColor.FromPacked( 0xFF_6DCA8D ),
-		HackPDM.Core.Primitives.ArgbColor.FromPacked( 0xFF_88E2A6 ),
-		HackPDM.Core.Primitives.ArgbColor.FromPacked( 0xFF_1F7C45 ),
-		HackPDM.Core.Primitives.ArgbColor.FromPacked( 0xFF_146434 ) ) );
 
 	private const int MinimalSearchMinWidth = 960;
 	private const int FullSearchMinWidth = 1120;
@@ -120,6 +109,7 @@ public sealed partial class HomeView : Page
 			navService.Attach( this );
 		if( _theme is not null )
 			_theme.ThemeChanged += ApplyNavIconTints;
+		ActualThemeChanged += HomeView_ActualThemeChanged;
 
 		_layoutCaptureRegistration = WindowStateTracker.RegisterLayoutCapture( CaptureLayoutState );
 		_uiLockGate = new OperationLockGate( _operationLock, ApplyUiLockState );
@@ -289,10 +279,10 @@ public sealed partial class HomeView : Page
 				AddRail( s.RailAutomationName, s.Glyph, s.Label, s.PageId.Value, s.Tooltip, CreateTint( s.Colors ), () => { if( !_isUiLocked ) Select( s.PageId ); }, false );
 		}
 		_searchRailItem = AddRail(
-			"SearchRailItem", "\uE721", "Search", null, "Toggle Search Vault Panel (Ctrl+F)", SearchTint,
+			"SearchRailItem", "\uE721", "Search", null, "Toggle Search Vault Panel (Ctrl+F)", null,
 			() => { if( !_isUiLocked ) _panels.Toggle( DockPanelKind.Search ); }, false );
 		_statusRailItem = AddRail(
-			"StatusRailItem", "\uE9D9", "Status", null, "Toggle Status Log Panel (Alt+S)", StatusTint,
+			"StatusRailItem", "\uE9D9", "Status", null, "Toggle Status Log Panel (Alt+S)", null,
 			() => _panels.Toggle( DockPanelKind.Status ), false );
 		foreach( NavPageContribution bottom in _coordinator.Pages )
 		{
@@ -302,12 +292,13 @@ public sealed partial class HomeView : Page
 		ApplyNavIconTints();
 
 		NavRailItem AddRail(
-			string name, string glyph, string label, string? tag, string tip, NavIconTint tint, Action click, bool isBottom )
+			string name, string glyph, string label, string? tag, string tip, NavIconTint? tint, Action click, bool isBottom )
 		{
 			NavRailItem item = new() { Name = name, Glyph = glyph, Label = label, Tag = tag };
 			ToolTipService.SetToolTip( item, tip );
 			item.Click += ( _, _ ) => click();
-			_tintedRailItems.Add( (item, tint) );
+			if( tint is { } iconTint )
+				_tintedRailItems.Add( (item, iconTint) );
 			if( tag is not null )
 				_pageRailItems.Add( item );
 			if( isBottom )
@@ -318,9 +309,11 @@ public sealed partial class HomeView : Page
 		}
 	}
 
+	private void HomeView_ActualThemeChanged( FrameworkElement sender, object args ) => ApplyNavIconTints();
+
 	private void ApplyNavIconTints()
 	{
-		bool isDark = _theme?.IsDarkActive == true;
+		bool isDark = KernelThemeBrushes.IsDarkActive( this );
 		bool highContrast = _theme?.HighContrastText == true;
 		foreach( (NavRailItem item, NavIconTint tint) in _tintedRailItems )
 		{
@@ -328,8 +321,49 @@ public sealed partial class HomeView : Page
 			item.IconForeground = highContrast ? selected : ( isDark ? tint.DarkUnselected : tint.LightUnselected );
 			item.SelectedIconForeground = selected;
 		}
-		SearchDrawerIcon.Foreground = isDark ? SearchTint.DarkSelected : SearchTint.LightSelected;
-		StatusDrawerIcon.Foreground = isDark ? StatusTint.DarkSelected : StatusTint.LightSelected;
+		ApplyDrawerTint(
+			_searchRailItem,
+			SearchDrawerIcon,
+			isDark,
+			highContrast,
+			normalKey: "HackStatusRoTextBrush",
+			highContrastKey: "HackStatusRoTextHighContrastBrush",
+			fallbackKey: "PrimaryBrush" );
+		ApplyDrawerTint(
+			_statusRailItem,
+			StatusDrawerIcon,
+			isDark,
+			highContrast,
+			normalKey: "HackStatusCmTextBrush",
+			highContrastKey: "HackStatusCmTextHighContrastBrush",
+			fallbackKey: "SecondaryBrush" );
+	}
+
+	private void ApplyDrawerTint(
+		NavRailItem? railItem,
+		FontIcon drawerIcon,
+		bool isDark,
+		bool highContrast,
+		string normalKey,
+		string highContrastKey,
+		string fallbackKey )
+	{
+		SolidColorBrush? selected = KernelThemeBrushes.TryGetSolid( highContrastKey, isDark, this )
+			?? KernelThemeBrushes.TryGetSolid( fallbackKey, isDark, this )
+			?? KernelThemeBrushes.TryGetSolid( "OnSurfaceBrush", isDark, this );
+		SolidColorBrush? unselected = highContrast
+			? selected
+			: KernelThemeBrushes.TryGetSolid( normalKey, isDark, this )
+				?? KernelThemeBrushes.TryGetSolid( fallbackKey, isDark, this )
+				?? KernelThemeBrushes.TryGetSolid( "OnSurfaceVariantBrush", isDark, this );
+
+		if( railItem is not null )
+		{
+			railItem.IconForeground = unselected;
+			railItem.SelectedIconForeground = selected ?? unselected;
+		}
+		if( selected is not null )
+			drawerIcon.Foreground = selected;
 	}
 
 	private void SetDrawerRailSelected( DockPanelKind kind, bool selected )
@@ -403,6 +437,7 @@ public sealed partial class HomeView : Page
 		_uiLockGate.Detach();
 		if( _theme is not null )
 			_theme.ThemeChanged -= ApplyNavIconTints;
+		ActualThemeChanged -= HomeView_ActualThemeChanged;
 		_layoutCaptureRegistration.Dispose();
 		HideOverlay( _overlayElement );
 		ShellOverlayCanvas.Children.Clear();
@@ -534,18 +569,26 @@ public sealed partial class HomeView : Page
 			{
 				if( WindowHelper.MainWindow is { } win )
 					ApplyWindowPreset( win, config );
-				( NavFrame.Content as NotLoggedInView )?.RefreshMessage();
+				ApplySamePageNavigation( page );
 				return;
 			}
 			if( !await ApplyPresetAndWaitResizeAsync( config, request ) || NavFrame.CurrentSourcePageType == page )
+			{
+				if( request == _navigationRequest && NavFrame.CurrentSourcePageType == page )
+					ApplySamePageNavigation( page );
 				return;
+			}
 
 			bool firstPage = NavFrame.Content is null;
 			if( !firstPage )
 			{
 				await UiDispatcher.YieldSliceAsync();
 				if( request != _navigationRequest || NavFrame.CurrentSourcePageType == page )
+				{
+					if( request == _navigationRequest && NavFrame.CurrentSourcePageType == page )
+						ApplySamePageNavigation( page );
 					return;
+				}
 			}
 			_currentMenu = menu;
 			NavFrame.Navigate( page, null, new SuppressNavigationTransitionInfo() );
@@ -557,6 +600,26 @@ public sealed partial class HomeView : Page
 		catch( Exception ex )
 		{
 			HackLogger.Error( "Shell", $"Navigation to '{page.Name}' failed: {ex.Message}", ex );
+		}
+	}
+
+	private void ApplySamePageNavigation( Type page )
+	{
+		bool isNotLoggedIn = page == typeof( NotLoggedInView );
+		ApplicationSettingsView? settingsView = NavFrame.Content as ApplicationSettingsView;
+		bool isSettings = page == typeof( ApplicationSettingsView ) && settingsView is not null;
+		SamePageNavigationAction action = ShellNavigationRules.ResolveSamePageAction(
+			isNotLoggedInPage: isNotLoggedIn,
+			isSettingsPage: isSettings,
+			hasPendingSettingsSection: settingsView?.HasPendingSection == true );
+		switch( action )
+		{
+			case SamePageNavigationAction.RefreshNotLoggedIn:
+				( NavFrame.Content as NotLoggedInView )?.RefreshMessage();
+				break;
+			case SamePageNavigationAction.ApplyPendingSettingsSection:
+				settingsView?.ApplyPendingSectionIfAny();
+				break;
 		}
 	}
 

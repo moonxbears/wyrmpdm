@@ -229,26 +229,45 @@ public sealed class TransferThrottle
 
 		lock( _gate )
 		{
-			bool countDominated = fileCount >= _minCountFloor
-				&& fileCount >= Math.Max( 1, _currentBatchCount - 2 )
-				&& bytes < _currentBatchBytes / 2;
-			if( countDominated )
-			{
-				_ewmaFilesPerSecond = BlendEwma( _ewmaFilesPerSecond, fileCount / seconds );
-				int minStep = Math.Max( _minCountFloor, (int)Math.Floor( _currentBatchCount * MaxStepDownFactor ) );
-				int upStep = Math.Max( _currentBatchCount + 1, (int)Math.Ceiling( _currentBatchCount * MaxStepUpFactor ) );
-				int maxStep = Math.Min( _maxCountCeiling, upStep );
-				_currentBatchCount = Math.Clamp( (int)Math.Round( _ewmaFilesPerSecond * TargetRpcSeconds ), minStep, maxStep );
-				return;
-			}
-			if( bytes < MinBandwidthSampleBytes )
-				return;
+			bool hitCountBudget = fileCount >= _minCountFloor
+				&& fileCount >= Math.Max( 1, _currentBatchCount - 2 );
+			bool countDominated = hitCountBudget && bytes < _currentBatchBytes / 2;
 
-			_ewmaBytesPerSecond = BlendEwma( _ewmaBytesPerSecond, bytes / seconds );
-			long stepDown = Math.Max( MinBatchBytes, (long)( _currentBatchBytes * MaxStepDownFactor ) );
-			long stepUp = Math.Min( maxBytesCap, (long)( _currentBatchBytes * MaxStepUpFactor ) );
-			long targetBytes = (long)Math.Round( _ewmaBytesPerSecond * TargetRpcSeconds );
-			_currentBatchBytes = Math.Clamp( targetBytes, Math.Min( stepDown, maxBytesCap ), Math.Max( MinBatchBytes, stepUp ) );
+			if( fileCount > 0 )
+			{
+				double filesPerSecond = fileCount / seconds;
+				bool canRecoverCount = _currentBatchCount < _maxCountCeiling
+					&& filesPerSecond * TargetRpcSeconds > _currentBatchCount;
+				if( hitCountBudget || canRecoverCount )
+				{
+					_ewmaFilesPerSecond = BlendEwma( _ewmaFilesPerSecond, filesPerSecond );
+					int minStep = Math.Max( _minCountFloor, (int)Math.Floor( _currentBatchCount * MaxStepDownFactor ) );
+					int upStep = Math.Max( _currentBatchCount + 1, (int)Math.Ceiling( _currentBatchCount * MaxStepUpFactor ) );
+					int maxStep = Math.Min( _maxCountCeiling, upStep );
+					int targetCount = (int)Math.Round( _ewmaFilesPerSecond * TargetRpcSeconds );
+					_currentBatchCount = hitCountBudget
+						? Math.Clamp( targetCount, minStep, maxStep )
+						: Math.Clamp( Math.Max( _currentBatchCount, targetCount ), _currentBatchCount, maxStep );
+				}
+			}
+
+			if( bytes >= MinBandwidthSampleBytes )
+			{
+				double bytesPerSecond = bytes / seconds;
+				bool canRecoverBytes = countDominated
+					&& ( ( _ewmaBytesPerSecond > 0 && bytesPerSecond > _ewmaBytesPerSecond )
+						|| ( _ewmaBytesPerSecond <= 0 && bytesPerSecond * TargetRpcSeconds > _currentBatchBytes ) );
+				if( !countDominated || canRecoverBytes )
+				{
+					_ewmaBytesPerSecond = BlendEwma( _ewmaBytesPerSecond, bytesPerSecond );
+					long stepDown = Math.Max( MinBatchBytes, (long)( _currentBatchBytes * MaxStepDownFactor ) );
+					long stepUp = Math.Min( maxBytesCap, (long)( _currentBatchBytes * MaxStepUpFactor ) );
+					long targetBytes = (long)Math.Round( _ewmaBytesPerSecond * TargetRpcSeconds );
+					_currentBatchBytes = !countDominated
+						? Math.Clamp( targetBytes, Math.Min( stepDown, maxBytesCap ), Math.Max( MinBatchBytes, stepUp ) )
+						: Math.Clamp( Math.Max( _currentBatchBytes, targetBytes ), Math.Min( _currentBatchBytes, maxBytesCap ), Math.Max( MinBatchBytes, stepUp ) );
+				}
+			}
 		}
 	}
 

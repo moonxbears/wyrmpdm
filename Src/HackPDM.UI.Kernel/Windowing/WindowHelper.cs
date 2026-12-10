@@ -153,7 +153,11 @@ public static partial class WindowHelper
 			return null;
 		}
 		if( window.Content is Frame frame )
+		{
 			frame.Content = page;
+			if( HackAppHost.TryGetServices( out IEditionServiceProvider? sp ) )
+				sp?.GetOptional<ITypographyController>()?.ApplyToElement( page );
+		}
 		PageWindows.AddOrUpdate( page, window );
 		TrackExternalWindow( window );
 
@@ -322,7 +326,18 @@ public static partial class WindowHelper
 		ApplyAppIcon( window );
 		X11WindowInterop.KeepRenderChildInSync( window );
 		if( withFrame )
-			window.Content = page is not null ? new Frame { Content = page } : new Frame();
+		{
+			Frame frame = page is not null ? new Frame { Content = page } : new Frame();
+			frame.Navigated += static ( _, args ) =>
+			{
+				if( args.Content is FrameworkElement navigated
+					&& HackAppHost.TryGetServices( out IEditionServiceProvider? navSp ) )
+				{
+					navSp?.GetOptional<ITypographyController>()?.ApplyToElement( navigated );
+				}
+			};
+			window.Content = frame;
+		}
 		WindowPreset preset = Preset( resolvedKey );
 		if( persistBounds )
 			WindowStateTracker.TrackWindow( window, resolvedKey );
@@ -330,7 +345,10 @@ public static partial class WindowHelper
 		if( HackAppHost.TryGetServices( out IEditionServiceProvider? sp ) && sp is not null )
 		{
 			sp.GetOptional<IThemeController>()?.Attach( window );
-			sp.GetOptional<ITypographyController>()?.Attach( window );
+			ITypographyController? typography = sp.GetOptional<ITypographyController>();
+			typography?.Attach( window );
+			if( page is not null )
+				typography?.ApplyToElement( page );
 		}
 		UiLockCoordinator.TrackWindow( window, resolvedKey );
 		return preset;

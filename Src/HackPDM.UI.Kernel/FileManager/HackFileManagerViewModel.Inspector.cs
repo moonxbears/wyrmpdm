@@ -1,11 +1,13 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
+using HackPDM.Core.Primitives;
 using HackPDM.Core.Services;
 using HackPDM.Infrastructure;
 using HackPDM.Presentation.Contracts;
@@ -73,16 +75,29 @@ public sealed partial class HackFileManagerViewModel
 	public Task LoadSelectedDetailTabAsync( EntryRow? entry )
 		=> LoadDetailsAsync( entry, "Switching detail tab" );
 
+	public Task SetWhereUsedAllVersionsAsync( bool allVersions )
+	{
+		DetailStore.SetWhereUsedAllVersions( allVersions );
+		if( IsDisposed
+			|| _currentDetailEntry is not { } entry
+			|| !string.Equals( SelectedDetailTab, PdmConstants.ParentTab, StringComparison.Ordinal ) )
+			return Task.CompletedTask;
+		return LoadDetailsAsync( entry, "Updating Where Used scope" );
+	}
+
 	public Task PreviewVersionAsync( int? versionId, string? localPath = null )
 		=> LoadPreviewCoreAsync(
 			versionId is > 0 || !string.IsNullOrEmpty( localPath ),
 			async token =>
 			{
-				(byte[]? bytes, _) = await FetchPreviewBytesAsync(
+				(byte[]? bytes, string? resolvedLocal) = await FetchPreviewBytesAsync(
 					versionId,
 					() => !string.IsNullOrEmpty( localPath ) && File.Exists( localPath ) ? localPath : null,
+					preferLocal: false,
 					token );
-				return bytes is { Length: > 0 } ? new EntryPreview( bytes, null ) : null;
+				return bytes is { Length: > 0 }
+					? new EntryPreview( bytes, null )
+					: !string.IsNullOrEmpty( resolvedLocal ) ? new EntryPreview( null, resolvedLocal ) : null;
 			},
 			$"version {versionId}" );
 
@@ -91,37 +106,91 @@ public sealed partial class HackFileManagerViewModel
 			entry is not null,
 			async token =>
 			{
+				bool preferLocal = entry!.Status is FileStatus.Lo or FileStatus.Cm or FileStatus.Lm;
 				(byte[]? image, string? localPath) = await FetchPreviewBytesAsync(
-					entry!.LatestId,
+					entry.LatestId,
 					() => entry.LocalFile is { Exists: true } local ? local.FullName : null,
+					preferLocal,
 					token );
 				if( !token.IsCancellationRequested && ReferenceEquals( _currentDetailEntry, entry ) )
 					_previewLoadedForCurrent = true;
 				return image is { Length: > 0 }
 					? new EntryPreview( image, null )
-					: entry.Status is FileStatus.Lo ? new EntryPreview( null, localPath ) : null;
+					: !string.IsNullOrEmpty( localPath ) ? new EntryPreview( null, localPath ) : null;
 			},
 			$"'{entry?.Name}'" );
 
 	private async Task<(byte[]? Bytes, string? LocalPath)> FetchPreviewBytesAsync(
 		int? versionId,
 		Func<string?> resolveLocalPath,
+		bool preferLocal,
 		CancellationToken token )
 	{
 		if( token.IsCancellationRequested )
 			return (null, null);
+
+		if( preferLocal )
+		{
+			(byte[]? localBytes, string? localPath) = await TryFetchLocalPreviewAsync( resolveLocalPath, token );
+			if( token.IsCancellationRequested )
+				return (null, null);
+			if( localBytes is { Length: > 0 } )
+				return (localBytes, localPath);
+
+			byte[]? fallbackRemote = versionId is > 0 ? await _details.GetPreviewImageAsync( versionId.Value, token ) : null;
+			return token.IsCancellationRequested ? (null, null) : (fallbackRemote, localPath);
+		}
+
 		byte[]? bytes = versionId is > 0 ? await _details.GetPreviewImageAsync( versionId.Value, token ) : null;
 		if( token.IsCancellationRequested )
 			return (null, null);
 		if( bytes is { Length: > 0 } )
 			return (bytes, null);
 
+		(byte[]? fallbackLocal, string? resolvedPath) = await TryFetchLocalPreviewAsync( resolveLocalPath, token );
+		return token.IsCancellationRequested ? (null, null) : (fallbackLocal, resolvedPath);
+	}
+
+	private async Task<(byte[]? Bytes, string? LocalPath)> TryFetchLocalPreviewAsync(
+		Func<string?> resolveLocalPath,
+		CancellationToken token )
+	{
 		string? localPath = await Task.Run( () => token.IsCancellationRequested ? null : resolveLocalPath() );
-		if( token.IsCancellationRequested )
+		if( token.IsCancellationRequested || string.IsNullOrEmpty( localPath ) )
 			return (null, null);
-		if( localPath is not null )
-			bytes = await _details.GetLocalPreviewImageAsync( localPath, token );
+
+		byte[]? bytes = await _details.GetLocalPreviewImageAsync( localPath, token );
+		if( token.IsCancellationRequested || bytes is { Length: > 0 } )
+			return (bytes, localPath);
+
+		string ext = Path.GetExtension( localPath );
+		if( !string.IsNullOrEmpty( ext )
+			&& PreviewImageValidator.SupportedExtensions.Contains( ext, StringComparer.OrdinalIgnoreCase ) )
+		{
+			bytes = await TryReadLocalImagePreviewAsync( localPath, token );
+		}
 		return token.IsCancellationRequested ? (null, null) : (bytes, localPath);
+	}
+
+	private static async Task<byte[]?> TryReadLocalImagePreviewAsync( string localPath, CancellationToken token )
+	{
+		try
+		{
+			FileInfo info = new( localPath );
+			if( !info.Exists || info.Length is <= 0 or > PreviewImageValidator.MaxBytes )
+				return null;
+			byte[] data = await File.ReadAllBytesAsync( localPath, token );
+			return PreviewImageValidator.Validate( data ) is null ? data : null;
+		}
+		catch( OperationCanceledException )
+		{
+			return null;
+		}
+		catch( Exception ex )
+		{
+			HackLogger.Debug( "Preview", $"Could not read local image preview '{localPath}': {ex.Message}" );
+			return null;
+		}
 	}
 
 	private async Task LoadDetailsAsync( EntryRow? entry, string actionLabel )

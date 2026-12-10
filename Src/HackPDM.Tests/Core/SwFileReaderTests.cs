@@ -40,8 +40,13 @@ internal static class SwSamples
 		for( DirectoryInfo? dir = new( AppContext.BaseDirectory ); dir is not null; dir = dir.Parent )
 		{
 			string candidate = Path.Combine( dir.FullName, "support_files" );
-			if( Directory.Exists( candidate ) )
+			if( Directory.Exists( candidate )
+				&& File.Exists( Path.Combine( candidate, "old.SLDPRT" ) )
+				&& File.Exists( Path.Combine( candidate, "old.SLDASM" ) )
+				&& File.Exists( Path.Combine( candidate, "new.SLDASM" ) ) )
 				return candidate;
+			if( File.Exists( Path.Combine( dir.FullName, "HackPDM.Lite.sln" ) ) )
+				break;
 		}
 		return null;
 	}
@@ -722,8 +727,101 @@ public sealed class SwFileReaderRobustnessTests : IDisposable
 		Assert.Equal( 123.4567m, props[ "CurrencyVal" ].Value );
 		Assert.Equal( true, props[ "BoolVal" ].Value );
 		Assert.Equal( oaDate, props[ "DateVal" ].Value );
+		Assert.Equal( DateTimeKind.Utc, Assert.IsType<DateTime>( props[ "DateVal" ].Value ).Kind );
 		Assert.Equal( ftDate, props[ "FileTimeVal" ].Value );
+		Assert.Equal( DateTimeKind.Utc, Assert.IsType<DateTime>( props[ "FileTimeVal" ].Value ).Kind );
 		Assert.Equal( ( "text", (object)"Unicode_Śruba" ), ( props[ "BStrVal" ].Type, props[ "BStrVal" ].Value ) );
+	}
+
+	[Fact]
+	public void OlePropertySet_CodePage1252_DecodesWindowsAnsiCharacters()
+	{
+		// SyntheticOleBuilder writes CP1252 strings via Latin-1 bytes; 0x80='€', 0x97='—', 0x94='”' in Windows-1252.
+		byte[] stream = SyntheticOleBuilder.BuildOlePropertySet(
+		[
+			( "AnsiText", OlePropertySet.VarType.LpStr, "\u0080100\u0097\u0094" ),
+		], codePage: 1252 );
+
+		List<(string Name, ushort VarType, object? Value)> props = OlePropertySet.ReadUserDefined( stream );
+		(string Name, ushort VarType, object? Value) ansi = Assert.Single( props );
+		Assert.Equal( "AnsiText", ansi.Name );
+		Assert.Equal( "\u20AC100\u2014\u201D", ansi.Value );
+	}
+
+	[Fact]
+	public void OlePropertySet_InvalidOaDateAndFileTime_ReturnNullWithoutThrowing()
+	{
+		byte[] stream = BuildOlePropertySetWithInvalidDates();
+		Dictionary<string, object?> byName = OlePropertySet.ReadUserDefined( stream ).ToDictionary( p => p.Name, p => p.Value );
+		Assert.True( byName.ContainsKey( "BadOaDate" ) );
+		Assert.True( byName.ContainsKey( "BadFileTime" ) );
+		Assert.Null( byName[ "BadOaDate" ] );
+		Assert.Null( byName[ "BadFileTime" ] );
+	}
+
+	internal static byte[] BuildOlePropertySetWithInvalidDates()
+	{
+		DateTime sentinelOa = new( 2024, 3, 4, 5, 6, 7, DateTimeKind.Utc );
+		DateTime sentinelFt = new( 2025, 7, 8, 9, 10, 11, DateTimeKind.Utc );
+		byte[] stream = SyntheticOleBuilder.BuildOlePropertySet(
+		[
+			( "BadOaDate", OlePropertySet.VarType.Date, sentinelOa ),
+			( "BadFileTime", OlePropertySet.VarType.FileTime, sentinelFt ),
+		], codePage: 1252 );
+
+		byte[] oaNeedle = new byte[ 8 ];
+		BinaryPrimitives.WriteDoubleLittleEndian( oaNeedle, sentinelOa.ToOADate() );
+		int oaPos = stream.AsSpan().IndexOf( oaNeedle );
+		Assert.True( oaPos >= 0 );
+		BinaryPrimitives.WriteDoubleLittleEndian( stream.AsSpan( oaPos, 8 ), double.NaN );
+
+		byte[] ftNeedle = new byte[ 8 ];
+		BinaryPrimitives.WriteInt64LittleEndian( ftNeedle, sentinelFt.ToFileTimeUtc() );
+		int ftPos = stream.AsSpan().IndexOf( ftNeedle );
+		Assert.True( ftPos >= 0 );
+		BinaryPrimitives.WriteInt64LittleEndian( stream.AsSpan( ftPos, 8 ), -1L );
+
+		return stream;
+	}
+
+	[Fact]
+	public void SwStreamStore_FileBackedMode_StreamsModernAndOleContainersWithoutFullMemoryBuffer()
+	{
+		byte[] padding = new byte[ 80 * 1024 ];
+		new Random( 42 ).NextBytes( padding );
+		const string expectedXml = "<Properties><property name=\"PartNo\"><lpstr>BIG-ASM-01</lpstr></property></Properties>";
+		byte[] modernBytes = SwStreamStoreChunkTests.Container(
+			SwStreamStoreChunkTests.Chunk( "Body/LargePayload", padding ),
+			SwStreamStoreChunkTests.Chunk( "docProps/custom.xml", expectedXml ) );
+
+		string modernPath = _dir.WriteBytes( "large-modern.SLDASM", modernBytes );
+		using( FileStream held = new( modernPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete ) )
+		{
+			SwStreamStore modernStore = SwStreamStore.Open( modernPath, inMemoryThresholdBytes: 1024 );
+			Assert.True( modernStore.IsFileBacked );
+			Assert.Equal( SwStreamStore.ContainerFormat.Modern, modernStore.Format );
+			Assert.Equal( expectedXml, modernStore.GetText( "docProps/custom.xml" ) );
+			Assert.Equal( padding, modernStore.Get( "Body/LargePayload" ) );
+		}
+
+		byte[] regularPayload = new byte[ 5000 ];
+		for( int i = 0; i < regularPayload.Length; i++ )
+			regularPayload[ i ] = (byte)( i & 0xFF );
+		byte[] miniPayload = Encoding.UTF8.GetBytes( "small-mini-stream-payload" );
+		byte[] zlbPayload = SyntheticOleBuilder.BuildOleHeader2Refs( @"C:\Vault\StreamedRef.SLDPRT" );
+		byte[] oleBytes = new SyntheticOleBuilder()
+			.AddStream( "Contents/LargeRegular", regularPayload )
+			.AddStream( "Contents/SmallMini", miniPayload )
+			.AddZlbStream( "Header2", zlbPayload )
+			.Build();
+
+		string olePath = _dir.WriteBytes( "large-ole.SLDASM", oleBytes );
+		SwStreamStore oleStore = SwStreamStore.Open( olePath, inMemoryThresholdBytes: 1024 );
+		Assert.True( oleStore.IsFileBacked );
+		Assert.Equal( SwStreamStore.ContainerFormat.Ole, oleStore.Format );
+		Assert.Equal( regularPayload, oleStore.Get( "Contents/LargeRegular" ) );
+		Assert.Equal( miniPayload, oleStore.Get( "Contents/SmallMini" ) );
+		Assert.Equal( zlbPayload, oleStore.Get( "Header2" ) );
 	}
 
 	[Fact]
@@ -772,5 +870,56 @@ public sealed class SwFileReaderRobustnessTests : IDisposable
 		Assert.NotNull( _reader.GetPreviewPng( oldPart ) );
 		Assert.Contains( _reader.GetDependencies( oldAsm )!, d => d[ 0 ] == "new.SLDPRT" );
 		Assert.Contains( _reader.GetDependencies( newAsm )!, d => d[ 0 ] == "old.SLDASM" );
+	}
+}
+
+/// <summary>Verifies SolidWorks format parser fallback warnings are emitted via <see cref="HackLogger"/>.</summary>
+[Collection( SharedStateCollection.Name )]
+public sealed class SwFormatLoggingTests : IDisposable
+{
+	private readonly TempDir _logDir = new( "sw-format-log" );
+
+	public SwFormatLoggingTests()
+	{
+		HackLogger.FlushAsync().GetAwaiter().GetResult();
+		HackLogger.Configure( _logDir.Path, HackLogLevel.Warning, maxFileBytes: 64 * 1024, maxRetainedFiles: 2 );
+	}
+
+	public void Dispose()
+	{
+		TestKit.TryIgnore( () => HackLogger.FlushAsync().GetAwaiter().GetResult() );
+		HackLogger.ResetToDefaults();
+		_logDir.Dispose();
+	}
+
+	private string ReadLogs()
+		=> string.Concat( Directory.GetFiles( _logDir.Path, "hackpdm-*.log" ).Select( File.ReadAllText ) );
+
+	[Fact]
+	public async Task OlePropertySet_InvalidDates_LogWarningsToHackLogger()
+	{
+		byte[] stream = SwFileReaderRobustnessTests.BuildOlePropertySetWithInvalidDates();
+		_ = OlePropertySet.ReadUserDefined( stream );
+
+		await HackLogger.FlushAsync();
+		string logs = ReadLogs();
+		Assert.Contains( "[OlePropertySet]", logs );
+		Assert.Contains( "VT_DATE", logs );
+		Assert.Contains( "VT_FILETIME", logs );
+	}
+
+	[Fact]
+	public async Task ConfigHeaderReader_MalformedStream_LogsWarningToHackLogger()
+	{
+		byte[] badHeader = [ 0xFF, 0xFF, 0x01, 0x00, 0x02, 0x00, (byte)'A', (byte)'B', 0x01, 0x00, 0x00, 0x00 ];
+		SwStreamStore store = StoreFrom(
+			Chunk( "_MO_VERSION_12500/Header", [ 0 ] ),
+			Chunk( "Contents/CMgrHdr2", badHeader ) );
+
+		Assert.Empty( ConfigHeaderReader.ReadNames( store ) );
+
+		await HackLogger.FlushAsync();
+		string logs = ReadLogs();
+		Assert.Contains( "[ConfigHeaderReader]", logs );
 	}
 }

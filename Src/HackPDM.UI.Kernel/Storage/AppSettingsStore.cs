@@ -37,6 +37,7 @@ public static class AppSettingsStore
 	public static Task<JsonFileSettingsProvider> EnsureLoadedAsync( CancellationToken ct = default )
 		=> Backend.EnsureLoadedAsync( ct );
 	public static JsonFileSettingsProvider GetOrOpen() => Backend.GetOrOpen();
+	public static bool Reload() => Backend.Reload();
 	internal static AppUiConfig LoadUiConfig() => Backend.LoadUiConfig();
 	internal static Task BeginFlushFromUiThread( CancellationToken ct = default )
 		=> Backend.BeginFlushFromUiThread( Backend.GlobalData, ct );
@@ -83,6 +84,8 @@ public sealed class UiConfigStore : IUiConfigStore
 
 	public Task FlushAsync( CancellationToken ct = default )
 		=> AppSettingsStore.Backend.FlushUiConfigAsync( GlobalData, ct );
+
+	public bool Reload() => AppSettingsStore.Reload();
 
 	public void SaveSafe()
 	{

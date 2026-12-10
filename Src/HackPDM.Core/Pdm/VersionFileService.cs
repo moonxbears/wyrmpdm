@@ -1,7 +1,9 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 
 using HackPDM.Core.Configuration;
+using HackPDM.Core.Contracts;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Primitives;
 
@@ -16,6 +18,26 @@ internal enum VersionSkipReason
 	LocalModified,
 	ConflictRpcFailed,
 }
+
+internal sealed record VersionFilterResult(
+	List<HpVersion> Ready,
+	List<HpVersion> Failed,
+	List<HpVersion> SkippedLocalModified );
+
+internal sealed record VersionBatchDownloadOutcome(
+	int DownloadedCount,
+	int SkippedCount,
+	int KeptLocalChangesCount,
+	long BytesDownloaded,
+	List<HpVersion> Failed,
+	List<PdmItemError> ItemErrors );
+
+internal sealed record ReleaseCheckoutsOutcome(
+	IReadOnlyList<int> ReleasedEntryIds,
+	int RevertedFileCount,
+	int KeptModifiedCount,
+	int FailedCount,
+	IReadOnlyList<PdmItemError> ItemErrors );
 
 internal sealed class DeltaProgressCoalescer( Action<int, int>? target, int itemThreshold = 16, long intervalMs = 80 )
 {
@@ -222,63 +244,154 @@ public static class VersionFileService
 		return wrote;
 	}
 
-	public static Task<List<HpVersion>> DownloadAllAsync(
+	public static async Task<List<HpVersion>> DownloadAllAsync(
 		this IEnumerable<HpVersion> versions, CancellationToken token = default, OperationPauseController? pause = null,
 		Action<int, long>? onVersionCompleted = null, Action<int, int>? onProgress = null,
 		Action<long>? onBytesDownloaded = null, Action<StatusMessage, string>? log = null )
 	{
+		VersionBatchDownloadOutcome outcome = await DownloadAllDetailedAsync(
+			versions, overwriteLocalModified: false, FileConflictResolution.Skip, token, pause,
+			onVersionCompleted, onProgress, onBytesDownloaded, log ).ConfigureAwait( false );
+		return outcome.Failed;
+	}
+
+	internal static Task<VersionBatchDownloadOutcome> DownloadAllDetailedAsync(
+		IEnumerable<HpVersion> versions,
+		bool overwriteLocalModified = false,
+		FileConflictResolution conflictResolution = FileConflictResolution.Skip,
+		CancellationToken token = default,
+		OperationPauseController? pause = null,
+		Action<int, long>? onVersionCompleted = null,
+		Action<int, int>? onProgress = null,
+		Action<long>? onBytesDownloaded = null,
+		Action<StatusMessage, string>? log = null )
+	{
 		HpVersion[] versionList = versions as HpVersion[] ?? [ .. versions ];
 		if( versionList.Length == 0 )
-			return Task.FromResult<List<HpVersion>>( [] );
+			return Task.FromResult( new VersionBatchDownloadOutcome( 0, 0, 0, 0, [], [] ) );
 
 		return Task.Run( async () =>
 		{
-			var (ready, failed) = await FilterVersionsForDownloadAsync(
+			bool allowOverwrite = overwriteLocalModified || conflictResolution == FileConflictResolution.Overwrite;
+			int downloadedCount = 0;
+			int skippedCount = 0;
+			int keptLocalChangesCount = 0;
+			long totalBytesDownloaded = 0;
+			List<PdmItemError> itemErrors = [];
+			Lock outcomeGate = new();
+
+			VersionFilterResult filtered = await FilterVersionsForDownloadAsync(
 				versionList, strictLatest: false,
 				onSkip: ( reason, v, localPath ) =>
 				{
+					string itemId = ( v.id ?? 0 ).ToString( CultureInfo.InvariantCulture );
 					switch( reason )
 					{
 						case VersionSkipReason.UpToDate:
+							Interlocked.Increment( ref skippedCount );
 							if( v.id is int id and > 0 )
 								onVersionCompleted?.Invoke( id, 0 );
 							onProgress?.Invoke( 0, 1 );
 							break;
 						case VersionSkipReason.LocalModified:
-							HackLogger.Warn( nameof( VersionFileService ),
-								$"Kept local changes to '{localPath}' instead of overwriting with historical version {v.id}." );
-							log?.Invoke( StatusMessage.WARNING,
-								$"Kept local changes to {localPath} instead of overwriting with version {v.id}." );
-							onProgress?.Invoke( 0, 1 );
+							if( conflictResolution == FileConflictResolution.Fail )
+							{
+								lock( outcomeGate )
+								{
+									itemErrors.Add( new PdmItemError(
+										itemId, PdmErrorCode.Conflict,
+										$"Local file '{localPath}' has uncommitted modifications.", DisplayPath( v ) ) );
+								}
+								onProgress?.Invoke( 1, 0 );
+							}
+							else
+							{
+								Interlocked.Increment( ref skippedCount );
+								Interlocked.Increment( ref keptLocalChangesCount );
+								HackLogger.Warn( nameof( VersionFileService ),
+									$"Kept local changes to '{localPath}' instead of overwriting with historical version {v.id}." );
+								log?.Invoke( StatusMessage.WARNING,
+									$"Kept local changes to {localPath} instead of overwriting with version {v.id}." );
+								onProgress?.Invoke( 0, 1 );
+							}
+							break;
+						case VersionSkipReason.BadPath:
+							lock( outcomeGate )
+							{
+								itemErrors.Add( new PdmItemError(
+									itemId, PdmErrorCode.InvalidInput,
+									"Invalid or unsafe local target path.", DisplayPath( v ) ) );
+							}
+							onProgress?.Invoke( 1, 0 );
+							break;
+						case VersionSkipReason.UnreadableLocal:
+							lock( outcomeGate )
+							{
+								itemErrors.Add( new PdmItemError(
+									itemId, PdmErrorCode.IoError,
+									$"Could not read local file '{localPath}' for conflict verification.", DisplayPath( v ) ) );
+							}
+							onProgress?.Invoke( 1, 0 );
+							break;
+						case VersionSkipReason.ConflictRpcFailed:
+							lock( outcomeGate )
+							{
+								itemErrors.Add( new PdmItemError(
+									itemId, PdmErrorCode.UpstreamError,
+									"Could not verify vault version history for modified local file.", DisplayPath( v ) ) );
+							}
+							onProgress?.Invoke( 1, 0 );
 							break;
 						default:
 							onProgress?.Invoke( 1, 0 );
 							break;
 					}
-				}, token, pause, log ).ConfigureAwait( false );
+				}, token, pause, log, overwriteLocalModified: allowOverwrite ).ConfigureAwait( false );
 
-			if( ready.Count > 0 )
+			List<HpVersion> failed = filtered.Failed;
+			if( conflictResolution == FileConflictResolution.Fail && filtered.SkippedLocalModified.Count > 0 )
 			{
-				Lock failedGate = new();
+				failed.AddRange( filtered.SkippedLocalModified );
+				return new VersionBatchDownloadOutcome(
+					0, Volatile.Read( ref skippedCount ), 0, 0, failed, itemErrors );
+			}
+
+			if( filtered.Ready.Count > 0 )
+			{
 				int maxBatch = ClampedBatchSize();
 				int maxConcurrency = Math.Clamp(
 					OdooDefaults.Instance?.Lookups.ConcurrencySize ?? OdooLookupCache.DefaultConcurrency, 1, 4 );
 				await DownloadAdaptiveCoreAsync(
-					ready, token,
+					filtered.Ready, token,
 					onSucceeded: ( ver, bytes ) =>
 					{
+						Interlocked.Increment( ref downloadedCount );
+						if( bytes > 0 )
+							Interlocked.Add( ref totalBytesDownloaded, bytes );
 						if( ver.id is int id and > 0 )
 							onVersionCompleted?.Invoke( id, bytes );
 					},
-					onFailed: ( ver, _ ) =>
+					onFailed: ( ver, reason ) =>
 					{
-						lock( failedGate )
+						lock( outcomeGate )
+						{
 							failed.Add( ver );
+							itemErrors.Add( new PdmItemError(
+								( ver.id ?? 0 ).ToString( CultureInfo.InvariantCulture ),
+								PdmErrorCode.UpstreamError, reason, DisplayPath( ver ) ) );
+						}
 					},
 					maxBatch, maxConcurrency, ContentTransfer.MaxAttempts,
 					log, onProgress, onBytesDownloaded, controller: null, pause ).ConfigureAwait( false );
 			}
-			return failed;
+
+			return new VersionBatchDownloadOutcome(
+				Volatile.Read( ref downloadedCount ),
+				Volatile.Read( ref skippedCount ),
+				Volatile.Read( ref keptLocalChangesCount ),
+				Volatile.Read( ref totalBytesDownloaded ),
+				failed,
+				itemErrors );
 		}, token );
 	}
 
@@ -294,17 +407,19 @@ public static class VersionFileService
 		return hack;
 	}
 
-	internal static async Task<(List<HpVersion> Ready, List<HpVersion> Failed)> FilterVersionsForDownloadAsync(
+	internal static async Task<VersionFilterResult> FilterVersionsForDownloadAsync(
 		IReadOnlyList<HpVersion> versions, bool strictLatest, Action<VersionSkipReason, HpVersion, string?> onSkip,
-		CancellationToken token, OperationPauseController? pause = null, Action<StatusMessage, string>? log = null )
+		CancellationToken token, OperationPauseController? pause = null, Action<StatusMessage, string>? log = null,
+		bool overwriteLocalModified = false )
 	{
 		FilterSlot[] slots = new FilterSlot[ versions.Count ];
 		Parallel.For( 0, versions.Count, AsyncHelper.ParallelOptions( FileOps.DiskParallelism, token ),
-			i => slots[ i ] = ClassifyLocalSlot( versions[ i ], strictLatest, onSkip ) );
+			i => slots[ i ] = ClassifyLocalSlot( versions[ i ], strictLatest, overwriteLocalModified, onSkip ) );
 
 		List<HpVersion> ready = new( versions.Count );
 		List<(HpVersion Version, string LocalPath, string? ServerPath, string LocalChecksum)> conflicts = [];
 		List<HpVersion> failed = [];
+		List<HpVersion> skippedLocalModified = [];
 		for( int i = 0; i < versions.Count; i++ )
 		{
 			FilterSlot slot = slots[ i ];
@@ -325,37 +440,37 @@ public static class VersionFileService
 					() => FetchVaultChecksumsForPathsAsync( conflicts.Select( static c => c.ServerPath ), token, log ),
 					token ).ConfigureAwait( false );
 			}
-			catch( Exception ex ) when( !strictLatest && ex is not OperationCanceledException )
+			catch( Exception ex ) when( ex is not OperationCanceledException )
 			{
 				HackLogger.Warn( nameof( VersionFileService ),
-					$"Could not verify local file modifications before version download: {ex.Message}", ex );
-				foreach( var c in conflicts )
+					$"Could not verify local file modifications before download: {ex.Message}", ex );
+				foreach( (HpVersion version, string localPath, string? _, string _) in conflicts )
 				{
-					failed.Add( c.Version );
-					onSkip( VersionSkipReason.ConflictRpcFailed, c.Version, c.LocalPath );
+					failed.Add( version );
+					onSkip( VersionSkipReason.ConflictRpcFailed, version, localPath );
 				}
 			}
 
 			if( known is not null )
 			{
-				foreach( var (version, localPath, serverPath, localChecksum) in conflicts )
+				foreach( (HpVersion version, string localPath, string? serverPath, string localChecksum) in conflicts )
 				{
 					token.ThrowIfCancellationRequested();
 					if( serverPath is null || !known.Contains( $"{serverPath}\0{localChecksum}" ) )
 					{
 						onSkip( VersionSkipReason.LocalModified, version, localPath );
-						failed.Add( version );
+						skippedLocalModified.Add( version );
 						continue;
 					}
 					ready.Add( version );
 				}
 			}
 		}
-		return ( ready, failed );
+		return new VersionFilterResult( ready, failed, skippedLocalModified );
 	}
 
 	private static FilterSlot ClassifyLocalSlot(
-		HpVersion version, bool strictLatest, Action<VersionSkipReason, HpVersion, string?> onSkip )
+		HpVersion version, bool strictLatest, bool overwriteLocalModified, Action<VersionSkipReason, HpVersion, string?> onSkip )
 	{
 		string? expectedChecksum = ExpectedChecksum( version );
 		if( strictLatest && expectedChecksum is null )
@@ -382,6 +497,8 @@ public static class VersionFileService
 			onSkip( VersionSkipReason.UpToDate, version, localPath );
 			return default;
 		}
+		if( overwriteLocalModified )
+			return new( FilterSlotKind.Ready );
 		if( localChecksum is not null )
 		{
 			string? serverPath = version.windows_complete_name
@@ -476,16 +593,58 @@ public static class VersionFileService
 		Action<int, int>? progress = null, bool verifyLocalChanges = true, bool revertLocalChanges = false,
 		CancellationToken token = default )
 	{
-		List<HpEntry> eligible = [ .. entries.Where( entry => entry.CanUnCheckOut( currentUserId ) ) ];
+		ReleaseCheckoutsOutcome outcome = await ReleaseCheckoutsDetailedAsync(
+			entries, currentUserId, currentNodeId: null, forceOtherMachine: false,
+			log, progress, verifyLocalChanges, revertLocalChanges, token ).ConfigureAwait( false );
+		return ( outcome.ReleasedEntryIds.Count, outcome.KeptModifiedCount );
+	}
+
+	internal static async Task<ReleaseCheckoutsOutcome> ReleaseCheckoutsDetailedAsync(
+		HpEntry[] entries, int currentUserId, int? currentNodeId = null, bool forceOtherMachine = false,
+		Action<StatusMessage, string>? log = null, Action<int, int>? progress = null,
+		bool verifyLocalChanges = true, bool revertLocalChanges = false,
+		CancellationToken token = default )
+	{
+		int? effectiveNodeId = currentNodeId ?? OdooDefaults.Instance?.Lookups.MyNode?.id;
+		List<HpEntry> eligible = new( entries.Length );
+		List<PdmItemError> itemErrors = [];
+		foreach( HpEntry entry in entries )
+		{
+			if( entry.CanUnCheckOut( currentUserId, effectiveNodeId, forceOtherMachine ) )
+			{
+				eligible.Add( entry );
+			}
+			else if( entry.IsCheckedOutByUserOnOtherNode( currentUserId, effectiveNodeId ) )
+			{
+				string otherNode = entry.checkout_node?.name ?? $"workstation #{entry.checkout_node?.id}";
+				string message = $"Checked out by you on another workstation ({otherNode}); force undo checkout to release.";
+				entry.LastError = message;
+				log?.Invoke( StatusMessage.ERROR, $"Cannot undo the check out of {entry.name}: {message}" );
+				itemErrors.Add( new PdmItemError(
+					( entry.id ?? 0 ).ToString( CultureInfo.InvariantCulture ),
+					PdmErrorCode.Conflict, message, entry.name ) );
+			}
+			else if( entry.checkout_user?.id is int holder and > 0 && holder != currentUserId )
+			{
+				string message = $"Checked out to {entry.checkout_user.name ?? $"user {holder}"}.";
+				entry.LastError = message;
+				log?.Invoke( StatusMessage.ERROR, $"Cannot undo the check out of {entry.name}: {message}" );
+				itemErrors.Add( new PdmItemError(
+					( entry.id ?? 0 ).ToString( CultureInfo.InvariantCulture ),
+					PdmErrorCode.Forbidden, message, entry.name ) );
+			}
+		}
+
 		log?.Invoke( StatusMessage.INFO, $"{eligible.Count} uncheck outs" );
 		if( eligible.Count == 0 )
-			return ( 0, 0 );
+			return new ReleaseCheckoutsOutcome( [], 0, 0, itemErrors.Count, itemErrors );
 
 		Dictionary<int, HpVersion> latestVersionsById = ( verifyLocalChanges || revertLocalChanges )
 			? await FetchLatestVersionsForExistingLocalsAsync( eligible, token ).ConfigureAwait( false )
 			: [];
 
-		int releasedCount = 0;
+		List<int> releasedIds = new( eligible.Count );
+		int revertedFileCount = 0;
 		int keptModifiedCount = 0;
 		int processed = 0;
 		for( int offset = 0; offset < eligible.Count; offset += UnCheckoutBatchSize )
@@ -500,31 +659,73 @@ public static class VersionFileService
 				log?.Invoke( StatusMessage.PROCESSING, $"Unchecking out {ids.Length} entry(ies)..." );
 				Result<bool> written = await OdooRpc.WriteAsync(
 					HpEntry.ModelName, ids, ClearCheckoutValues, OdooRpc.BulkTimeout, token ).ConfigureAwait( false );
-				bool ok = written.ValueOr( false );
-				foreach( HpEntry entry in valid )
+				bool batchOk = written.ValueOr( false );
+
+				if( batchOk || ids.Length == 1 )
 				{
-					entry.LastError = written.Error;
-					if( !ok )
+					foreach( HpEntry entry in valid )
 					{
-						log?.Invoke( StatusMessage.ERROR,
-							$"Could not undo the check out of {entry.name}: {written.Error ?? "refused by the server"}" );
-						continue;
+						await ApplySingleUnCheckoutResultAsync(
+							entry, batchOk, written.Error, latestVersionsById, revertLocalChanges,
+							releasedIds, itemErrors,
+							onReverted: () => revertedFileCount++,
+							onKeptModified: () => keptModifiedCount++,
+							log, token ).ConfigureAwait( false );
 					}
-					releasedCount++;
-					entry.checkout_user = null;
-					entry.checkout_date = null;
-					entry.checkout_node = null;
-					entry.is_checked_out = false;
-					if( await HandlePostUnCheckoutLocalFileAsync(
-						entry, latestVersionsById, revertLocalChanges, log, token ).ConfigureAwait( false ) )
-						keptModifiedCount++;
+				}
+				else
+				{
+					// Batch write failed across multiple entries: fall back per entry so valid entries still release.
+					foreach( HpEntry entry in valid )
+					{
+						token.ThrowIfCancellationRequested();
+						int entryId = entry.id!.Value;
+						Result<bool> single = await OdooRpc.WriteAsync(
+							HpEntry.ModelName, [ entryId ], ClearCheckoutValues, OdooRpc.BulkTimeout, token )
+							.ConfigureAwait( false );
+						await ApplySingleUnCheckoutResultAsync(
+							entry, single.ValueOr( false ), single.Error, latestVersionsById, revertLocalChanges,
+							releasedIds, itemErrors,
+							onReverted: () => revertedFileCount++,
+							onKeptModified: () => keptModifiedCount++,
+							log, token ).ConfigureAwait( false );
+					}
 				}
 			}
 
 			processed += chunk.Length;
 			progress?.Invoke( processed, eligible.Count );
 		}
-		return ( releasedCount, keptModifiedCount );
+		return new ReleaseCheckoutsOutcome( releasedIds, revertedFileCount, keptModifiedCount, itemErrors.Count, itemErrors );
+	}
+
+	private static async Task ApplySingleUnCheckoutResultAsync(
+		HpEntry entry, bool ok, string? error, Dictionary<int, HpVersion> latestVersionsById, bool revertLocalChanges,
+		List<int> releasedIds, List<PdmItemError> itemErrors, Action onReverted, Action onKeptModified,
+		Action<StatusMessage, string>? log, CancellationToken token )
+	{
+		entry.LastError = ok ? null : error;
+		if( !ok )
+		{
+			string reason = error ?? "refused by the server";
+			log?.Invoke( StatusMessage.ERROR, $"Could not undo the check out of {entry.name}: {reason}" );
+			itemErrors.Add( new PdmItemError(
+				( entry.id ?? 0 ).ToString( CultureInfo.InvariantCulture ),
+				PdmErrorCode.UpstreamError, reason, entry.name ) );
+			return;
+		}
+		if( entry.id is int entryId and > 0 )
+			releasedIds.Add( entryId );
+		entry.checkout_user = null;
+		entry.checkout_date = null;
+		entry.checkout_node = null;
+		entry.is_checked_out = false;
+		PostUnCheckoutLocalAction localAction = await HandlePostUnCheckoutLocalFileAsync(
+			entry, latestVersionsById, revertLocalChanges, log, token ).ConfigureAwait( false );
+		if( localAction == PostUnCheckoutLocalAction.Reverted )
+			onReverted();
+		else if( localAction == PostUnCheckoutLocalAction.KeptModified )
+			onKeptModified();
 	}
 
 	internal static Task<Dictionary<int, HpVersion>> FetchLatestVersionsForExistingLocalsAsync(
@@ -780,16 +981,18 @@ public static class VersionFileService
 		return "could not write the file locally";
 	}
 
-	private static async Task<bool> HandlePostUnCheckoutLocalFileAsync(
+	private enum PostUnCheckoutLocalAction { None, Reverted, KeptModified }
+
+	private static async Task<PostUnCheckoutLocalAction> HandlePostUnCheckoutLocalFileAsync(
 		HpEntry entry, Dictionary<int, HpVersion> latestVersionsById, bool revertLocalChanges,
 		Action<StatusMessage, string>? log, CancellationToken token )
 	{
 		if( ResolveEntryLocalPath( entry ) is not { } localPath || !File.Exists( localPath ) )
-			return false;
+			return PostUnCheckoutLocalAction.None;
 		if( !IsLocalFileModified( entry, latestVersionsById, out _, out HpVersion? latestVer ) )
 		{
 			FileOps.SetReadOnly( localPath, true );
-			return false;
+			return PostUnCheckoutLocalAction.None;
 		}
 		if( revertLocalChanges && latestVer is not null )
 		{
@@ -797,13 +1000,13 @@ public static class VersionFileService
 			if( await latestVer.DownloadFileAsync( token ).ConfigureAwait( false ) )
 			{
 				FileOps.SetReadOnly( localPath, true );
-				return false;
+				return PostUnCheckoutLocalAction.Reverted;
 			}
 		}
 		FileOps.SetReadOnly( localPath, false );
 		log?.Invoke( StatusMessage.WARNING, revertLocalChanges
 			? $"Kept uncommitted local changes to {entry.name} writable after failing to revert."
 			: $"Kept uncommitted local changes to {entry.name} writable after releasing checkout." );
-		return true;
+		return PostUnCheckoutLocalAction.KeptModified;
 	}
 }

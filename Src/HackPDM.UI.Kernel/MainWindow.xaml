@@ -8,9 +8,5 @@
     Title="HackPDM"
     mc:Ignorable="d">
 
-    <Window.SystemBackdrop>
-        <MicaBackdrop />
-    </Window.SystemBackdrop>
-
     <Frame x:Name="RootFrame" />
 </Window>

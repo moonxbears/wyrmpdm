@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace HackPDM.Tests.Core;
 
 /// <summary>The settings file that replaced the packaged app's LocalSettings.</summary>
@@ -208,5 +210,68 @@ public sealed class JsonFileSettingsProviderTests : IDisposable
 			Assert.Equal( i, reloaded.Get<int?>( $"a_{i}" ) );
 			Assert.Equal( i, reloaded.Get<int?>( $"b_{i}" ) );
 		}
+	}
+
+	[Fact]
+	public void Reload_SyncsExternalEditsAndDeletionsFromDisk()
+	{
+		JsonFileSettingsProvider provider = Open();
+		provider.Set( "KeyA", "v1" );
+		provider.Set( "KeyB", "removed-later" );
+
+		File.WriteAllText( FilePath, "{\"KeyA\":\"v2\",\"KeyC\":42}" );
+		Assert.Equal( "v1", provider.Get<string>( "KeyA" ) );
+
+		Assert.True( provider.Reload() );
+		Assert.Equal( "v2", provider.Get<string>( "KeyA" ) );
+		Assert.Equal( 42, provider.Get<int>( "KeyC" ) );
+		Assert.False( provider.Contains( "KeyB" ) );
+
+		File.Delete( FilePath );
+		Assert.True( provider.Reload() );
+		Assert.False( provider.Contains( "KeyA" ) );
+		Assert.False( provider.Contains( "KeyC" ) );
+	}
+
+	[Fact]
+	public void Reload_OnCorruptJson_ReturnsFalseRecordsErrorBacksUpAndPreservesLastGoodValues()
+	{
+		JsonFileSettingsProvider provider = Open();
+		provider.Set( "OdooDb", "good-db" );
+
+		List<string> events = [];
+		provider.ErrorOccurred += events.Add;
+
+		File.WriteAllText( FilePath, "{ broken json" );
+		Assert.False( provider.Reload() );
+		Assert.Single( events );
+		Assert.NotEmpty( provider.Errors );
+		Assert.True( AtomicFileStore.HasBackup( FilePath ) );
+		Assert.Equal( "good-db", provider.Get<string>( "OdooDb" ) );
+
+		File.WriteAllText( FilePath, "{\"OdooDb\":\"repaired-db\"}" );
+		Assert.True( provider.Reload() );
+		Assert.Equal( "repaired-db", provider.Get<string>( "OdooDb" ) );
+		Assert.False( provider.IsWriteProtected );
+	}
+
+	[Fact]
+	public void AtomicFileStore_DefaultBackupNaming_UsesUnifiedUnreadableSuffixAndUtcTimestamp()
+	{
+		string path = _dir.WriteText( "config/settings.json", "{ corrupt" );
+		DateTime beforeUtc = DateTime.UtcNow.AddSeconds( -2 );
+		string? backup = AtomicFileStore.TryBackUp( path );
+		DateTime afterUtc = DateTime.UtcNow.AddSeconds( 2 );
+
+		Assert.NotNull( backup );
+		string fileName = Path.GetFileName( backup! );
+		string prefix = $"settings.json.{AtomicFileStore.UnreadableBackupSuffix}-";
+		Assert.StartsWith( prefix, fileName, StringComparison.Ordinal );
+		string stampText = fileName[ prefix.Length..( prefix.Length + 15 ) ];
+		Assert.True( DateTime.TryParseExact(
+			stampText, "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture,
+			DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out DateTime parsedUtc ) );
+		Assert.InRange( parsedUtc, beforeUtc, afterUtc );
+		Assert.True( AtomicFileStore.HasBackup( path ) );
 	}
 }

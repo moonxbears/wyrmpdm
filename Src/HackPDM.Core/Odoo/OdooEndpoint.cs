@@ -18,30 +18,37 @@ public static class OdooEndpoint
 		if( trimmedPort is not null && !IsValidPort( trimmedPort ) )
 			return "";
 
-		if( address.Contains( "://", StringComparison.Ordinal ) )
+		int schemeSep = address.IndexOf( "://", StringComparison.Ordinal );
+		string remainder;
+		if( schemeSep >= 0 )
 		{
-			if( HasAtInAuthority( address ) || address.IndexOfAny( [ '?', '#' ] ) >= 0 )
+			string inputScheme = address[ ..schemeSep ];
+			if( !inputScheme.Equals( Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase )
+				&& !inputScheme.Equals( Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase ) )
 				return "";
-			string schemeAuthority = ExtractAuthorityAfterScheme( address );
-			return TryParseAuthorityPort( schemeAuthority, out _ ) ? address : "";
+			remainder = address[ ( schemeSep + 3 ).. ];
+		}
+		else
+		{
+			remainder = address;
 		}
 
-		int slash = address.IndexOf( '/' );
-		string authority = slash >= 0 ? address[ ..slash ] : address;
-		string path = slash >= 0 ? address[ slash.. ] : "";
+		int slash = remainder.IndexOf( '/' );
+		string authority = slash >= 0 ? remainder[ ..slash ] : remainder;
+		string path = slash >= 0 ? remainder[ slash.. ] : "";
 		if( authority.IndexOfAny( [ '@', '?', '#' ] ) >= 0
 			|| path.IndexOfAny( [ '?', '#' ] ) >= 0
-			|| !TryParseAuthorityPort( authority, out bool hasPort ) )
+			|| !TryParseAuthorityPort( authority, out string hostPart ) )
 			return "";
 
 		string scheme = useHttps ? Uri.UriSchemeHttps : Uri.UriSchemeHttp;
-		string hostAndPort = trimmedPort is not null && !hasPort ? $"{authority}:{trimmedPort}" : authority;
+		string hostAndPort = trimmedPort is not null ? $"{hostPart}:{trimmedPort}" : authority;
 		return $"{scheme}://{hostAndPort}{path}";
 	}
 
-	private static bool TryParseAuthorityPort( string authority, out bool hasPort )
+	private static bool TryParseAuthorityPort( string authority, out string hostPart )
 	{
-		hasPort = false;
+		hostPart = "";
 		if( authority.Length == 0 )
 			return false;
 		if( authority[ 0 ] == '[' )
@@ -49,17 +56,22 @@ public static class OdooEndpoint
 			int closeBracket = authority.IndexOf( ']' );
 			if( closeBracket <= 1 )
 				return false;
+			hostPart = authority[ ..( closeBracket + 1 ) ];
 			if( closeBracket + 1 == authority.Length )
 				return true;
-			hasPort = authority[ closeBracket + 1 ] == ':';
-			return hasPort && IsValidPort( authority[ ( closeBracket + 2 ).. ] );
+			return authority[ closeBracket + 1 ] == ':' && IsValidPort( authority[ ( closeBracket + 2 ).. ] );
 		}
 
 		int firstColon = authority.IndexOf( ':' );
 		if( firstColon < 0 )
+		{
+			hostPart = authority;
 			return true;
-		hasPort = true;
-		return firstColon > 0 && authority.LastIndexOf( ':' ) == firstColon && IsValidPort( authority[ ( firstColon + 1 ).. ] );
+		}
+		if( firstColon == 0 || authority.LastIndexOf( ':' ) != firstColon || !IsValidPort( authority[ ( firstColon + 1 ).. ] ) )
+			return false;
+		hostPart = authority[ ..firstColon ];
+		return true;
 	}
 
 	internal static bool IsValidPort( string port )

@@ -149,6 +149,7 @@ public sealed partial class HackFileManagerView : Page
 		{
 			VersionTabs.TabSelectionChanged -= OnDetailTabSelectionChanged;
 			VersionTabs.TableRealized -= OnDetailTableRealized;
+			VersionTabs.WhereUsedAllVersionsChanged -= OnWhereUsedAllVersionsChanged;
 		}
 
 		DisposeTree();
@@ -211,6 +212,7 @@ public sealed partial class HackFileManagerView : Page
 		}
 		versionTabs.TabSelectionChanged += OnDetailTabSelectionChanged;
 		versionTabs.TableRealized += OnDetailTableRealized;
+		versionTabs.WhereUsedAllVersionsChanged += OnWhereUsedAllVersionsChanged;
 		WireRealizedDetailTables();
 	}
 
@@ -340,7 +342,7 @@ public sealed partial class HackFileManagerView : Page
 	private void OnRefreshRequested( FileManagerRefresh what )
 	{
 		if( ( what & FileManagerRefresh.Tree ) != 0 )
-			_ = ViewModel.LoadDirectoryTreeAsync();
+			_ = ViewModel.LoadDirectoryTreeAsync( fromServer: true );
 		if( ( what & FileManagerRefresh.Entries ) != 0 )
 			_ = ReloadEntriesAsync();
 	}
@@ -473,6 +475,9 @@ public sealed partial class HackFileManagerView : Page
 		if( hasAdded && ViewModel.SelectedEntries is [ { } single ] )
 			_ = ViewModel.LoadSelectedDetailTabAsync( single );
 	}
+
+	private void OnWhereUsedAllVersionsChanged( bool allVersions )
+		=> _ = ViewModel.SetWhereUsedAllVersionsAsync( allVersions );
 
 	private void SyncHistorySelection()
 	{
@@ -609,6 +614,15 @@ public sealed partial class HackFileManagerView : Page
 		{
 			e.Handled = true;
 			ViewModel.RefreshFromServer();
+		}
+		else if( e.Key == VirtualKey.O
+			&& KeyboardHelper.IsDown( VirtualKey.Control )
+			&& !KeyboardHelper.IsDown( VirtualKey.Shift )
+			&& !KeyboardHelper.IsDown( VirtualKey.Menu )
+			&& ViewModel.SelectedEntries.Count > 0 )
+		{
+			e.Handled = true;
+			OpenSelectedEntries();
 		}
 		else if( e.Key == VirtualKey.Up && KeyboardHelper.IsDown( VirtualKey.Menu ) && LastSelectedNode?.Parent is { Depth: >= 0 } parent )
 		{

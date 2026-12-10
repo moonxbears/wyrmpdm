@@ -3,6 +3,7 @@ using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Primitives;
+using HackPDM.Core.SolidWorks;
 
 namespace HackPDM.Core.Services;
 
@@ -34,12 +35,24 @@ public interface IEntryFileService
 	Task<bool> HasConflictingLocalCopyAsync( HpVersion version, CancellationToken token = default )
 		=> Task.Run( () => HasConflictingLocalCopy( version ), token );
 	Task<string> DownloadVersionAsync( HpVersion version, bool toTemp );
+	Task<string> DownloadVersionAsync( HpVersion version, bool toTemp, CancellationToken token )
+		=> DownloadVersionAsync( version, toTemp );
 	VersionMovePlan PlanMove( HpVersion version, bool toTemp );
 	Task ExecuteMoveAsync( HpVersion version, VersionMovePlan plan );
+	Task ExecuteMoveAsync( HpVersion version, VersionMovePlan plan, bool overwriteConflict )
+		=> ExecuteMoveAsync( version, plan );
 }
 
 public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) : IEntryFileService
 {
+	private static readonly string[] DependencyVersionFields =
+	[
+		nameof( HpVersion.id ), nameof( HpVersion.name ), nameof( HpVersion.checksum ),
+		nameof( HpVersion.file_size ), nameof( HpVersion.windows_complete_name ),
+		nameof( HpVersion.dir_id ), nameof( HpVersion.entry_id ),
+		nameof( HpVersion.checkout_user ), nameof( HpVersion.file_modify_stamp ),
+	];
+
 	public string? ResolveLocalDirectory( string? nodePath ) => PwaPaths.ToAbsolute( nodePath );
 
 	public async Task<IReadOnlyList<string>> OpenEntriesAsync(
@@ -101,9 +114,9 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 		if( version is null || !LocalFileWriter.IsSingleSafeFileName( version.name ) )
 			return;
 
-		string tempDir = PdmConstants.TemporaryPath;
-		if( await version.DownloadFileAsync( tempDir, token ).ConfigureAwait( false ) )
-			OpenFile( Path.Combine( tempDir, version.name ) );
+		string? stagedPath = await StageVersionToTempAsync( version, token ).ConfigureAwait( false );
+		if( stagedPath is not null )
+			OpenFile( stagedPath );
 	}
 
 	public void OpenContainingFolders( IEnumerable<EntryRow> entries )
@@ -204,11 +217,21 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 	public Task<bool> HasConflictingLocalCopyAsync( HpVersion version, CancellationToken token = default )
 		=> Task.Run( () => HasConflictingLocalCopy( version ), token );
 
-	public async Task<string> DownloadVersionAsync( HpVersion version, bool toTemp )
+	public Task<string> DownloadVersionAsync( HpVersion version, bool toTemp )
+		=> DownloadVersionAsync( version, toTemp, CancellationToken.None );
+
+	public async Task<string> DownloadVersionAsync( HpVersion version, bool toTemp, CancellationToken token )
 	{
 		using IDisposable? operationLease = operationLock?.AcquireOrThrow( "Download Version" );
-		string? targetDir = toTemp ? TempDirectoryFor( version ) : ResolveWorkingDirectory( version );
-		return targetDir is not null && await version.DownloadFileAsync( targetDir ).ConfigureAwait( false ) ? targetDir : "";
+		if( toTemp )
+		{
+			string? stagedPath = await StageVersionToTempAsync( version, token ).ConfigureAwait( false );
+			return stagedPath is not null ? Path.GetDirectoryName( stagedPath ) ?? "" : "";
+		}
+		string? targetDir = ResolveWorkingDirectory( version );
+		return targetDir is not null && await version.DownloadFileAsync( targetDir, token ).ConfigureAwait( false )
+			? targetDir
+			: "";
 	}
 
 	public VersionMovePlan PlanMove( HpVersion version, bool toTemp )
@@ -220,7 +243,10 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 		return toTemp ? new( working, temp, true ) : new( temp, working, false );
 	}
 
-	public async Task ExecuteMoveAsync( HpVersion version, VersionMovePlan plan )
+	public Task ExecuteMoveAsync( HpVersion version, VersionMovePlan plan )
+		=> ExecuteMoveAsync( version, plan, overwriteConflict: false );
+
+	public async Task ExecuteMoveAsync( HpVersion version, VersionMovePlan plan, bool overwriteConflict )
 	{
 		using IDisposable? operationLease = operationLock?.AcquireOrThrow( "Move Version" );
 		if( !LocalFileWriter.IsSingleSafeFileName( version.name )
@@ -234,6 +260,13 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 		if( !IsSafePathInRoot( plan.To.FullName, allowedDestRoot, allowRoot: false ) )
 			return;
 
+		if( !plan.ToTemp && !overwriteConflict && File.Exists( plan.To.FullName ) && HasConflictingLocalCopy( version ) )
+		{
+			HackLogger.Warn( nameof( EntryFileService ),
+				$"Refused overwriting conflicting local copy '{plan.To.FullName}' while staging version {version.id}." );
+			return;
+		}
+
 		if( !plan.From.Exists )
 		{
 			await version.DownloadFileAsync( destinationDir ).ConfigureAwait( false );
@@ -242,7 +275,7 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 		if( plan.ToTemp && ResolveWorkingDirectory( version ) is null )
 			return;
 
-		TryIo( $"move '{plan.From.FullName}' to '{destinationDir}'", () =>
+		TryIo( $"copy '{plan.From.FullName}' to '{destinationDir}'", () =>
 		{
 			string target = !string.IsNullOrWhiteSpace( destinationDir ) && LocalFileWriter.IsSingleSafeFileName( plan.From.Name )
 				? Path.Combine( destinationDir, plan.From.Name )
@@ -253,14 +286,23 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 				|| !IsSafePathInRoot( target, allowedDestRoot, allowRoot: false ) )
 			{
 				HackLogger.Warn( nameof( EntryFileService ),
-					$"Refused moving '{plan.From.FullName}' to unsafe or symlinked destination '{destinationDir}'" );
+					$"Refused copying '{plan.From.FullName}' to unsafe or symlinked destination '{destinationDir}'" );
 				return;
 			}
 			if( !Directory.Exists( destinationDir ) && !Directory.CreateDirectory( destinationDir ).Exists )
 				return;
 			string fullTarget = Path.GetFullPath( target );
-			FileOps.ClearReadOnlyIfPresent( fullTarget );
-			File.Move( plan.From.FullName, fullTarget, overwrite: true );
+			string staging = $"{fullTarget}.{Guid.NewGuid():N}.tmp";
+			try
+			{
+				File.Copy( plan.From.FullName, staging, overwrite: true );
+				FileOps.ClearReadOnlyIfPresent( fullTarget );
+				File.Move( staging, fullTarget, overwrite: true );
+			}
+			finally
+			{
+				AtomicFileStore.TryDelete( staging );
+			}
 		} );
 
 		if( !plan.ToTemp && VersionFileService.ResolveOwnerFlag( version ) is not true )
@@ -268,21 +310,76 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 	}
 
 	internal static string TempDirectoryFor( HpVersion version )
-	{
-		string relative = !string.IsNullOrEmpty( version.dir_id?.name )
-			? PwaPaths.ToRelative( version.dir_id.name )
-			: !string.IsNullOrEmpty( version.windows_complete_name )
-				? PwaPaths.FolderOf( version.windows_complete_name )
-				: !string.IsNullOrEmpty( version.WinPathway )
-					? PwaPaths.ToRelative( Path.IsPathFullyQualified( version.WinPathway )
-						? PwaPaths.ToServerDirectory( version.WinPathway ) : version.WinPathway )
-					: "";
+		=> PdmPathHelpers.VersionTempDirectory( version );
 
-		return string.IsNullOrEmpty( relative ) || PwaPaths.ContainsTraversalSegment( relative )
-			? PdmConstants.TemporaryPath
-			: PwaPaths.ResolveInsideRoot( PdmConstants.TemporaryPath, relative, allowRoot: true )
-				?? PdmConstants.TemporaryPath;
+	internal async Task<string?> StageVersionToTempAsync( HpVersion version, CancellationToken token = default )
+	{
+		if( !LocalFileWriter.IsSingleSafeFileName( version.name ) || VersionFileService.HasUnsafeServerPath( version ) )
+			return null;
+
+		int rootVersionId = version.id ?? 0;
+		string targetDir = PdmPathHelpers.VersionTempDirectory( version, rootVersionId );
+		string? rootFilePath = PdmPathHelpers.VersionTempFilePath( version, rootVersionId );
+		if( rootFilePath is null )
+			return null;
+
+		if( rootVersionId > 0 && SwDocumentTypes.IsSolidWorks( version.name ) )
+			await StageSolidWorksDependenciesToTempAsync( version, rootVersionId, token ).ConfigureAwait( false );
+
+		if( version.file_contents is null && IsCachedTempCopyUpToDate( version, rootFilePath ) )
+			return rootFilePath;
+
+		return await version.DownloadFileAsync( targetDir, token ).ConfigureAwait( false )
+			? rootFilePath
+			: null;
 	}
+
+	private static async Task StageSolidWorksDependenciesToTempAsync(
+		HpVersion rootVersion, int rootVersionId, CancellationToken token )
+	{
+		Result<IReadOnlyList<int>> depsResult = await OdooDependencyQueries
+			.GetVersionListAsync( [ rootVersionId ], token ).ConfigureAwait( false );
+		if( !depsResult.Ok )
+		{
+			HackLogger.Warn( nameof( EntryFileService ),
+				$"Could not resolve CAD dependencies for version {rootVersionId} ({rootVersion.name}): {depsResult.Error}" );
+			return;
+		}
+
+		int[] depVersionIds = [ .. depsResult.ValueOr( [] )
+			.Where( id => id > 0 && id != rootVersionId )
+			.Distinct() ];
+		if( depVersionIds.Length == 0 )
+			return;
+
+		HpVersion[] depVersions = await OdooVersionQueries.FetchVersionsChunkedAsync(
+			depVersionIds, DependencyVersionFields, token: token ).ConfigureAwait( false );
+		if( depVersions.Length == 0 )
+			return;
+
+		ParallelOptions options = AsyncHelper.ParallelOptions(
+			Math.Min( depVersions.Length, OdooRpc.ChunkParallelism ), token );
+		await Parallel.ForEachAsync( depVersions, options, async ( dep, ct ) =>
+		{
+			ct.ThrowIfCancellationRequested();
+			if( !LocalFileWriter.IsSingleSafeFileName( dep.name ) || VersionFileService.HasUnsafeServerPath( dep ) )
+				return;
+			string depDir = PdmPathHelpers.VersionTempDirectory( dep, rootVersionId );
+			string? depPath = PdmPathHelpers.VersionTempFilePath( dep, rootVersionId );
+			if( depPath is null || IsCachedTempCopyUpToDate( dep, depPath ) )
+				return;
+			if( !await dep.DownloadFileAsync( depDir, ct ).ConfigureAwait( false ) )
+			{
+				HackLogger.Warn( nameof( EntryFileService ),
+					$"Could not stage CAD dependency version {dep.id} ({dep.name}) into '{depDir}'." );
+			}
+		} ).ConfigureAwait( false );
+	}
+
+	private static bool IsCachedTempCopyUpToDate( HpVersion version, string filePath )
+		=> File.Exists( filePath )
+			&& VersionFileService.ExpectedChecksum( version ) is { Length: > 0 } expected
+			&& Checksums.Matches( filePath, expected );
 
 	private static string? ResolveEntryLocalPath( EntryRow entry )
 		=> entry.FullName is null ? null : entry.Id is not ( null or 0 ) ? PwaPaths.ToAbsolute( entry.FullName ) : entry.FullName;

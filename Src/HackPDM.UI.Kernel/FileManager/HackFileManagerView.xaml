@@ -127,12 +127,13 @@
 					<ColumnDefinition Width="{Binding RemoteDate, Source={StaticResource GroupedColWidths}}" />
 				</Grid.ColumnDefinitions>
 				<ContentPresenter Grid.Column="0" Content="{x:Bind}" ContentTemplate="{StaticResource IconCellTemplate}" />
-				<TextBlock Grid.Column="1" Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind DisplayName}" />
-				<TextBlock Grid.Column="2" Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind Type}" />
+				<TextBlock Grid.Column="1" Style="{StaticResource CompactCellTextBlockStyle}" Tag="Name" Text="{x:Bind DisplayName}" />
+				<TextBlock Grid.Column="2" Style="{StaticResource CompactCellTextBlockStyle}" Tag="Type" Text="{x:Bind Type}" />
 				<TextBlock
 					Grid.Column="3"
 					HorizontalAlignment="Right"
 					Style="{StaticResource DetailCellTextBlockStyle}"
+					Tag="Size"
 					Text="{x:Bind Size, Converter={StaticResource FileSizeFormatter}}"
 					TextAlignment="Right" />
 				<TextBlock
@@ -140,16 +141,19 @@
 					Style="{StaticResource CompactCellTextBlockStyle}"
 					FontWeight="SemiBold"
 					Foreground="{x:Bind Status, Converter={StaticResource StatusTextBrush}}"
+					Tag="Status"
 					Text="{x:Bind StatusText}"
 					ToolTipService.ToolTip="{x:Bind Status, Converter={StaticResource StatusDescription}}" />
-				<TextBlock Grid.Column="5" Style="{StaticResource CompactCellTextBlockStyle}" Text="{x:Bind CheckoutText}" />
+				<TextBlock Grid.Column="5" Style="{StaticResource CompactCellTextBlockStyle}" Tag="Checkout" Text="{x:Bind CheckoutText}" />
 				<TextBlock
 					Grid.Column="6"
 					Style="{StaticResource CompactCellTextBlockStyle}"
+					Tag="LocalDate"
 					Text="{x:Bind LocalDate, Converter={StaticResource LocalDateFormatter}}" />
 				<TextBlock
 					Grid.Column="7"
 					Style="{StaticResource CompactCellTextBlockStyle}"
+					Tag="RemoteDate"
 					Text="{x:Bind RemoteDate, Converter={StaticResource LocalDateFormatter}}" />
 			</Grid>
 		</DataTemplate>
@@ -266,7 +270,7 @@
 									ToolTipService.ToolTip="{x:Bind TooltipText, Mode=OneWay}">
 									<TextBlock
 										VerticalAlignment="Center"
-										FontSize="14"
+										Style="{StaticResource BodyMedium}"
 										FontWeight="{x:Bind NameFontWeight, Mode=OneWay}"
 										Text="{x:Bind Name}" />
 								</StackPanel>
@@ -297,7 +301,7 @@
 									Width="8"
 									Height="8"
 									VerticalAlignment="Center"
-									Fill="#F0AD32" />
+									Fill="{ThemeResource HackFolderOriginSyncedBrush}" />
 								<TextBlock
 									x:Name="CurrentFolderOriginText"
 									Style="{StaticResource HackToolbarLabelStyle}"
@@ -660,9 +664,11 @@
 												<MenuFlyoutItem x:Name="EntryCopyAbsolutePath" Text="Absolute Path" Command="{x:Bind ViewModel.CopySelectedAbsolutePathCommand}" />
 											</MenuFlyoutSubItem>
 											<MenuFlyoutItem Text="Download" Command="{x:Bind ViewModel.GetLatestSelectedCommand}" />
+											<MenuFlyoutItem Text="Force Get Latest (Overwrite Local Changes)" Command="{x:Bind ViewModel.ForceGetLatestCommand}" />
 											<MenuFlyoutSeparator />
 											<MenuFlyoutItem Text="Checkout" Command="{x:Bind ViewModel.CheckoutSelectedCommand}" />
 											<MenuFlyoutItem Text="Undo Checkout" Command="{x:Bind ViewModel.UndoCheckoutSelectedCommand}" />
+											<MenuFlyoutItem Text="Force Undo Checkout (Other Machine)" Command="{x:Bind ViewModel.ForceUndoOtherMachineCommand}" />
 											<MenuFlyoutSeparator />
 											<MenuFlyoutSubItem x:Name="EntryGroupBy" Text="Group By" />
 											<MenuFlyoutSeparator />
@@ -670,6 +676,7 @@
 											<MenuFlyoutSeparator />
 											<MenuFlyoutItem Text="Upload Preview Image" Command="{x:Bind ViewModel.UploadPreviewImageCommand}" />
 											<MenuFlyoutSeparator />
+											<MenuFlyoutItem Text="Restore" Command="{x:Bind ViewModel.RestoreSelectedCommand}" />
 											<MenuFlyoutItem Text="Delete Local" Command="{x:Bind ViewModel.LocalDeleteSelectedCommand}" />
 											<MenuFlyoutSubItem x:Name="EntryDelete" Text="Delete Options" IsEnabled="{x:Bind ViewModel.IsNotOperationBusy, Mode=OneWay}">
 												<MenuFlyoutItem Text="Local" Command="{x:Bind ViewModel.LocalDeleteSelectedCommand}" />
@@ -808,8 +815,7 @@
 											IsActive="{x:Bind ViewModel.IsEntriesLoading, Mode=OneWay}" />
 										<TextBlock
 											HorizontalAlignment="Center"
-											FontSize="13"
-											FontWeight="SemiBold"
+											Style="{StaticResource TitleSmall}"
 											Text="{x:Bind ViewModel.EntriesLoadingStatus, Mode=OneWay}"
 											TextAlignment="Center" />
 										<ProgressBar
@@ -825,7 +831,7 @@
 									x:Name="EmptyFolderHint"
 									HorizontalAlignment="Center"
 									VerticalAlignment="Center"
-									FontSize="13"
+									Style="{StaticResource BodyMedium}"
 									Foreground="{ThemeResource OnSurfaceVariantBrush}"
 									IsHitTestVisible="False"
 									Text="This folder has no entries"
@@ -869,7 +875,7 @@
 												<Button
 													Grid.Column="1"
 													Command="{x:Bind ViewModel.CommitDirectoryCommand}"
-													Content="Commit Folder"
+													Content="Commit Folder + Refs"
 													Style="{StaticResource FilledTonalButtonStyle}" />
 											</Grid>
 											<controls:EntryTableView
@@ -1129,18 +1135,16 @@
 			<Grid.Resources>
 				<Style TargetType="Border">
 					<Setter Property="Margin" Value="8" />
-					<Setter Property="Background" Value="#334CC2FF" />
+					<Setter Property="Background" Value="{ThemeResource HackDropZoneBackgroundBrush}" />
 					<Setter Property="BorderBrush" Value="{ThemeResource PrimaryBrush}" />
 					<Setter Property="BorderThickness" Value="2" />
 					<Setter Property="CornerRadius" Value="8" />
 					<Setter Property="Opacity" Value="0.25" />
 					<Setter Property="Visibility" Value="Collapsed" />
 				</Style>
-				<Style TargetType="TextBlock">
+				<Style BasedOn="{StaticResource TitleSmall}" TargetType="TextBlock">
 					<Setter Property="HorizontalAlignment" Value="Center" />
 					<Setter Property="VerticalAlignment" Value="Center" />
-					<Setter Property="FontSize" Value="14" />
-					<Setter Property="FontWeight" Value="SemiBold" />
 				</Style>
 			</Grid.Resources>
 			<Border x:Name="ZoneLeft" Grid.Row="0" Grid.RowSpan="2" Grid.Column="0">

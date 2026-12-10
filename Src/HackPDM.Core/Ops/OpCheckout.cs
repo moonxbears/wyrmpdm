@@ -1,3 +1,6 @@
+using System.Globalization;
+
+using HackPDM.Core.Contracts;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Primitives;
@@ -7,6 +10,23 @@ namespace HackPDM.Core.Ops;
 /// <summary>Summary of releasing checkouts on a set of entries.</summary>
 internal readonly record struct UnCheckoutSummary( int ReleasedCount, int KeptModifiedCount );
 
+/// <summary>Structured outcome of checking out entries.</summary>
+internal sealed record OpCheckoutOutcome(
+	IReadOnlyList<int> CheckedOutEntryIds,
+	int SkippedCount,
+	int FailedCount,
+	IReadOnlyList<PdmItemError> ItemErrors,
+	bool Completed );
+
+/// <summary>Structured outcome of releasing checkouts on entries.</summary>
+internal sealed record OpUnCheckoutOutcome(
+	IReadOnlyList<int> ReleasedEntryIds,
+	int RevertedFileCount,
+	int KeptModifiedCount,
+	int FailedCount,
+	IReadOnlyList<PdmItemError> ItemErrors,
+	bool Completed );
+
 /// <summary>Checks entries out to this user/node and releases checkouts, toggling local read-only state.</summary>
 internal static class OpCheckout
 {
@@ -15,9 +35,25 @@ internal static class OpCheckout
 
 	internal static async Task<UnCheckoutSummary> RunWorkflowAsync(
 		IReadOnlyList<int> entryIds, bool checkout, bool includeDependencies,
-		bool revertLocalChanges, IReadOnlyList<int>? preExpandedIds, string title, OpContext context )
+		bool revertLocalChanges, IReadOnlyList<int>? preExpandedIds, string title, OpContext context,
+		bool forceOtherMachine = false )
 	{
-		int me = OdooDefaults.Instance.OdooId;
+		if( checkout )
+		{
+			_ = await RunCheckoutDetailedAsync( entryIds, includeDependencies, preExpandedIds, title, context )
+				.ConfigureAwait( false );
+			return default;
+		}
+		OpUnCheckoutOutcome unco = await RunUnCheckoutDetailedAsync(
+			entryIds, includeDependencies, revertLocalChanges, forceOtherMachine, preExpandedIds, title, context )
+			.ConfigureAwait( false );
+		return new UnCheckoutSummary( unco.ReleasedEntryIds.Count, unco.KeptModifiedCount );
+	}
+
+	internal static async Task<OpCheckoutOutcome> RunCheckoutDetailedAsync(
+		IReadOnlyList<int> entryIds, bool includeDependencies, IReadOnlyList<int>? preExpandedIds,
+		string title, OpContext context )
+	{
 		IReadOnlyList<int> ids = preExpandedIds
 			?? ( includeDependencies
 				? await OdooVersionQueries.ExpandWithDependenciesAsync( entryIds, context.Log, context.Token )
@@ -25,78 +61,135 @@ internal static class OpCheckout
 				: entryIds );
 
 		Result<List<HpEntry>> entriesResult = await OdooVersionQueries.SearchEntriesByIdChunksAsync(
-			ids, checkout ? null : OdooDomain.Where( nameof( HpEntry.checkout_user ), Operators.NotEqual, false ),
-			new( Excluded: HeavyEntryFields ), context.Token ).ConfigureAwait( false );
+			ids, null, new( Excluded: HeavyEntryFields ), context.Token ).ConfigureAwait( false );
 		if( !entriesResult.Ok )
-			return await FailWorkflowAsync(
-				$"Could not fetch entries to {( checkout ? "check out" : "undo check out of" )}: {entriesResult.Error}",
-				title, context ).ConfigureAwait( false );
+		{
+			string error = $"Could not fetch entries to check out: {entriesResult.Error}";
+			await FailWorkflowAsync( error, title, context ).ConfigureAwait( false );
+			return new OpCheckoutOutcome( [], 0, Math.Max( 1, ids.Count ),
+				[ new PdmItemError( "checkout", PdmErrorCode.UpstreamError, error ) ], Completed: false );
+		}
 
 		List<HpEntry> entries = entriesResult.Value ?? [];
-		if( !checkout )
-		{
-			List<HpEntry> mine = new( entries.Count );
-			foreach( HpEntry entry in entries )
-			{
-				if( entry.checkout_user?.id == me )
-					mine.Add( entry );
-				else if( entry.checkout_user?.id is not ( null or 0 ) )
-					context.Log( StatusMessage.ERROR,
-						$"Cannot undo the check out of {entry.name}: it is checked out to {entry.checkout_user.name ?? "another user"}" );
-			}
-			entries = mine;
-		}
 		if( entries.Count == 0 )
-			return default;
+			return new OpCheckoutOutcome( [], 0, 0, [], Completed: true );
 
 		context.Reporter.SetTotal( entries.Count );
-		HpEntry[] entryArray = [ .. entries ];
-		UnCheckoutSummary summary = default;
-		if( checkout )
-		{
-			await CheckOutEntriesAsync(
-				entryArray, context.Log, ( p, _ ) => context.Reporter.SetProcessed( p ), context.Token ).ConfigureAwait( false );
-		}
-		else
-		{
-			var (released, kept) = await VersionFileService.ReleaseCheckoutsAsync(
-				entryArray, me, context.Log, ( p, _ ) => context.Reporter.SetProcessed( p ),
-				verifyLocalChanges: true, revertLocalChanges, context.Token ).ConfigureAwait( false );
-			summary = new UnCheckoutSummary( released, kept );
-		}
+		OpCheckoutOutcome outcome = await CheckOutEntriesDetailedAsync(
+			[ .. entries ], context.Log, ( p, _ ) => context.Reporter.SetProcessed( p ), context.Token )
+			.ConfigureAwait( false );
 
 		context.Reporter.Complete();
-		await context.Reporter.NotifyAsync( summary.KeptModifiedCount > 0
-			? $"Completed! ({summary.KeptModifiedCount} file(s) with local edits kept writable.)"
-			: "Completed!" ).ConfigureAwait( false );
-		return summary;
+		await context.Reporter.NotifyAsync( "Completed!" ).ConfigureAwait( false );
+		return outcome;
 	}
 
-	public static async Task CheckOutEntriesAsync(
+	internal static async Task<OpUnCheckoutOutcome> RunUnCheckoutDetailedAsync(
+		IReadOnlyList<int> entryIds, bool includeDependencies, bool revertLocalChanges, bool forceOtherMachine,
+		IReadOnlyList<int>? preExpandedIds, string title, OpContext context )
+	{
+		int me = OdooDefaults.Instance.OdooId;
+		int? myNodeId = OdooDefaults.Instance.Lookups.MyNode?.id;
+		IReadOnlyList<int> ids = preExpandedIds
+			?? ( includeDependencies
+				? await OdooVersionQueries.ExpandWithDependenciesAsync( entryIds, context.Log, context.Token )
+					.ConfigureAwait( false )
+				: entryIds );
+
+		Result<List<HpEntry>> entriesResult = await OdooVersionQueries.SearchEntriesByIdChunksAsync(
+			ids, OdooDomain.Where( nameof( HpEntry.checkout_user ), Operators.NotEqual, false ),
+			new( Excluded: HeavyEntryFields ), context.Token ).ConfigureAwait( false );
+		if( !entriesResult.Ok )
+		{
+			string error = $"Could not fetch entries to undo check out of: {entriesResult.Error}";
+			await FailWorkflowAsync( error, title, context ).ConfigureAwait( false );
+			return new OpUnCheckoutOutcome( [], 0, 0, Math.Max( 1, ids.Count ),
+				[ new PdmItemError( "uncheckout", PdmErrorCode.UpstreamError, error ) ], Completed: false );
+		}
+
+		List<HpEntry> entries = entriesResult.Value ?? [];
+		if( entries.Count == 0 )
+			return new OpUnCheckoutOutcome( [], 0, 0, 0, [], Completed: true );
+
+		context.Reporter.SetTotal( entries.Count );
+		ReleaseCheckoutsOutcome released = await VersionFileService.ReleaseCheckoutsDetailedAsync(
+			[ .. entries ], me, myNodeId, forceOtherMachine, context.Log,
+			( p, _ ) => context.Reporter.SetProcessed( p ),
+			verifyLocalChanges: true, revertLocalChanges, context.Token ).ConfigureAwait( false );
+
+		context.Reporter.Complete();
+		await context.Reporter.NotifyAsync( released.KeptModifiedCount > 0
+			? $"Completed! ({released.KeptModifiedCount} file(s) with local edits kept writable.)"
+			: "Completed!" ).ConfigureAwait( false );
+
+		return new OpUnCheckoutOutcome(
+			released.ReleasedEntryIds,
+			released.RevertedFileCount,
+			released.KeptModifiedCount,
+			released.FailedCount,
+			released.ItemErrors,
+			Completed: true );
+	}
+
+	public static Task CheckOutEntriesAsync(
+		HpEntry[] entries, Action<StatusMessage, string>? log = null,
+		Action<int, int>? progress = null, CancellationToken token = default )
+		=> CheckOutEntriesDetailedAsync( entries, log, progress, token );
+
+	internal static async Task<OpCheckoutOutcome> CheckOutEntriesDetailedAsync(
 		HpEntry[] entries, Action<StatusMessage, string>? log = null,
 		Action<int, int>? progress = null, CancellationToken token = default )
 	{
 		int me = OdooDefaults.Instance.OdooId;
+		int? myNodeId = OdooDefaults.Instance.Lookups.MyNode?.id;
 		List<HpEntry> eligible = new( entries.Length );
+		List<int> checkedOutIds = new( entries.Length );
+		List<PdmItemError> itemErrors = [];
+		int skippedCount = 0;
+
 		foreach( HpEntry entry in entries )
 		{
 			if( entry.CanCheckOut() )
+			{
 				eligible.Add( entry );
-			else if( CheckOutBlockedReason( entry, me, includeSelf: false ) is { } reason )
+			}
+			else if( entry.IsCheckedOutByUserOnOtherNode( me, myNodeId ) )
+			{
+				string otherNode = entry.checkout_node?.name ?? $"workstation #{entry.checkout_node?.id}";
+				string reason = $"already checked out by you on another workstation ({otherNode})";
+				entry.LastError = reason;
 				log?.Invoke( StatusMessage.ERROR, $"Cannot check out {entry.name}: {reason}" );
+				itemErrors.Add( new PdmItemError(
+					( entry.id ?? 0 ).ToString( CultureInfo.InvariantCulture ),
+					PdmErrorCode.Conflict, reason, entry.name ) );
+			}
+			else if( entry.IsCheckedOutByUser( me ) )
+			{
+				skippedCount++;
+			}
+			else if( CheckOutBlockedReason( entry, me, includeSelf: false ) is { } reason )
+			{
+				entry.LastError = reason;
+				log?.Invoke( StatusMessage.ERROR, $"Cannot check out {entry.name}: {reason}" );
+				PdmErrorCode code = entry.deleted is true ? PdmErrorCode.PreconditionFailed : PdmErrorCode.Conflict;
+				itemErrors.Add( new PdmItemError(
+					( entry.id ?? 0 ).ToString( CultureInfo.InvariantCulture ),
+					code, reason, entry.name ) );
+			}
 		}
 
 		log?.Invoke( StatusMessage.INFO, $"{eligible.Count} check outs" );
 		if( eligible.Count == 0 )
-			return;
+			return new OpCheckoutOutcome( [], skippedCount, itemErrors.Count, itemErrors, Completed: true );
 
 		(List<HpEntry> remaining, int processed) = eligible.Count > 1
-			&& OdooDefaults.Instance.Lookups.MyNode?.id is int nodeId and > 0
-			? await TryBatchCheckOutAsync( eligible, me, nodeId, log, progress, token ).ConfigureAwait( false )
+			&& myNodeId is int nodeId and > 0
+			? await TryBatchCheckOutAsync( eligible, me, nodeId, checkedOutIds, log, progress, token ).ConfigureAwait( false )
 			: ( eligible, 0 );
 
 		if( remaining.Count > 0 )
 		{
+			Lock gate = new();
 			long lastProgressTick = 0;
 			long lastLogTick = 0;
 			ParallelOptions opts = AsyncHelper.ParallelOptions( OdooRpc.ChunkParallelism, token );
@@ -105,9 +198,25 @@ internal static class OpCheckout
 				ct.ThrowIfCancellationRequested();
 				if( VersionFileService.TryThrottleTick( ref lastLogTick, 100 ) )
 					log?.Invoke( StatusMessage.PROCESSING, $"Checking out {entry.name} ({entry.id})" );
-				if( !await CheckOutEntryAsync( entry, ct ).ConfigureAwait( false ) )
-					log?.Invoke( StatusMessage.ERROR,
-						$"Could not check out {entry.name}: {entry.LastError ?? "refused by the server"}" );
+				if( await CheckOutEntryAsync( entry, ct ).ConfigureAwait( false ) )
+				{
+					if( entry.id is int eid and > 0 )
+					{
+						lock( gate )
+							checkedOutIds.Add( eid );
+					}
+				}
+				else
+				{
+					string reason = entry.LastError ?? "refused by the server";
+					log?.Invoke( StatusMessage.ERROR, $"Could not check out {entry.name}: {reason}" );
+					lock( gate )
+					{
+						itemErrors.Add( new PdmItemError(
+							( entry.id ?? 0 ).ToString( CultureInfo.InvariantCulture ),
+							PdmErrorCode.UpstreamError, reason, entry.name ) );
+					}
+				}
 				int current = Interlocked.Increment( ref processed );
 				if( current == eligible.Count || current % 16 == 0
 					|| VersionFileService.TryThrottleTick( ref lastProgressTick, 80 ) )
@@ -115,11 +224,12 @@ internal static class OpCheckout
 			} ).ConfigureAwait( false );
 		}
 		progress?.Invoke( processed, eligible.Count );
+		return new OpCheckoutOutcome( checkedOutIds, skippedCount, itemErrors.Count, itemErrors, Completed: true );
 	}
 
 	private static async Task<(List<HpEntry> Remaining, int Processed)> TryBatchCheckOutAsync(
-		List<HpEntry> eligible, int userId, int nodeId, Action<StatusMessage, string>? log,
-		Action<int, int>? progress, CancellationToken token )
+		List<HpEntry> eligible, int userId, int nodeId, List<int> checkedOutIds,
+		Action<StatusMessage, string>? log, Action<int, int>? progress, CancellationToken token )
 	{
 		List<HpEntry> remaining = [];
 		int processed = 0;
@@ -144,6 +254,8 @@ internal static class OpCheckout
 					{
 						entry.LastError = null;
 						ApplyLocalCheckOutState( entry, userId, nodeId );
+						if( entry.id is int eid and > 0 )
+							checkedOutIds.Add( eid );
 					}
 					processed += withVersion.Count;
 					progress?.Invoke( processed, eligible.Count );
@@ -178,7 +290,11 @@ internal static class OpCheckout
 	}
 
 	public static List<HpEntry> FilterUnCheckoutEntries( IEnumerable<HpEntry> entries, int currentUserId )
-		=> [ .. entries.Where( entry => entry.CanUnCheckOut( currentUserId ) ) ];
+		=> FilterUnCheckoutEntries( entries, currentUserId, currentNodeId: null, forceOtherMachine: false );
+
+	public static List<HpEntry> FilterUnCheckoutEntries(
+		IEnumerable<HpEntry> entries, int currentUserId, int? currentNodeId, bool forceOtherMachine = false )
+		=> [ .. entries.Where( entry => entry.CanUnCheckOut( currentUserId, currentNodeId, forceOtherMachine ) ) ];
 
 	public static async Task<bool> CheckOutEntryAsync( HpEntry? entry, CancellationToken token = default )
 	{
@@ -228,10 +344,9 @@ internal static class OpCheckout
 				? $"{( includeSelf ? "" : "it is " )}checked out to {entry.checkout_user.name ?? $"user {holder}"}"
 				: null;
 
-	private static async Task<UnCheckoutSummary> FailWorkflowAsync( string error, string title, OpContext context )
+	private static async Task FailWorkflowAsync( string error, string title, OpContext context )
 	{
 		context.Log( StatusMessage.ERROR, error );
 		await context.Reporter.NotifyAsync( error, title ).ConfigureAwait( false );
-		return default;
 	}
 }

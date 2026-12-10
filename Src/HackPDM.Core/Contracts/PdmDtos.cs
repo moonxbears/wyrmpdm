@@ -76,12 +76,13 @@ public sealed record SessionStatusDto(
 	string VaultRootPath,
 	string TempRootPath,
 	string? VersionMismatchMessage = null,
-	bool IsPdmAdmin = false );
+	bool IsPdmAdmin = false,
+	bool CredentialStoreDegraded = false );
 
 public sealed record LookupTablesQuery( bool ForceReload = false );
 
 public sealed record EntryFilterDto( int Id, string Name, string? Regex, bool Ignored );
-public sealed record FileTypeDto( int Id, string Name, string? Extension, string? IconName, int? CategoryId, bool Ignored );
+public sealed record FileTypeDto( int Id, string Name, string? Extension, string? IconName, int? CategoryId, bool Ignored, string? TypeRegex = null );
 public sealed record PropertyDefDto( int Id, string Name, string PropType );
 public sealed record CategoryDto( int Id, string Name );
 
@@ -93,7 +94,7 @@ public sealed record LookupTablesDto(
 
 // --- Vault Tree & Directory Entries ---
 
-public sealed record DirectoryTreeQuery( bool IncludeEntryCounts = false );
+public sealed record DirectoryTreeQuery( bool IncludeEntryCounts = false, bool IncludeDeleted = false );
 
 public sealed record DirectoryTreeNodeDto(
 	int Id,
@@ -101,7 +102,8 @@ public sealed record DirectoryTreeNodeDto(
 	string CompleteName,
 	int? ParentId,
 	int EntryCount,
-	IReadOnlyList<DirectoryTreeNodeDto> Children );
+	IReadOnlyList<DirectoryTreeNodeDto> Children,
+	bool IsDeleted = false );
 
 public sealed record FindDirectoriesQuery(
 	IReadOnlyList<int>? Ids = null,
@@ -145,7 +147,9 @@ public sealed record EntryDto(
 	FileStatus Status,
 	bool Deleted,
 	bool LocalOnly,
-	bool CheckedOutToCurrentUser );
+	bool CheckedOutToCurrentUser,
+	int? CheckoutNodeId = null,
+	string? CheckoutNodeName = null );
 
 public sealed record EntryListPageDto(
 	IReadOnlyList<EntryDto> Entries,
@@ -161,7 +165,8 @@ public sealed record RefreshEntryQuery(
 
 public sealed record EntryDetailQuery(
 	int EntryId,
-	int? VersionId = null );
+	int? VersionId = null,
+	bool AllVersions = false );
 
 public sealed record BatchEntryDetailsQuery(
 	IReadOnlyList<int> EntryIds,
@@ -237,7 +242,9 @@ public sealed record SearchEntriesQuery(
 	bool LatestOnly = true,
 	bool IncludeDeleted = false,
 	int Limit = 500,
-	int Offset = 0 );
+	int Offset = 0,
+	bool PresentLocally = false,
+	bool AllVersions = false );
 
 public sealed record SearchResultItemDto(
 	int EntryId,
@@ -370,7 +377,8 @@ public sealed record CheckoutOutcomeDto(
 
 public sealed record PlanUnCheckoutRequest(
 	IReadOnlyList<int> EntryIds,
-	bool IncludeDependencies = true );
+	bool IncludeDependencies = true,
+	bool ForceOtherMachine = false );
 
 public sealed record UnCheckoutPlanDto(
 	string PlanDigest,
@@ -382,13 +390,15 @@ public sealed record ExecuteUnCheckoutCommand(
 	IReadOnlyList<int> EntryIds,
 	bool IncludeDependencies = true,
 	bool RevertLocalChanges = false,
-	string? ExpectedPlanDigest = null );
+	string? ExpectedPlanDigest = null,
+	bool ForceOtherMachine = false );
 
 public sealed record UnCheckoutOutcomeDto(
 	IReadOnlyList<int> ReleasedEntryIds,
 	int RevertedFileCount,
 	int KeptModifiedCount,
-	IReadOnlyList<PdmItemError>? ItemErrors = null );
+	IReadOnlyList<PdmItemError>? ItemErrors = null,
+	int FailedCount = 0 );
 
 public sealed record PlanCommitRequest(
 	IReadOnlyList<string>? LocalPaths = null,
@@ -423,7 +433,9 @@ public sealed record CommitOutcomeDto(
 	IReadOnlyList<string> CommittedPaths,
 	IReadOnlyList<PdmItemError>? ItemErrors = null );
 
-public sealed record PlanLogicalDeleteRequest( IReadOnlyList<int> EntryIds );
+public sealed record PlanLogicalDeleteRequest(
+	IReadOnlyList<int> EntryIds,
+	bool DeleteUnmodifiedLocalFiles = false );
 
 public sealed record DeletePlanDto(
 	string PlanDigest,
@@ -433,7 +445,8 @@ public sealed record DeletePlanDto(
 
 public sealed record ExecuteLogicalDeleteCommand(
 	IReadOnlyList<int> EntryIds,
-	string? ExpectedPlanDigest = null );
+	string? ExpectedPlanDigest = null,
+	bool DeleteUnmodifiedLocalFiles = false );
 
 public sealed record DeleteOutcomeDto(
 	IReadOnlyList<int> DeletedEntryIds,
@@ -444,7 +457,8 @@ public sealed record DeleteOutcomeDto(
 public sealed record PlanRestoreRequest(
 	IReadOnlyList<int>? EntryIds = null,
 	int? DirectoryId = null,
-	bool Recursive = false );
+	bool Recursive = false,
+	IReadOnlyList<int>? DirectoryIds = null );
 
 public sealed record RestorePlanDto(
 	string PlanDigest,
@@ -456,12 +470,15 @@ public sealed record ExecuteRestoreCommand(
 	IReadOnlyList<int>? EntryIds = null,
 	int? DirectoryId = null,
 	bool Recursive = false,
-	string? ExpectedPlanDigest = null );
+	string? ExpectedPlanDigest = null,
+	IReadOnlyList<int>? DirectoryIds = null );
 
 public sealed record RestoreOutcomeDto(
 	IReadOnlyList<int> RestoredEntryIds,
 	int FailedCount,
-	IReadOnlyList<PdmItemError>? ItemErrors = null );
+	IReadOnlyList<PdmItemError>? ItemErrors = null,
+	IReadOnlyList<int>? RestoredDirectoryIds = null,
+	int RestoredDirectoryCount = 0 );
 
 public sealed record PlanPermanentDeleteRequest( IReadOnlyList<int> EntryIds );
 

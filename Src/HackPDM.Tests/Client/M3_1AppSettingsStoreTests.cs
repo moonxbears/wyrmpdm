@@ -291,6 +291,83 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 		Assert.Equal( 444, reloaded.GlobalData.WorkspaceLayout.FoldersPaneWidth );
 	}
 
+	[Fact]
+	public async Task Reload_RefreshesProviderAndGlobalDataFromDisk_AndCancelsPendingDebounce()
+	{
+		AppSettingsBackend backend = CreateBackend( debounceMs: 5_000 );
+		await backend.PreloadAsync();
+
+		AppUiConfig initial = new();
+		initial.WorkspaceLayout.FoldersPaneWidth = 310;
+		await backend.SaveUiConfigAsync( initial );
+
+		AppUiConfig stalePending = new();
+		stalePending.WorkspaceLayout.FoldersPaneWidth = 399;
+		backend.QueueSaveUiConfig( stalePending );
+		await Task.Delay( 25 );
+
+		AppUiConfig external = new();
+		external.WorkspaceLayout.FoldersPaneWidth = 515;
+		external.WorkspaceLayout.SearchMinimalMode = true;
+		await File.WriteAllTextAsync( SettingsPath, JsonSerializer.Serialize( new Dictionary<string, JsonElement>
+		{
+			[ "ExternalKey" ] = JsonSerializer.SerializeToElement( "from-disk" ),
+			[ AppSettingsBackend.UiConfigKey ] = JsonSerializer.SerializeToElement( external, AppUiConfig.JsonOptions ),
+		} ) );
+
+		bool ok = backend.Reload();
+		Assert.True( ok );
+		Assert.Equal( 515, backend.GlobalData.WorkspaceLayout.FoldersPaneWidth );
+		Assert.True( backend.GlobalData.WorkspaceLayout.SearchMinimalMode );
+		Assert.Equal( "from-disk", backend.GetOrOpen().Get<string>( "ExternalKey" ) );
+
+		AppSettingsBackend verify = await PreloadNewBackendAsync();
+		Assert.Equal( 515, verify.GlobalData.WorkspaceLayout.FoldersPaneWidth );
+		Assert.Equal( "from-disk", verify.GetOrOpen().Get<string>( "ExternalKey" ) );
+	}
+
+	[Fact]
+	public async Task Reload_CorruptDiskFile_ReturnsFalse_AndPreservesInMemoryGlobalData()
+	{
+		AppSettingsBackend backend = CreateBackend();
+		await backend.PreloadAsync();
+
+		AppUiConfig valid = new();
+		valid.WorkspaceLayout.FoldersPaneWidth = 325;
+		await backend.SaveUiConfigAsync( valid );
+		backend.GlobalData = valid;
+
+		await File.WriteAllTextAsync( SettingsPath, "{not-valid-json" );
+
+		bool ok = backend.Reload();
+		Assert.False( ok );
+		Assert.Equal( 325, backend.GlobalData.WorkspaceLayout.FoldersPaneWidth );
+	}
+
+	[Fact]
+	public async Task TryBackUpFile_UsesUnifiedAtomicFileStoreSuffixAndUtcTimestamp()
+	{
+		await File.WriteAllTextAsync( SettingsPath, "{\"UiConfig\":{}}" );
+		DateTime beforeUtc = DateTime.UtcNow.AddSeconds( -2 );
+
+		string? backup = AppSettingsBackend.TryBackUpFile( SettingsPath, AtomicFileStore.CorruptUiConfigBackupSuffix );
+
+		Assert.NotNull( backup );
+		Assert.True( File.Exists( backup ) );
+		Assert.True( AtomicFileStore.HasBackup( SettingsPath, AtomicFileStore.CorruptUiConfigBackupSuffix ) );
+		string fileName = Path.GetFileName( backup! );
+		string prefix = $"settings.json.{AtomicFileStore.CorruptUiConfigBackupSuffix}-";
+		Assert.StartsWith( prefix, fileName, StringComparison.Ordinal );
+		string stampPart = fileName[ prefix.Length..( prefix.Length + 15 ) ];
+		Assert.True( DateTime.TryParseExact(
+			stampPart,
+			"yyyyMMdd-HHmmss",
+			System.Globalization.CultureInfo.InvariantCulture,
+			System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
+			out DateTime parsedUtc ) );
+		Assert.InRange( parsedUtc, beforeUtc, DateTime.UtcNow.AddSeconds( 2 ) );
+	}
+
 	/// <summary>Dedicated single-threaded dispatcher simulating a UI owner thread.</summary>
 	private sealed class UiThreadHost : IDisposable
 	{

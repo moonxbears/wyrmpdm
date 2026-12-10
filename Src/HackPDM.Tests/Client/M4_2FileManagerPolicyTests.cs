@@ -157,18 +157,20 @@ public sealed class M4_2FileManagerPolicyTests
 			new() { Name = "a.sldprt", Status = FileStatus.Lo, Size = 50 },
 			new() { Name = "c.sldprt", Status = FileStatus.Nv, Size = 100 },
 			new() { Name = "d.sldprt", Status = FileStatus.Ok, Size = 300 },
+			new() { Name = "e.sldprt", Status = FileStatus.Dt, Size = 150 },
 		];
-		EntryListResult result = new( rows, RemoteCount: 3, LocalOnlyCount: 1, LocalAndRemoteCount: 2 );
-		var prepared = EntryListRules.PreparePresentation( result, ( nameof( EntryRow.Name ), Descending: false ) );
-		Assert.Equal( [ "a.sldprt", "b.sldprt", "c.sldprt", "d.sldprt" ], prepared.Rows.Select( r => r.Name ) );
+		EntryListResult result = new( rows, RemoteCount: 4, LocalOnlyCount: 1, LocalAndRemoteCount: 2 );
+		PreparedEntriesPresentation prepared = EntryListRules.PreparePresentation( result, ( nameof( EntryRow.Name ), Descending: false ) );
+		Assert.Equal( [ "a.sldprt", "b.sldprt", "c.sldprt", "d.sldprt", "e.sldprt" ], prepared.Rows.Select( r => r.Name ) );
 		Assert.Equal( 2, prepared.LocalPending.Count );
-		Assert.Single( prepared.RemotePending );
+		EntryRow remotePending = Assert.Single( prepared.RemotePending );
+		Assert.Equal( "c.sldprt", remotePending.Name );
 		Assert.Equal( 1, prepared.ModifiedCount );
 
-		var labels = EntryListRules.FormatLabels( result, prepared.LocalPending.Count, prepared.RemotePending.Count, prepared.ModifiedCount );
-		Assert.Equal( "Entries: 4", labels.EntriesLabel );
+		EntryLabelsSnapshot labels = EntryListRules.FormatLabels( result, prepared.LocalPending.Count, prepared.RemotePending.Count, prepared.ModifiedCount );
+		Assert.Equal( "Entries: 5", labels.EntriesLabel );
 		Assert.Equal( "Local Only: 1", labels.EntriesLabelLocal );
-		Assert.Equal( "Remote Only: 1", labels.EntriesLabelRemote );
+		Assert.Equal( "Remote Only: 2", labels.EntriesLabelRemote );
 		Assert.Equal( "Modified / Checked Out: 1", labels.EntriesLabelModified );
 		Assert.Equal( "Changes (3)", labels.ChangesTabHeader );
 

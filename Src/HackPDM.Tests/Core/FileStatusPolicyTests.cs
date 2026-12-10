@@ -21,7 +21,6 @@ public class FileStatusPolicyTests
 	[InlineData( FileStatus.Cm, EntryOpenTarget.Local )]
 	[InlineData( FileStatus.Co, EntryOpenTarget.Local )]
 	[InlineData( FileStatus.Dt, EntryOpenTarget.None )]
-	[InlineData( FileStatus.Ds, EntryOpenTarget.None )]
 	public void OpenPrefersLocalCopy( FileStatus status, EntryOpenTarget expected )
 		=> Assert.Equal( expected, FileStatusPolicy.ForOpen( true, status ) );
 

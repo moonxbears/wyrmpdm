@@ -48,7 +48,7 @@
 			<Grid Grid.Row="2">
 				<TreeView
 					x:Name="FolderTree"
-					Padding="4,4"
+					Padding="4,4,8,4"
 					VerticalAlignment="Stretch"
 					CanDragItems="False"
 					SelectionMode="Single"
@@ -59,10 +59,11 @@
 								controls:RowSizing.BaseFontSize="14"
 								controls:RowSizing.BaseHeight="32"
 								CornerRadius="16"
+								DataContextChanged="TreeViewItem_DataContextChanged"
 								IsExpanded="{x:Bind IsExpanded, Mode=TwoWay}"
 								Loaded="TreeViewItem_Loaded"
 								Style="{StaticResource HackFolderTreeViewItemStyle}"
-								ToolTipService.ToolTip="{x:Bind TooltipText}">
+								ToolTipService.ToolTip="{x:Bind TooltipText, Mode=OneWay}">
 								<StackPanel VerticalAlignment="Stretch" Orientation="Horizontal">
 									<ContentPresenter
 										x:Name="LeadingDecoratorHost"
@@ -71,26 +72,29 @@
 									<controls:FolderIcon
 										Margin="0,0,6,0"
 										VerticalAlignment="Center"
-										IconSize="22"
-										IsOpen="{x:Bind IsExpanded, Mode=OneWay}"
-										IsRoot="{x:Bind IsRootNode}"
-										Origin="{x:Bind Origin}" />
+										IconSize="20"
+										IsOpen="{x:Bind IsOpenFolder, Mode=OneWay}"
+										IsRoot="{x:Bind IsRootNode, Mode=OneWay}"
+										Origin="{x:Bind Origin, Mode=OneWay}" />
 									<TextBlock
 										Margin="0,0,6,0"
 										VerticalAlignment="Center"
 										FontWeight="{x:Bind NameFontWeight, Mode=OneWay}"
-										Text="{x:Bind Name}" />
+										Text="{x:Bind Name}"
+										TextWrapping="NoWrap" />
 									<Border
-										Margin="0,0,5,0"
-										Padding="6,0"
+										MinWidth="20"
+										Margin="0,0,6,0"
+										Padding="6,1"
 										VerticalAlignment="Center"
 										Background="{ThemeResource HackSurfaceContainerHighBrush}"
 										CornerRadius="8"
-										Visibility="{x:Bind SubfolderCountVisibility}">
+										Visibility="{x:Bind SubfolderCountVisibility, Mode=OneWay}">
 										<TextBlock
-											FontSize="11"
+											HorizontalAlignment="Center"
 											Foreground="{ThemeResource OnSurfaceVariantBrush}"
-											Text="{x:Bind SubfolderCountText}" />
+											Style="{StaticResource LabelSmall}"
+											Text="{x:Bind SubfolderCountText, Mode=OneWay}" />
 									</Border>
 								</StackPanel>
 							</TreeViewItem>
