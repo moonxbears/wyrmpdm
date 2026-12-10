@@ -21,25 +21,7 @@
 					Text="Manage Odoo server credentials and local workspace folders." />
 			</StackPanel>
 
-			<Border Style="{StaticResource HackSettingsCardStyle}">
-				<StackPanel Spacing="16">
-					<StackPanel Spacing="2">
-						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Odoo Connection" />
-						<TextBlock Style="{StaticResource HackCaptionStyle}" Text="Endpoint host, database, and login account." />
-					</StackPanel>
-					<Frame x:Name="OdooFrame" />
-				</StackPanel>
-			</Border>
-
-			<Border Style="{StaticResource HackSettingsCardStyle}">
-				<StackPanel Spacing="16">
-					<StackPanel Spacing="2">
-						<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Local Folders" />
-						<TextBlock Style="{StaticResource HackCaptionStyle}" Text="Local vault directory (PWA) and temporary preview/working folder." />
-					</StackPanel>
-					<Frame x:Name="HackFrame" />
-				</StackPanel>
-			</Border>
+			<StackPanel x:Name="ConfigSectionsPanel" Spacing="16" />
 		</StackPanel>
 	</ScrollViewer>
 </Page>

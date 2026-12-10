@@ -166,6 +166,12 @@
 				</Grid>
 			</Border>
 
+			<!--  Extensible profile manager banners (profileManager.banners)  -->
+			<StackPanel
+				x:Name="ProfileExtraBannersPanel"
+				Spacing="8"
+				Visibility="Collapsed" />
+
 			<!--  Sign-in progress  -->
 			<Border
 				Padding="16,12"
@@ -288,50 +294,7 @@
 			</Grid>
 		</Border>
 
-		<!--  Actions  -->
-		<Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
-			<Button
-				Grid.Column="0"
-				Command="{x:Bind ViewModel.OpenSettingsCommand}"
-				Content="Configurations…"
-				IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
-				Style="{StaticResource TextButtonStyle}" />
-			<Button
-				Grid.Column="1"
-				Command="{x:Bind ViewModel.TestConnectionCommand}"
-				Content="{x:Bind ViewModel.TestConnectionButtonText, Mode=OneWay}"
-				IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
-				Style="{StaticResource OutlinedButtonStyle}" />
-			<Button
-				Grid.Column="2"
-				MinWidth="140"
-				HorizontalAlignment="Stretch"
-				Command="{x:Bind ViewModel.LoginCommand}"
-				Content="{x:Bind ViewModel.LoginButtonText, Mode=OneWay}"
-				IsEnabled="{x:Bind ViewModel.CanMutateSession, Mode=OneWay}"
-				Style="{StaticResource FilledButtonStyle}" />
-			<Button
-				Grid.Column="3"
-				VerticalAlignment="Center"
-				IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
-				Style="{StaticResource PaneIconButtonStyle}"
-				ToolTipService.ToolTip="Profile JSON &amp; Tools">
-				<FontIcon FontSize="14" Glyph="&#xE712;" />
-				<Button.Flyout>
-					<MenuFlyout Placement="TopEdgeAlignedRight">
-						<MenuFlyoutItem Command="{x:Bind ViewModel.LoadProfileCommand}" Text="Load JSON Profile…" />
-						<MenuFlyoutSubItem Text="Save Profile to JSON">
-							<MenuFlyoutItem Command="{x:Bind ViewModel.SaveProfileCommand}" Text="With Password…" />
-							<MenuFlyoutItem Command="{x:Bind ViewModel.SaveProfileWithoutPasswordCommand}" Text="Without Password…" />
-						</MenuFlyoutSubItem>
-						<MenuFlyoutItem Command="{x:Bind ViewModel.CreateTemplateCommand}" Text="Create Template JSON…" />
-						<MenuFlyoutSeparator />
-						<MenuFlyoutItem Command="{x:Bind ViewModel.CheckStatusCommand}" Text="Check Configurations &amp; Settings" />
-						<MenuFlyoutItem Command="{x:Bind ViewModel.ClearStatusCommand}" Text="Clear Status Messages" />
-						<MenuFlyoutItem Click="OpenStatusLog_Click" Text="Open Status Log" />
-					</MenuFlyout>
-				</Button.Flyout>
-			</Button>
-		</Grid>
+		<!--  Reactive footer actions & tools overflow (profileManager.actions + profileManager.toolsMenu)  -->
+		<Grid x:Name="ProfileActionsHost" Grid.Row="3" ColumnSpacing="8" />
 	</Grid>
 </Page>

@@ -9,6 +9,9 @@ using HackPDM.Core.Configuration;
 using HackPDM.Core.Services;
 using HackPDM.Infrastructure;
 using HackPDM.Presentation.Configuration;
+using HackPDM.Presentation.Contracts;
+using HackPDM.Presentation.FileManager;
+using HackPDM.UI.Kernel.Hosting;
 
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -34,10 +37,13 @@ public sealed partial class HackFileManagerView
 	private readonly HashSet<string> _expandedGroupKeys = new( StringComparer.Ordinal );
 	private readonly List<(TableViewColumn Column, long Token)> _columnWidthCallbacks = [];
 	private readonly HashSet<Control> _realizedGroupedContainers = [];
-	private readonly Dictionary<string, int> _groupedColIndexByProperty = new( StringComparer.Ordinal );
-	private IReadOnlyList<GroupedColumnLayoutItem> _groupedColumnLayout = ColumnRules.ResolveGroupedColumns( savedColumns: null );
+	private readonly Dictionary<string, EntryColumnContribution> _columnsByKey = new( StringComparer.OrdinalIgnoreCase );
+	private IReadOnlyList<GroupedColumnLayoutItem> _groupedColumnLayout = [];
 	private HashSet<EntryRow> _alternateGroupedRows = new( ReferenceEqualityComparer.Instance );
 	private List<EntryGroupHeader> _groups = [];
+	private IDisposable? _groupedSortHeaderScope;
+	private long _groupedLayoutVersion;
+	private bool _showIconColumn = true;
 	private bool? _groupDefaultCollapsed;
 	private bool _syncingGroupedSelection;
 	private bool _suppressEntrySelectionSync;
@@ -46,127 +52,199 @@ public sealed partial class HackFileManagerView
 	private bool _syncingGroupedColumns;
 	private bool _columnTrackingAttached;
 	private bool _groupedColumnsSubscribed;
-	private bool _groupByFlyoutHooksAttached;
 	private int _groupedUserSelectionVersion;
 	private CancellationTokenSource? _groupingCts;
 	private DispatcherQueueTimer? _selectionDetailsTimer;
 	private EntryRow? _pendingDetailEntry;
 	private bool _hasPendingDetailEntry;
 #if !WINDOWS
-	private bool _groupedListWired;
 	private Task? _groupingTask;
 	private Task? _flatSyncTask;
 #endif
 
-	private bool IsUsingGroupedList => GroupedEntryContainer?.Visibility == Visibility.Visible;
+	private bool IsUsingGroupedList => this.GroupedEntryContainer?.Visibility == Visibility.Visible;
 
-	private Task? CurrentGroupingTask
-	{
-		get
-		{
+	private Task? CurrentGroupingTask {
+		get {
 #if !WINDOWS
-			return _groupingTask;
+			return this._groupingTask;
 #else
 			return null;
 #endif
 		}
 	}
 
-	private static EntryRow? SingleOrNull( IReadOnlyList<EntryRow> rows ) => rows.Count == 1 ? rows[ 0 ] : null;
+	private static EntryRow? SingleOrNull( IReadOnlyList<EntryRow> rows )
+	{
+		return rows.Count == 1 ? rows[ 0 ] : null;
+	}
+
+	internal void SetAllGroupsExpanded( bool expanded )
+	{
+		this._groupDefaultCollapsed = !expanded;
+		this._collapsedGroupKeys.Clear();
+		this._expandedGroupKeys.Clear();
+		foreach( EntryGroupHeader group in this._groups ) {
+			group.IsExpanded = expanded;
+		}
+		this.RefreshGroupedFlatList();
+	}
+
+	private void WireGroupedListInScope( Grid container, UiSubscriptionScope scope )
+	{
+		ArgumentNullException.ThrowIfNull( container );
+		if( this.GroupedBarPanel is { } groupBarPanel ) {
+			SlotToolbarOptions groupBarOpts = new(
+				IconOnlyButtonStyle: StyleResolver.TryGet( "PaneIconButtonStyle" ) );
+			this._groupedBarHost = SlotToolbarHost.Attach(
+				groupBarPanel,
+				UiSlotKeys.FileManagerEntriesGroupBar,
+				this.CreateToolbarContext,
+				this._services,
+				groupBarOpts,
+				this._leaveCts.Token );
+			_ = scope.Add( this._groupedBarHost );
+			scope.Add( () => this._groupedBarHost = null );
+		}
+
+		if( this.GroupedEntryList is { } groupedList ) {
+			groupedList.ItemsSource = this._groupedItems;
+
+			SelectionChangedEventHandler onSel = ( _, e ) => this.HandleGroupedSelectionChanged( e );
+			groupedList.SelectionChanged += onSel;
+			scope.Add( () => groupedList.SelectionChanged -= onSel );
+
+			ItemClickEventHandler onClick = ( _, e ) => this.HandleGroupedItemClick( e );
+			groupedList.ItemClick += onClick;
+			scope.Add( () => groupedList.ItemClick -= onClick );
+
+			DoubleTappedEventHandler onDoubleTap = ( _, e ) => this.HandleGroupedDoubleTapped( e );
+			groupedList.DoubleTapped += onDoubleTap;
+			scope.Add( () => groupedList.DoubleTapped -= onDoubleTap );
+
+			RightTappedEventHandler onRightTap = ( _, e ) => this.HandleGroupedRightTapped( e );
+			groupedList.RightTapped += onRightTap;
+			scope.Add( () => groupedList.RightTapped -= onRightTap );
+
+			groupedList.ContainerContentChanging += this.GroupedEntryList_ContainerContentChanging;
+			scope.Add( () => groupedList.ContainerContentChanging -= this.GroupedEntryList_ContainerContentChanging );
+		}
+
+		scope.Add( () => {
+			this._groupedSortHeaderScope?.Dispose();
+			this._groupedSortHeaderScope = null;
+		} );
+
+		this.SyncGroupedColumnLayout();
+	}
 
 #if !WINDOWS
 	private bool EnsureGroupedListLoaded()
 	{
-		ViewModel.IsGroupedListLoaded = true;
-		EnsureFound( GroupedEntryContainer, nameof( GroupedEntryContainer ) );
-		if( GroupedEntryContainer is null || GroupedEntryList is null )
+		this.ViewModel.IsGroupedListLoaded = true;
+		this.EnsureFound( this.GroupedEntryContainer, nameof( this.GroupedEntryContainer ) );
+		if( this.GroupedEntryContainer is null || this.GroupedEntryList is null ) {
 			return false;
-		if( _groupedListWired )
-			return true;
-		_groupedListWired = true;
-		GroupedEntryList.ItemsSource = _groupedItems;
-		GroupedEntryList.SelectionChanged += ( _, e ) => HandleGroupedSelectionChanged( e );
-		GroupedEntryList.ItemClick += ( _, e ) => HandleGroupedItemClick( e );
-		GroupedEntryList.DoubleTapped += ( _, e ) => HandleGroupedDoubleTapped( e );
-		GroupedEntryList.RightTapped += ( _, e ) => HandleGroupedRightTapped( e );
-		GroupedEntryList.ContainerContentChanging += GroupedEntryList_ContainerContentChanging;
-		if( GroupByToolbarFlyout is { } toolbarFlyout )
-			toolbarFlyout.Opening += OnGroupByFlyoutOpening;
-		SyncGroupedColumnLayout();
+		}
+		_ = this._lazySlots.EnsureAttached( nameof( this.GroupedEntryContainer ) );
 		return true;
 	}
 #endif
 
 	private void DisposeEntryList()
 	{
-		DetachColumns();
-		_realizedGroupedContainers.Clear();
-		_alternateGroupedRows.Clear();
-		CtsHelper.CancelAndDispose( ref _groupingCts );
-		CancelPendingSelectionDetails();
+		this.DetachColumns();
+		this._groupedSortHeaderScope?.Dispose();
+		this._groupedSortHeaderScope = null;
+		this._realizedGroupedContainers.Clear();
+		this._alternateGroupedRows.Clear();
+		CtsHelper.CancelAndDispose( ref this._groupingCts );
+		this.CancelPendingSelectionDetails();
 	}
 
 	private void ScheduleSelectionDetails( EntryRow? entry )
 	{
-		if( _left )
-			return;
-		_pendingDetailEntry = entry;
-		_hasPendingDetailEntry = true;
-		if( DispatcherQueue is not { } queue )
-		{
-			_hasPendingDetailEntry = false;
-			_ = ViewModel.ShowEntryDetailsAsync( entry );
+		if( this._left ) {
 			return;
 		}
-		if( _selectionDetailsTimer is null )
-		{
-			_selectionDetailsTimer = queue.CreateTimer();
-			_selectionDetailsTimer.Interval = TimeSpan.FromMilliseconds( SelectionDetailsDebounceMs );
-			_selectionDetailsTimer.IsRepeating = false;
-			_selectionDetailsTimer.Tick += OnSelectionDetailsTimerTick;
+		this._pendingDetailEntry = entry;
+		this._hasPendingDetailEntry = true;
+		if( this.DispatcherQueue is not { } queue ) {
+			this._hasPendingDetailEntry = false;
+			_ = this.ShowEntryDetailsAndCustomTabsAsync( entry );
+			return;
 		}
-		_selectionDetailsTimer.Start();
+		if( this._selectionDetailsTimer is null ) {
+			this._selectionDetailsTimer = queue.CreateTimer();
+			this._selectionDetailsTimer.Interval = TimeSpan.FromMilliseconds( SelectionDetailsDebounceMs );
+			this._selectionDetailsTimer.IsRepeating = false;
+			this._selectionDetailsTimer.Tick += this.OnSelectionDetailsTimerTick;
+		}
+		this._selectionDetailsTimer.Start();
 	}
 
 	private void OnSelectionDetailsTimerTick( DispatcherQueueTimer sender, object args )
 	{
-		if( _left || !_hasPendingDetailEntry )
+		if( this._left || !this._hasPendingDetailEntry ) {
 			return;
-		_hasPendingDetailEntry = false;
-		EntryRow? entry = _pendingDetailEntry;
-		_pendingDetailEntry = null;
-		_ = ViewModel.ShowEntryDetailsAsync( entry );
+		}
+		this._hasPendingDetailEntry = false;
+		EntryRow? entry = this._pendingDetailEntry;
+		this._pendingDetailEntry = null;
+		_ = this.ShowEntryDetailsAndCustomTabsAsync( entry );
+	}
+
+	private async Task ShowEntryDetailsAndCustomTabsAsync( EntryRow? entry )
+	{
+		await this.ViewModel.ShowEntryDetailsAsync( entry );
+		if( this._left || this.VersionTabs is not { } tabs ) {
+			return;
+		}
+		if( entry is null ) {
+			tabs.ClearCustomViews();
+		} else {
+			await tabs.RefreshActiveTabAsync( entry, this._leaveCts.Token );
+		}
 	}
 
 	private void CancelPendingSelectionDetails()
 	{
-		_hasPendingDetailEntry = false;
-		_pendingDetailEntry = null;
-		if( _selectionDetailsTimer is { } timer )
-		{
+		this._hasPendingDetailEntry = false;
+		this._pendingDetailEntry = null;
+		if( this._selectionDetailsTimer is { } timer ) {
 			timer.Stop();
-			timer.Tick -= OnSelectionDetailsTimerTick;
-			_selectionDetailsTimer = null;
+			timer.Tick -= this.OnSelectionDetailsTimerTick;
+			this._selectionDetailsTimer = null;
 		}
 	}
+
+	// ------------------------------------------------------------------ unified dual-renderer columns
 
 	private void AttachColumns()
 	{
-		if( !_groupedColumnsSubscribed )
-		{
-			RowSizing.GroupedColumnsChanged += OnGroupedColumnsChanged;
-			_groupedColumnsSubscribed = true;
+		if( !this._groupedColumnsSubscribed ) {
+			RowSizing.GroupedColumnsChanged += this.OnGroupedColumnsChanged;
+			this._groupedColumnsSubscribed = true;
 		}
-		ApplyColumnSettings();
-		SetGroupByFlyoutHooks( attach: true );
+		this.RebuildEntryColumns();
 	}
 
-	private void ApplyColumnSettings()
+	private void OnEntryColumnsChanged()
 	{
-		if( OdooEntryList is not { } table )
+		if( this._left ) {
 			return;
+		}
+		this.SaveColumnSettings();
+		this.RebuildEntryColumns();
+	}
 
-		OdooEntryColumns info = _configStore.GlobalData.ColumnsSettings;
+	private void RebuildEntryColumns()
+	{
+		if( this.OdooEntryList is not { } table ) {
+			return;
+		}
+
+		OdooEntryColumns info = this._configStore.GlobalData.ColumnsSettings;
 		RowSizing.SetBaseFontSize( table, Math.Clamp( info.FontSize, DisplaySettings.MinListFont, DisplaySettings.MaxListFont ) );
 		RowSizing.SetBaseHeight( table, Math.Clamp( info.RowHeight, DisplaySettings.MinRowHeight, DisplaySettings.MaxRowHeight ) );
 		table.RowDetailsVisibilityMode = info.GroupCollapsed
@@ -178,62 +256,78 @@ public sealed partial class HackFileManagerView
 
 		bool migratedLegacyColumns = ColumnRules.MigrateLegacyColumns( info.Columns );
 
-		UiGuards.RunSuppressed( ref _applyingColumns, () =>
-		{
-			Dictionary<string, OdooEntryColumnID?> defaults = new OdooEntryColumns().Columns;
-			bool anyAuto = info.Columns.Values.Any( static c => c?.Column.AutoSize == true );
-			foreach( TableViewColumn column in table.Columns )
-			{
-				if( column.SortMemberPath is not { } property )
-					continue;
+		IReadOnlyList<EntryColumnContribution> allColumns = this.ViewModel.EntryColumns.GetAllColumns();
+		this._showIconColumn = this.ViewModel.EntryColumns.GetColumn( "Icon" ) is not null || allColumns.Count == 0;
+		this._columnsByKey.Clear();
+		for( int i = 0; i < allColumns.Count; i++ ) {
+			this._columnsByKey[ allColumns[ i ].ColumnKey ] = allColumns[ i ];
+		}
+		this._groupedLayoutVersion++;
 
-				ResolvedColumnSpec spec = ColumnRules.ResolveColumn(
-					property,
-					info.Columns.GetValueOrDefault( property ),
-					defaults.GetValueOrDefault( property ) );
-				bool autoSize = spec.AutoSize || ( !anyAuto && property == nameof( EntryRow.Name ) );
+		UiGuards.RunSuppressed( ref this._applyingColumns, () => {
+			this.UnregisterColumnWidthCallbacks();
+			GroupedColumnPresenter.BuildEntryTableColumns(
+				table,
+				allColumns,
+				this.Resources,
+				this._components,
+				this._showIconColumn );
+
+			bool anyAuto = info.Columns.Values.Any( static c => c?.Column.AutoSize == true )
+				|| allColumns.Any( static c => c.VisibleByDefault && c.AutoSize );
+
+			for( int i = 0; i < table.Columns.Count; i++ ) {
+				TableViewColumn column = table.Columns[ i ];
+				if( column.SortMemberPath is not { Length: > 0 } property ) {
+					continue;
+				}
+
+				ResolvedColumnSpec spec = this._columnsByKey.TryGetValue( property, out EntryColumnContribution? contribution )
+					? ColumnRules.ResolveColumn( contribution, info.Columns.GetValueOrDefault( property ) )
+					: ColumnRules.ResolveColumn(
+						property,
+						info.Columns.GetValueOrDefault( property ),
+						defaultEntry: null );
+				bool autoSize = spec.AutoSize || ( !anyAuto && string.Equals( property, nameof( EntryRow.Name ), StringComparison.Ordinal ) );
 
 				column.Header = spec.Header;
-				if( spec.DisplayIndex >= 0 )
+				if( spec.DisplayIndex >= 0 ) {
 					column.Order = spec.DisplayIndex;
-				if( autoSize )
-				{
+				}
+				if( autoSize ) {
 					column.MinWidth = Math.Max( 180, spec.MinWidth );
 					column.Width = new GridLength( 1, GridUnitType.Star );
-				}
-				else
-				{
+				} else {
 					RowSizing.SetColumnWidth( column, spec.Width );
 				}
 
-				long token = column.RegisterPropertyChangedCallback( TableViewColumn.WidthProperty, OnColumnWidthChanged );
-				_columnWidthCallbacks.Add( (column, token) );
+				long token = column.RegisterPropertyChangedCallback( TableViewColumn.WidthProperty, this.OnColumnWidthChanged );
+				this._columnWidthCallbacks.Add( (column, token) );
 			}
 
-			if( !_columnTrackingAttached )
-			{
-				table.ColumnReordered += OnColumnsReordered;
-				_columnTrackingAttached = true;
+			if( !this._columnTrackingAttached ) {
+				table.ColumnReordered += this.OnColumnsReordered;
+				this._columnTrackingAttached = true;
 			}
 		} );
 
-		SyncGroupedColumnLayout();
+		this.SyncGroupedColumnLayout();
 
-		if( migratedLegacyColumns )
-			ViewModel.ScheduleSettingsSave();
+		if( migratedLegacyColumns ) {
+			this.ViewModel.ScheduleSettingsSave();
+		}
 	}
 
 	private void SaveColumnSettings()
 	{
-		if( _applyingColumns || OdooEntryList is not { } table )
+		if( this._applyingColumns || this.OdooEntryList is not { } table ) {
 			return;
+		}
 
-		Dictionary<string, OdooEntryColumnID?> map = _configStore.GlobalData.ColumnsSettings.Columns;
-		for( int i = 0; i < table.Columns.Count; i++ )
-		{
+		Dictionary<string, OdooEntryColumnID?> map = this._configStore.GlobalData.ColumnsSettings.Columns;
+		for( int i = 0; i < table.Columns.Count; i++ ) {
 			TableViewColumn col = table.Columns[ i ];
-			if( col.SortMemberPath is { Length: > 0 } property )
-			{
+			if( col.SortMemberPath is { Length: > 0 } property ) {
 				ColumnRules.SaveColumnState(
 					map, property, col.Header?.ToString(), i, col.Order,
 					col.Width.IsStar, col.Width.IsAbsolute, col.Width.Value, col.ActualWidth, col.MinWidth,
@@ -244,283 +338,240 @@ public sealed partial class HackFileManagerView
 
 	private void DetachColumns()
 	{
-		if( _groupedColumnsSubscribed )
-		{
-			RowSizing.GroupedColumnsChanged -= OnGroupedColumnsChanged;
-			_groupedColumnsSubscribed = false;
+		if( this._groupedColumnsSubscribed ) {
+			RowSizing.GroupedColumnsChanged -= this.OnGroupedColumnsChanged;
+			this._groupedColumnsSubscribed = false;
 		}
-		if( OdooEntryList is { } table && _columnTrackingAttached )
-		{
-			table.ColumnReordered -= OnColumnsReordered;
-			_columnTrackingAttached = false;
+		if( this.OdooEntryList is { } table && this._columnTrackingAttached ) {
+			table.ColumnReordered -= this.OnColumnsReordered;
+			this._columnTrackingAttached = false;
 		}
-		SetGroupByFlyoutHooks( attach: false );
-		foreach( (TableViewColumn col, long token) in _columnWidthCallbacks )
+		this.UnregisterColumnWidthCallbacks();
+	}
+
+	private void UnregisterColumnWidthCallbacks()
+	{
+		for( int i = 0; i < this._columnWidthCallbacks.Count; i++ ) {
+			(TableViewColumn col, long token) = this._columnWidthCallbacks[ i ];
 			col.UnregisterPropertyChangedCallback( TableViewColumn.WidthProperty, token );
-		_columnWidthCallbacks.Clear();
+		}
+		this._columnWidthCallbacks.Clear();
 	}
 
-	private void SetGroupByFlyoutHooks( bool attach )
+	private void OnColumnWidthChanged( DependencyObject sender, DependencyProperty dp )
 	{
-		if( _groupByFlyoutHooksAttached == attach )
-			return;
-		_groupByFlyoutHooksAttached = attach;
-		if( OdooEntryList?.ContextFlyout is MenuFlyout contextFlyout )
-		{
-			if( attach )
-				contextFlyout.Opening += OnGroupByFlyoutOpening;
-			else
-				contextFlyout.Opening -= OnGroupByFlyoutOpening;
-		}
-		if( !attach && GroupByToolbarFlyout is { } toolbarFlyout )
-			toolbarFlyout.Opening -= OnGroupByFlyoutOpening;
+		this.PersistColumnChanges();
 	}
 
-	private void OnGroupByFlyoutOpening( object? sender, object e )
+	private void OnColumnsReordered( object? sender, TableViewColumnReorderedEventArgs e )
 	{
-		bool isToolbar = ReferenceEquals( sender, GroupByToolbarFlyout );
-		if( !isToolbar )
-		{
-			ViewModel.RefreshCopyPathCommandState();
-			UpdateEntryCopyPathTooltips();
-		}
-		IList<MenuFlyoutItemBase>? items = isToolbar
-			? GroupByToolbarFlyout?.Items
-			: EntryGroupBy?.Items;
-		if( items is { Count: 0 } )
-		{
-			foreach( string field in EntryRowKeys.Names )
-				items.Add( new MenuFlyoutItem { Text = field, Command = ViewModel.GroupByCommand, CommandParameter = field } );
-		}
+		this.PersistColumnChanges();
 	}
-
-	private void UpdateEntryCopyPathTooltips()
-	{
-		if( EntryCopyRelativePath is null || EntryCopyAbsolutePath is null )
-			return;
-		IReadOnlyList<EntryRow> selected = ViewModel.SelectedEntries;
-		if( selected is [ EntryRow single ] )
-		{
-			IEnumerable<string?> breadcrumbNames = BreadcrumbPath.Select( static item => item.Name );
-			ToolTipService.SetToolTip(
-				EntryCopyRelativePath,
-				PathCopyRules.ResolveEntryRelativePath( single, ViewModel.LastSelectedNodePath, breadcrumbNames ) );
-			ToolTipService.SetToolTip(
-				EntryCopyAbsolutePath,
-				PathCopyRules.ResolveEntryAbsolutePath( single, ViewModel.LastSelectedNodePath, breadcrumbNames ) );
-			return;
-		}
-		int count = selected.Count;
-		ToolTipService.SetToolTip(
-			EntryCopyRelativePath,
-			count > 1 ? $"Copy relative paths for {count} selected entries" : null );
-		ToolTipService.SetToolTip(
-			EntryCopyAbsolutePath,
-			count > 1 ? $"Copy absolute paths for {count} selected entries" : null );
-	}
-
-	private void OnColumnWidthChanged( DependencyObject sender, DependencyProperty dp ) => PersistColumnChanges();
-	private void OnColumnsReordered( object? sender, TableViewColumnReorderedEventArgs e ) => PersistColumnChanges();
 
 	private void PersistColumnChanges()
 	{
-		if( _applyingColumns || _left )
+		if( this._applyingColumns || this._left ) {
 			return;
-		SaveColumnSettings();
-		SyncGroupedColumnLayout();
-		ViewModel.ScheduleSettingsSave();
+		}
+		this.SaveColumnSettings();
+		this.SyncGroupedColumnLayout();
+		this.ViewModel.ScheduleSettingsSave();
 	}
 
 	private void OnGroupedColumnsChanged()
 	{
-		if( _syncingGroupedColumns || _left )
+		if( this._syncingGroupedColumns || this._left ) {
 			return;
-		ApplyGroupedColumnVisuals();
+		}
+		this.ApplyGroupedColumnVisuals();
 	}
 
 	private void SyncGroupedColumnLayout()
 	{
-		OdooEntryColumns info = _configStore.GlobalData.ColumnsSettings;
-		IReadOnlyList<GroupedColumnLayoutItem> layout = ColumnRules.ResolveGroupedColumns( info.Columns );
-		_groupedColumnLayout = layout;
-		_groupedColIndexByProperty.Clear();
-		for( int i = 0; i < layout.Count; i++ )
-			_groupedColIndexByProperty[ layout[ i ].Property ] = layout[ i ].GridColumnIndex;
+		OdooEntryColumns info = this._configStore.GlobalData.ColumnsSettings;
+		IReadOnlyList<EntryColumnContribution> allColumns = this.ViewModel.EntryColumns.GetAllColumns();
+		IReadOnlyList<GroupedColumnLayoutItem> layout = allColumns.Count > 0
+			? ColumnRules.ResolveGroupedColumns( allColumns, info.Columns )
+			: ColumnRules.ResolveGroupedColumns( info.Columns );
 
-		UiGuards.RunSuppressed( ref _syncingGroupedColumns, () => RowSizing.ApplyGroupedColumns( layout ) );
-		ApplyGroupedColumnVisuals();
-		RestoreSortArrow();
+		this._groupedColumnLayout = layout;
+		this._groupedLayoutVersion++;
+
+		UiGuards.RunSuppressed( ref this._syncingGroupedColumns, () => RowSizing.ApplyGroupedColumns( layout ) );
+
+		if( this.GroupedSortHeaderGrid is { } headerGrid ) {
+			this._groupedSortHeaderScope?.Dispose();
+			Style? sortStyle = this.Resources.TryGetValue( "GroupedSortColumnButtonStyle", out object? styleObj ) && styleObj is Style s
+				? s
+				: null;
+			this._groupedSortHeaderScope = GroupedColumnPresenter.BuildSortHeader(
+				headerGrid,
+				layout,
+				this._columnsByKey,
+				this._showIconColumn,
+				this.ViewModel.EntrySort,
+				sortStyle,
+				this.SortByGroupedField );
+		}
+
+		this.ApplyGroupedColumnVisuals();
+		this.RestoreSortArrow();
 	}
 
 	private void ApplyGroupedColumnVisuals()
 	{
-		if( _groupedColumnLayout.Count == 0 )
+		if( this._groupedColumnLayout.Count == 0 ) {
 			return;
-		if( GroupedSortHeaderGrid is { } headerGrid )
-			ApplyGroupedGridLayout( headerGrid );
-		foreach( Control container in _realizedGroupedContainers )
-			ApplyGroupedRowColumnLayout( container );
-	}
-
-	private bool ApplyGroupedRowColumnLayout( Control container )
-	{
-		int expectedCols = ColumnRules.DefaultGroupedColumnOrder.Count + 1;
-		Grid? rowGrid = null;
-		VisualTreeWalker.Walk( container, node =>
-		{
-			if( rowGrid is not null )
-				return false;
-			if( node is Grid g && g.ColumnDefinitions.Count == expectedCols )
-			{
-				rowGrid = g;
-				return false;
+		}
+		if( this.GroupedSortHeaderGrid is { } headerGrid ) {
+			GroupedColumnPresenter.ApplyHeaderWidths( headerGrid, this._groupedColumnLayout, this._showIconColumn );
+		}
+		DataTemplate? iconTemplate = this.ResolveIconCellTemplate();
+		foreach( Control container in this._realizedGroupedContainers ) {
+			if( this.GroupedEntryList?.ItemFromContainer( container ) is EntryRow row ) {
+				_ = GroupedColumnPresenter.ApplyRow(
+					container,
+					row,
+					this._groupedColumnLayout,
+					this._columnsByKey,
+					this._showIconColumn,
+					this._groupedLayoutVersion,
+					iconTemplate,
+					this._components );
 			}
-			return true;
-		} );
-		if( rowGrid is null )
-			return false;
-
-		StampDefaultGroupedCellTags( rowGrid );
-		ApplyGroupedGridLayout( rowGrid );
-		return true;
-	}
-
-	private void StampDefaultGroupedCellTags( Grid rowGrid )
-	{
-		IReadOnlyList<string> defaultOrder = ColumnRules.DefaultGroupedColumnOrder;
-		foreach( UIElement child in rowGrid.Children )
-		{
-			if( child is not FrameworkElement fe )
-				continue;
-			if( fe.Tag is string existing && _groupedColIndexByProperty.ContainsKey( existing ) )
-				continue;
-			int col = Grid.GetColumn( fe );
-			if( col >= 1 && col <= defaultOrder.Count )
-				fe.Tag = defaultOrder[ col - 1 ];
 		}
 	}
 
-	private void ApplyGroupedGridLayout( Grid grid )
+	private DataTemplate? ResolveIconCellTemplate()
 	{
-		if( grid.ColumnDefinitions.Count < _groupedColumnLayout.Count + 1 )
-			return;
-
-		double iconWidth = RowSizing.ComputeGroupedIconColumnWidth( RowSizing.Typography );
-		grid.ColumnDefinitions[ 0 ].Width = new GridLength( iconWidth );
-		for( int i = 0; i < _groupedColumnLayout.Count; i++ )
-		{
-			GroupedColumnLayoutItem item = _groupedColumnLayout[ i ];
-			ColumnDefinition colDef = grid.ColumnDefinitions[ item.GridColumnIndex ];
-			if( item.AutoSize )
-			{
-				colDef.MinWidth = Math.Max( 160, item.MinWidth );
-				colDef.Width = new GridLength( 1, GridUnitType.Star );
-			}
-			else
-			{
-				colDef.MinWidth = 0;
-				colDef.Width = new GridLength( RowSizing.ScaledColumnWidth( item.Width ) );
-			}
+		if( this.Resources.TryGetValue( "IconCellTemplate", out object? local ) && local is DataTemplate localTpl ) {
+			return localTpl;
 		}
-
-		foreach( UIElement child in grid.Children )
-		{
-			if( child is FrameworkElement { Tag: string prop } fe
-				&& _groupedColIndexByProperty.TryGetValue( prop, out int targetCol )
-				&& Grid.GetColumn( fe ) != targetCol )
-			{
-				Grid.SetColumn( fe, targetCol );
-			}
+		if( Application.Current?.Resources is { } appRes && appRes.TryGetValue( "IconCellTemplate", out object? app ) && app is DataTemplate appTpl ) {
+			return appTpl;
 		}
+		return null;
 	}
 
 	private void EntryTable_ContainerContentChanging( ListViewBase sender, ContainerContentChangingEventArgs args )
 	{
-		if( args.ItemContainer is not Control container )
+		if( args.ItemContainer is not Control container ) {
 			return;
-		if( !args.InRecycleQueue && args.Item is EntryRow entry && StatusBrushes.ForTableRow( entry.Status ) is { } brush )
-		{
-			if( !ReferenceEquals( container.Background, brush ) )
-				container.Background = brush;
 		}
-		else if( container.ReadLocalValue( Control.BackgroundProperty ) != DependencyProperty.UnsetValue )
-		{
+		if( !args.InRecycleQueue && args.Item is EntryRow entry && StatusBrushes.ForTableRow( entry.Status ) is { } brush ) {
+			if( !ReferenceEquals( container.Background, brush ) ) {
+				container.Background = brush;
+			}
+		} else if( container.ReadLocalValue( Control.BackgroundProperty ) != DependencyProperty.UnsetValue ) {
 			container.ClearValue( Control.BackgroundProperty );
 		}
 	}
 
 	private void GroupedEntryList_ContainerContentChanging( ListViewBase sender, ContainerContentChangingEventArgs args )
 	{
-		if( args.ItemContainer is not Control container )
-			return;
-		if( args.InRecycleQueue )
-		{
-			_realizedGroupedContainers.Remove( container );
-			if( container.ReadLocalValue( Control.BackgroundProperty ) != DependencyProperty.UnsetValue )
-				container.ClearValue( Control.BackgroundProperty );
+		if( args.ItemContainer is not Control container ) {
 			return;
 		}
-		_realizedGroupedContainers.Add( container );
+		if( args.InRecycleQueue ) {
+			_ = this._realizedGroupedContainers.Remove( container );
+			if( container.ReadLocalValue( Control.BackgroundProperty ) != DependencyProperty.UnsetValue ) {
+				container.ClearValue( Control.BackgroundProperty );
+			}
+			return;
+		}
+
+		_ = this._realizedGroupedContainers.Add( container );
 		EntryRow? entryRow = args.Item as EntryRow;
-		ApplyGroupedRowBackground( container, entryRow, EntryTableView.GetAlternateRowBrush( container ) );
-		if( entryRow is not null && !ApplyGroupedRowColumnLayout( container ) )
-			container.DispatcherQueue?.TryEnqueue( () => ApplyGroupedRowColumnLayout( container ) );
+		this.ApplyGroupedRowBackground( container, entryRow, EntryTableView.GetAlternateRowBrush( container ) );
+		if( entryRow is null ) {
+			return;
+		}
+
+		DataTemplate? iconTemplate = this.ResolveIconCellTemplate();
+		if( !GroupedColumnPresenter.ApplyRow(
+			container,
+			entryRow,
+			this._groupedColumnLayout,
+			this._columnsByKey,
+			this._showIconColumn,
+			this._groupedLayoutVersion,
+			iconTemplate,
+			this._components ) ) {
+			_ = container.DispatcherQueue?.TryEnqueue( () => {
+				if( !this._left ) {
+					_ = GroupedColumnPresenter.ApplyRow(
+						container,
+						entryRow,
+						this._groupedColumnLayout,
+						this._columnsByKey,
+						this._showIconColumn,
+						this._groupedLayoutVersion,
+						iconTemplate,
+						this._components );
+				}
+			} );
+		}
 	}
 
 	private void RefreshGroupedAlternateRows()
 	{
-		if( GroupedEntryList is null || _realizedGroupedContainers.Count == 0 )
+		if( this.GroupedEntryList is null || this._realizedGroupedContainers.Count == 0 ) {
 			return;
-		SolidColorBrush alternateBrush = EntryTableView.GetAlternateRowBrush( GroupedEntryList );
-		foreach( Control container in _realizedGroupedContainers )
-			ApplyGroupedRowBackground( container, GroupedEntryList.ItemFromContainer( container ) as EntryRow, alternateBrush );
+		}
+		SolidColorBrush alternateBrush = EntryTableView.GetAlternateRowBrush( this.GroupedEntryList );
+		foreach( Control container in this._realizedGroupedContainers ) {
+			this.ApplyGroupedRowBackground( container, this.GroupedEntryList.ItemFromContainer( container ) as EntryRow, alternateBrush );
+		}
 	}
 
 	private void ApplyGroupedRowBackground( Control container, EntryRow? row, SolidColorBrush alternateBrush )
 	{
-		if( row is not null && _alternateGroupedRows.Contains( row ) )
-		{
-			if( !ReferenceEquals( container.Background, alternateBrush ) )
+		if( row is not null && this._alternateGroupedRows.Contains( row ) ) {
+			if( !ReferenceEquals( container.Background, alternateBrush ) ) {
 				container.Background = alternateBrush;
-		}
-		else if( container.ReadLocalValue( Control.BackgroundProperty ) != DependencyProperty.UnsetValue )
-		{
+			}
+		} else if( container.ReadLocalValue( Control.BackgroundProperty ) != DependencyProperty.UnsetValue ) {
 			container.ClearValue( Control.BackgroundProperty );
 		}
 	}
 
-	private void OnLiveBatchApplying( bool applying ) => _suppressEntrySelectionSync = applying;
+	// ------------------------------------------------------------------ grouping, sorting & selection
+
+	private void OnLiveBatchApplying( bool applying )
+	{
+		this._suppressEntrySelectionSync = applying;
+	}
 
 	private void OnGroupingChanged()
 	{
 #if WINDOWS
-		EntryListGrouping.Apply( OdooEntryList, ViewModel.Entries, ViewModel.ActiveGroupKey );
+		EntryListGrouping.Apply( this.OdooEntryList, this.ViewModel.Entries, this.ViewModel.ActiveGroupKey );
 #else
-		bool showGrouped = ViewModel.ActiveGroupKey is not null;
-		if( showGrouped && !EnsureGroupedListLoaded() )
+		bool showGrouped = this.ViewModel.ActiveGroupKey is not null;
+		if( showGrouped && !this.EnsureGroupedListLoaded() ) {
 			return;
-		OdooEntryList.IsHitTestVisible = !showGrouped;
-		OdooEntryList.Visibility = ( !showGrouped ).ToVisibility();
-		if( GroupedEntryContainer is not null )
-			GroupedEntryContainer.Visibility = showGrouped.ToVisibility();
-		if( showGrouped )
-		{
-			ViewModel.ClearFlatEntries();
-			RestoreSortArrow();
-			_groupingTask = RebuildGroupedListAsync();
 		}
-		else
-		{
-			CtsHelper.CancelAndDispose( ref _groupingCts );
-			_groups.Clear();
-			_alternateGroupedRows.Clear();
-			_realizedGroupedContainers.Clear();
-			_groupedItems.ClearIfNonEmpty();
-			RestoreSortArrow();
-			if( ViewModel.FlatEntries.Count != ViewModel.Entries.Count )
-				_flatSyncTask = SyncFlatViewAndSelectionAsync();
-			else if( ViewModel.SelectedEntries.Count > 0 || OdooEntryList.SelectedItems.Count > 0 )
-				OdooEntryList.SetSelectionBatch( ViewModel.SelectedEntries );
+		this.OdooEntryList.IsHitTestVisible = !showGrouped;
+		this.OdooEntryList.Visibility = ( !showGrouped ).ToVisibility();
+		if( this.GroupedEntryContainer is not null ) {
+			this.GroupedEntryContainer.Visibility = showGrouped.ToVisibility();
+		}
+		if( showGrouped ) {
+			this.ViewModel.ClearFlatEntries();
+			this.RestoreSortArrow();
+			this._groupingTask = this.RebuildGroupedListAsync();
+		} else {
+			CtsHelper.CancelAndDispose( ref this._groupingCts );
+			this._groups.Clear();
+			this._alternateGroupedRows.Clear();
+			this._realizedGroupedContainers.Clear();
+			this._groupedItems.ClearIfNonEmpty();
+			this.RestoreSortArrow();
+			if( this.ViewModel.FlatEntries.Count != this.ViewModel.Entries.Count ) {
+				this._flatSyncTask = this.SyncFlatViewAndSelectionAsync();
+			} else if( this.ViewModel.SelectedEntries.Count > 0 || this.OdooEntryList.SelectedItems.Count > 0 ) {
+				this.OdooEntryList.SetSelectionBatch( this.ViewModel.SelectedEntries );
+			}
 		}
 #endif
 	}
@@ -528,453 +579,442 @@ public sealed partial class HackFileManagerView
 #if !WINDOWS
 	private async Task SyncFlatViewAndSelectionAsync()
 	{
-		IReadOnlyList<EntryRow> selectedSnapshot = ViewModel.SelectedEntries;
-		_suppressEntrySelectionSync = true;
-		try
-		{
-			await ViewModel.SyncFlatEntriesSlicedAsync();
-			if( !_left && ViewModel.ActiveGroupKey is null
-				&& ( selectedSnapshot.Count > 0 || OdooEntryList.SelectedItems.Count > 0 ) )
-			{
-				OdooEntryList.SetSelectionBatch( selectedSnapshot );
+		IReadOnlyList<EntryRow> selectedSnapshot = this.ViewModel.SelectedEntries;
+		this._suppressEntrySelectionSync = true;
+		try {
+			await this.ViewModel.SyncFlatEntriesSlicedAsync();
+			if( !this._left && this.ViewModel.ActiveGroupKey is null
+				&& ( selectedSnapshot.Count > 0 || this.OdooEntryList.SelectedItems.Count > 0 ) ) {
+				this.OdooEntryList.SetSelectionBatch( selectedSnapshot );
 			}
-		}
-		finally
-		{
-			_suppressEntrySelectionSync = false;
+		} finally {
+			this._suppressEntrySelectionSync = false;
 		}
 	}
 #endif
 
 	private async Task RebuildGroupedListAsync()
 	{
-		if( _left )
+		if( this._left ) {
 			return;
-		if( ViewModel.ActiveGroupKey is not { } groupKey )
-		{
-			CtsHelper.CancelAndDispose( ref _groupingCts );
-			_groups.Clear();
-			_alternateGroupedRows.Clear();
-			_realizedGroupedContainers.Clear();
-			_groupedItems.ClearIfNonEmpty();
+		}
+		if( this.ViewModel.ActiveGroupKey is not { } groupKey ) {
+			CtsHelper.CancelAndDispose( ref this._groupingCts );
+			this._groups.Clear();
+			this._alternateGroupedRows.Clear();
+			this._realizedGroupedContainers.Clear();
+			this._groupedItems.ClearIfNonEmpty();
 			return;
 		}
 
-		var (_, linked, token) = CtsHelper.BeginLinked( ref _groupingCts, _leaveCts );
+		(CancellationTokenSource _, CancellationTokenSource? linked, CancellationToken token) =
+			CtsHelper.BeginLinked( ref this._groupingCts, this._leaveCts );
 		using CancellationTokenSource? linkedGuard = linked;
-		if( token.IsCancellationRequested )
+		if( token.IsCancellationRequested ) {
 			return;
+		}
 
-		List<EntryRow> entriesSnapshot = [ .. ViewModel.Entries ];
-		HashSet<string> collapsedSnapshot = [ .. _collapsedGroupKeys ];
-		HashSet<string> expandedSnapshot = [ .. _expandedGroupKeys ];
-		bool defaultCollapsed = _groupDefaultCollapsed ?? _configStore.GlobalData.ColumnsSettings.GroupCollapsed;
+		List<EntryRow> entriesSnapshot = [ .. this.ViewModel.Entries ];
+		HashSet<string> collapsedSnapshot = [ .. this._collapsedGroupKeys ];
+		HashSet<string> expandedSnapshot = [ .. this._expandedGroupKeys ];
+		bool defaultCollapsed = this._groupDefaultCollapsed ?? this._configStore.GlobalData.ColumnsSettings.GroupCollapsed;
 
-		try
-		{
-			var builtResult = await Task.Run( () =>
+		try {
+			(List<EntryGroupHeader> Groups, List<object> Flat, HashSet<EntryRow> AlternateRows)? builtResult = await Task.Run( () =>
 			{
-				if( token.IsCancellationRequested )
+				if( token.IsCancellationRequested ) {
 					return ((List<EntryGroupHeader> Groups, List<object> Flat, HashSet<EntryRow> AlternateRows)?)null;
+				}
 				List<EntryGroupHeader> built = EntryListGrouping.BuildGroups(
 					entriesSnapshot, groupKey, collapsedSnapshot, defaultCollapsed, expandedSnapshot );
-				if( token.IsCancellationRequested )
+				if( token.IsCancellationRequested ) {
 					return null;
+				}
 				return (built, EntryListGrouping.FlattenVisible( built ), EntryListGrouping.CollectAlternateRows( built ));
 			} );
 
-			if( builtResult is not var (groups, flat, alternateRows)
-				|| _left
+			if( builtResult is not (List<EntryGroupHeader> groups, List<object> flat, HashSet<EntryRow> alternateRows )
+				|| this._left
 				|| token.IsCancellationRequested
-				|| !ReferenceEquals( ViewModel.ActiveGroupKey, groupKey ) )
+				|| !ReferenceEquals( this.ViewModel.ActiveGroupKey, groupKey ) ) {
 				return;
+			}
 
-			_groups = groups;
-			_alternateGroupedRows = alternateRows;
-			int selectionVersionAtStart = _groupedUserSelectionVersion;
-			HashSet<EntryRow> previousSelection = [ .. ViewModel.SelectedEntries ];
+			this._groups = groups;
+			this._alternateGroupedRows = alternateRows;
+			int selectionVersionAtStart = this._groupedUserSelectionVersion;
+			HashSet<EntryRow> previousSelection = [ .. this.ViewModel.SelectedEntries ];
 
-			bool completed = await _groupedItems.ReplaceSlicedAsync(
+			bool completed = await this._groupedItems.ReplaceSlicedAsync(
 				flat, GroupedInitialSeedCount, GroupedSliceSize, GroupedSliceBudgetMs,
-				shouldContinue: () => !_left && ViewModel.ActiveGroupKey is not null,
-				setUpdateGuard: guard => _syncingGroupedSelection = guard,
+				shouldContinue: () => !this._left && this.ViewModel.ActiveGroupKey is not null,
+				setUpdateGuard: guard => this._syncingGroupedSelection = guard,
 				token: token );
 
-			if( !completed || _left || token.IsCancellationRequested )
+			if( !completed || this._left || token.IsCancellationRequested ) {
 				return;
-			if( _groupedUserSelectionVersion != selectionVersionAtStart )
-				previousSelection = [ .. ViewModel.SelectedEntries ];
-			RestoreGroupedSelectionAndDetails( previousSelection );
-		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
-		catch( Exception ex )
-		{
+			}
+			if( this._groupedUserSelectionVersion != selectionVersionAtStart ) {
+				previousSelection = [ .. this.ViewModel.SelectedEntries ];
+			}
+			this.RestoreGroupedSelectionAndDetails( previousSelection );
+		} catch( OperationCanceledException ) {
+		} catch( ObjectDisposedException ) {
+		} catch( Exception ex ) {
 			HackLogger.Warn( "FileManager", $"Grouping entries failed: {ex.Message}", ex );
 		}
 	}
 
 	private void RefreshGroupedFlatList( IReadOnlyCollection<EntryRow>? selectionToKeep = null )
 	{
-		HashSet<EntryRow> previousSelection = [ .. ( selectionToKeep ?? ViewModel.SelectedEntries ) ];
-		WithSyncingGroupedSelection( () => _groupedItems.ReplaceAll( EntryListGrouping.FlattenVisible( _groups ) ) );
-		RestoreGroupedSelectionAndDetails( previousSelection );
+		HashSet<EntryRow> previousSelection = [ .. ( selectionToKeep ?? this.ViewModel.SelectedEntries ) ];
+		this.WithSyncingGroupedSelection( () => this._groupedItems.ReplaceAll( EntryListGrouping.FlattenVisible( this._groups ) ) );
+		this.RestoreGroupedSelectionAndDetails( previousSelection );
 	}
 
 	private void RestoreGroupedSelectionAndDetails( HashSet<EntryRow> previousSelection )
 	{
 		List<EntryRow> restored = [];
-		WithSyncingGroupedSelection( () =>
-		{
-			ApplyGroupedSelectionIndices( previousSelection, restored );
-			ViewModel.SelectedEntries = restored;
+		this.WithSyncingGroupedSelection( () => {
+			this.ApplyGroupedSelectionIndices( previousSelection, restored );
+			this.ViewModel.SelectedEntries = restored;
 		} );
 
-		if( previousSelection.Count != restored.Count || !previousSelection.SetEquals( restored ) )
-			ScheduleSelectionDetails( SingleOrNull( restored ) );
+		if( previousSelection.Count != restored.Count || !previousSelection.SetEquals( restored ) ) {
+			this.ScheduleSelectionDetails( SingleOrNull( restored ) );
+		}
 	}
 
 	private void CommitGroupedSelection( IReadOnlyList<EntryRow> rows, bool showDetails = true )
 	{
-		_groupedUserSelectionVersion++;
-		ViewModel.SelectedEntries = rows;
-		if( showDetails )
-			ScheduleSelectionDetails( SingleOrNull( rows ) );
+		this._groupedUserSelectionVersion++;
+		this.ViewModel.SelectedEntries = rows;
+		if( showDetails ) {
+			this.ScheduleSelectionDetails( SingleOrNull( rows ) );
+		}
 	}
 
 	private void WithSyncingGroupedSelection( Action action )
-		=> UiGuards.RunSuppressed( ref _syncingGroupedSelection, action );
+	{
+		UiGuards.RunSuppressed( ref this._syncingGroupedSelection, action );
+	}
 
 	private void ApplyGroupedSelectionIndices( HashSet<EntryRow> targetSet, List<EntryRow> selectedOut )
 	{
-		if( GroupedEntryList is null )
+		if( this.GroupedEntryList is null ) {
 			return;
-		GroupedEntryList.SelectedItems.Clear();
-		if( targetSet.Count == 0 )
+		}
+		this.GroupedEntryList.SelectedItems.Clear();
+		if( targetSet.Count == 0 ) {
 			return;
+		}
 
 #if WINDOWS
-		List<int> matchedIndices = new( Math.Min( targetSet.Count, _groupedItems.Count ) );
+		List<int> matchedIndices = new( Math.Min( targetSet.Count, this._groupedItems.Count ) );
 #endif
-		for( int i = 0; i < _groupedItems.Count; i++ )
-		{
-			if( _groupedItems[ i ] is EntryRow row && targetSet.Contains( row ) )
-			{
+		for( int i = 0; i < this._groupedItems.Count; i++ ) {
+			if( this._groupedItems[ i ] is EntryRow row && targetSet.Contains( row ) ) {
 #if WINDOWS
 				matchedIndices.Add( i );
 #endif
 				selectedOut.Add( row );
 			}
 		}
-		if( selectedOut.Count == 0 )
+		if( selectedOut.Count == 0 ) {
 			return;
+		}
 
 #if WINDOWS
-		foreach( IndexRange range in SelectionRules.ComputeContiguousRanges( matchedIndices ) )
-		{
-			if( range.Length > 1 )
-				GroupedEntryList.SelectRange( new ItemIndexRange( range.Start, (uint)range.Length ) );
-			else
-				GroupedEntryList.SelectedItems.Add( _groupedItems[ range.Start ] );
+		foreach( IndexRange range in SelectionRules.ComputeContiguousRanges( matchedIndices ) ) {
+			if( range.Length > 1 ) {
+				this.GroupedEntryList.SelectRange( new ItemIndexRange( range.Start, ( uint )range.Length ) );
+			} else {
+				this.GroupedEntryList.SelectedItems.Add( this._groupedItems[ range.Start ] );
+			}
 		}
 #else
-		for( int i = 0; i < selectedOut.Count; i++ )
-			GroupedEntryList.SelectedItems.Add( selectedOut[ i ] );
+		for( int i = 0; i < selectedOut.Count; i++ ) {
+			this.GroupedEntryList.SelectedItems.Add( selectedOut[ i ] );
+		}
 #endif
 	}
 
 	private void SetGroupKeyState( EntryGroupHeader header, bool expanded )
 	{
 		header.IsExpanded = expanded;
-		( expanded ? _collapsedGroupKeys : _expandedGroupKeys ).Remove( header.DisplayKey );
-		( expanded ? _expandedGroupKeys : _collapsedGroupKeys ).Add( header.DisplayKey );
+		_ = ( expanded ? this._collapsedGroupKeys : this._expandedGroupKeys ).Remove( header.DisplayKey );
+		_ = ( expanded ? this._expandedGroupKeys : this._collapsedGroupKeys ).Add( header.DisplayKey );
 	}
 
 	internal async Task SelectEntriesAsync( IReadOnlyList<EntryRow> rows )
 	{
-		CancelPendingSelectionDetails();
-		if( OdooEntryList is null || ( IsUsingGroupedList && GroupedEntryList is null ) )
-		{
-			ViewModel.SelectedEntries = rows;
-			await ViewModel.ShowEntryDetailsAsync( SingleOrNull( rows ) );
+		this.CancelPendingSelectionDetails();
+		if( this.OdooEntryList is null || ( this.IsUsingGroupedList && this.GroupedEntryList is null ) ) {
+			this.ViewModel.SelectedEntries = rows;
+			await this.ShowEntryDetailsAndCustomTabsAsync( SingleOrNull( rows ) );
 			return;
 		}
 
-		if( IsUsingGroupedList )
-		{
+		if( this.IsUsingGroupedList ) {
 #if !WINDOWS
-			if( _groupingTask is { IsCompleted: false } pending )
+			if( this._groupingTask is { IsCompleted: false } pending ) {
 				await pending;
+			}
 #endif
 			HashSet<EntryRow> targetSet = [ .. rows ];
 			List<EntryRow> selected = new( rows.Count );
-			WithSyncingGroupedSelection( () =>
-			{
-				ApplyGroupedSelectionIndices( targetSet, selected );
-				CommitGroupedSelection( selected.Count > 0 ? selected : rows, showDetails: false );
+			this.WithSyncingGroupedSelection( () => {
+				this.ApplyGroupedSelectionIndices( targetSet, selected );
+				this.CommitGroupedSelection( selected.Count > 0 ? selected : rows, showDetails: false );
 			} );
-		}
-		else
-		{
+		} else {
 #if !WINDOWS
-			if( _flatSyncTask is { IsCompleted: false } pendingFlat )
+			if( this._flatSyncTask is { IsCompleted: false } pendingFlat ) {
 				await pendingFlat;
+			}
 #endif
-			OdooEntryList.SetSelectionBatch( rows );
-			if( ViewModel.SelectedEntries.Count != rows.Count )
-				ViewModel.SelectedEntries = rows;
+			this.OdooEntryList.SetSelectionBatch( rows );
+			if( this.ViewModel.SelectedEntries.Count != rows.Count ) {
+				this.ViewModel.SelectedEntries = rows;
+			}
 		}
-		await ViewModel.ShowEntryDetailsAsync( SingleOrNull( ViewModel.SelectedEntries ) );
+		await this.ShowEntryDetailsAndCustomTabsAsync( SingleOrNull( this.ViewModel.SelectedEntries ) );
 	}
 
 	private void SelectEntryRows( IReadOnlyList<EntryRow> rows, bool focus = false, bool scroll = true )
 	{
-		if( rows.Count == 0 )
+		if( rows.Count == 0 ) {
 			return;
-		if( IsUsingGroupedList )
-		{
-			if( CurrentGroupingTask is { IsCompleted: false } )
-			{
-				CommitGroupedSelection( rows );
+		}
+		if( this.IsUsingGroupedList ) {
+			if( this.CurrentGroupingTask is { IsCompleted: false } ) {
+				this.CommitGroupedSelection( rows );
 				return;
 			}
 
 			HashSet<EntryRow> targetSet = [ .. rows ];
-			List<(bool IsExpanded, IReadOnlyList<EntryRow> Items)> descriptors = [ .. _groups.Select( static g => (g.IsExpanded, g.Items) ) ];
+			List<(bool IsExpanded, IReadOnlyList<EntryRow> Items)> descriptors = [ .. this._groups.Select( static g => (g.IsExpanded, g.Items) ) ];
 			List<int> toExpand = SelectionRules.FindGroupIndicesToExpand( descriptors, targetSet );
-			for( int i = 0; i < toExpand.Count; i++ )
-				SetGroupKeyState( _groups[ toExpand[ i ] ], expanded: true );
-
-			if( toExpand.Count > 0 )
-			{
-				RefreshGroupedFlatList( rows );
+			for( int i = 0; i < toExpand.Count; i++ ) {
+				this.SetGroupKeyState( this._groups[ toExpand[ i ] ], expanded: true );
 			}
-			else
-			{
+
+			if( toExpand.Count > 0 ) {
+				this.RefreshGroupedFlatList( rows );
+			} else {
 				List<EntryRow> selected = new( rows.Count );
-				WithSyncingGroupedSelection( () => ApplyGroupedSelectionIndices( targetSet, selected ) );
-				CommitGroupedSelection( selected, showDetails: false );
+				this.WithSyncingGroupedSelection( () => this.ApplyGroupedSelectionIndices( targetSet, selected ) );
+				this.CommitGroupedSelection( selected, showDetails: false );
 			}
 
-			if( ViewModel.SelectedEntries is [ EntryRow single ] )
-				ScheduleSelectionDetails( single );
-			else if( toExpand.Count == 0 )
-				ScheduleSelectionDetails( null );
-			FocusAndScroll( GroupedEntryList, rows[ 0 ], focus, scroll );
+			if( this.ViewModel.SelectedEntries is [ EntryRow single ] ) {
+				this.ScheduleSelectionDetails( single );
+			} else if( toExpand.Count == 0 ) {
+				this.ScheduleSelectionDetails( null );
+			}
+			FocusAndScroll( this.GroupedEntryList, rows[ 0 ], focus, scroll );
 			return;
 		}
 
-		OdooEntryList.SetSelectionBatch( rows );
-		FocusAndScroll( OdooEntryList, rows[ 0 ], focus, scroll );
+		this.OdooEntryList.SetSelectionBatch( rows );
+		FocusAndScroll( this.OdooEntryList, rows[ 0 ], focus, scroll );
 	}
 
 	private static void FocusAndScroll( ListViewBase list, object item, bool focus, bool scroll )
 	{
-		if( focus )
-			list.Focus( FocusState.Programmatic );
-		if( scroll )
+		if( focus ) {
+			_ = list.Focus( FocusState.Programmatic );
+		}
+		if( scroll ) {
 			list.ScrollIntoView( item );
+		}
 	}
 
 	private void HandleFlatSelectionChanged()
 	{
-		if( !OdooEntryList.IsUpdatingSelection && !_suppressEntrySelectionSync )
-			SyncEntryListSelection();
+		if( !this.OdooEntryList.IsUpdatingSelection && !this._suppressEntrySelectionSync ) {
+			this.SyncEntryListSelection();
+		}
 	}
 
 	private void SyncEntryListSelection()
 	{
-		if( _suppressEntrySelectionSync )
+		if( this._suppressEntrySelectionSync ) {
 			return;
-		List<EntryRow> selected = OdooEntryList.SelectedItems.ExtractSelected<EntryRow>();
-		IReadOnlyList<EntryRow> previous = ViewModel.SelectedEntries;
+		}
+		List<EntryRow> selected = this.OdooEntryList.SelectedItems.ExtractSelected<EntryRow>();
+		IReadOnlyList<EntryRow> previous = this.ViewModel.SelectedEntries;
 		bool sameSingle = selected.Count == 1 && previous is [ { } prev ] && ReferenceEquals( selected[ 0 ], prev );
 		bool bothEmpty = selected.Count == 0 && previous.Count == 0;
-		ViewModel.SelectedEntries = selected;
-		if( !sameSingle && !bothEmpty )
-			ScheduleSelectionDetails( SingleOrNull( selected ) );
+		this.ViewModel.SelectedEntries = selected;
+		if( !sameSingle && !bothEmpty ) {
+			this.ScheduleSelectionDetails( SingleOrNull( selected ) );
+		}
 	}
 
 	private void HandleEntrySorting( TableViewSortingEventArgs e )
 	{
 		e.Handled = true;
-		if( !e.Column.CanSort )
+		if( !e.Column.CanSort ) {
 			return;
+		}
 		string? field = e.Column.SortMemberPath
 			?? ( e.Column as TableViewBoundColumn )?.Binding?.Path?.Path
 			?? e.Column.Header?.ToString();
-		if( !EntryRowKeys.TryGetSortKey( field, out _ ) )
+		if( !this.ViewModel.EntryColumns.TryGetSortKey( field, out _ ) ) {
 			return;
+		}
 
-		foreach( TableViewColumn column in OdooEntryList.Columns )
-		{
-			if( column != e.Column )
+		foreach( TableViewColumn column in this.OdooEntryList.Columns ) {
+			if( column != e.Column ) {
 				column.SortDirection = null;
+			}
 		}
 		bool descending = e.Column.SortDirection is SortDirection.Ascending;
 		e.Column.SortDirection = descending ? SortDirection.Descending : SortDirection.Ascending;
-		_ = ViewModel.SortEntriesAsync( field, descending );
+		_ = this.ViewModel.SortEntriesAsync( field, descending );
 	}
 
-	private void GroupedSortColumn_Click( object sender, RoutedEventArgs e )
+	private void SortByGroupedField( string field )
 	{
-		if( sender is not FrameworkElement { Tag: string field } )
-			return;
-		bool descending = ViewModel.EntrySort is var (currentField, currentDesc)
-			&& string.Equals( currentField, field, StringComparison.Ordinal )
+		bool descending = this.ViewModel.EntrySort is (string currentField, bool currentDesc)
+			&& string.Equals( currentField, field, StringComparison.OrdinalIgnoreCase )
 			&& !currentDesc;
-		_ = ViewModel.SortEntriesAsync( field, descending );
-		RestoreSortArrow();
+		_ = this.ViewModel.SortEntriesAsync( field, descending );
+		this.RestoreSortArrow();
 	}
 
 	private void RestoreSortArrow()
 	{
-		(string Field, bool Descending)? sort = ViewModel.EntrySort;
-		if( sort is var (field, descending) )
-		{
-			foreach( TableViewColumn column in OdooEntryList.Columns )
-				column.SortDirection = column.SortMemberPath == field
+		(string Field, bool Descending)? sort = this.ViewModel.EntrySort;
+		if( sort is (string field, bool descending ) && this.OdooEntryList is not null ) {
+			foreach( TableViewColumn column in this.OdooEntryList.Columns ) {
+				column.SortDirection = string.Equals( column.SortMemberPath, field, StringComparison.OrdinalIgnoreCase )
 					? ( descending ? SortDirection.Descending : SortDirection.Ascending )
 					: null;
+			}
 		}
-		if( GroupedSortHeaderGrid is null )
-			return;
-		Dictionary<string, OdooEntryColumnID?> savedColumns = _configStore.GlobalData.ColumnsSettings.Columns;
-		foreach( UIElement child in GroupedSortHeaderGrid.Children )
-		{
-			if( child is not Button { Tag: string colField } btn )
-				continue;
-			string label = ColumnRules.ResolveColumnHeader( colField, savedColumns );
-			bool active = sort is (string activeField, _) && string.Equals( activeField, colField, StringComparison.Ordinal );
-			btn.Content = active ? $"{label} {( sort!.Value.Descending ? "▼" : "▲" )}" : label;
-			btn.FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Medium;
+		if( this.GroupedSortHeaderGrid is { } headerGrid ) {
+			GroupedColumnPresenter.UpdateSortHeaderArrows( headerGrid, this._groupedColumnLayout, sort );
 		}
 	}
 
 	private void HandleGroupedItemClick( ItemClickEventArgs e )
 	{
-		if( e.ClickedItem is not EntryGroupHeader header )
+		if( e.ClickedItem is not EntryGroupHeader header ) {
 			return;
-
-		List<EntryRow> keptSelection = [ .. ViewModel.SelectedEntries ];
-		_pendingHeaderToggle = true;
-		void ApplyToggle()
-		{
-			_pendingHeaderToggle = false;
-			if( _left )
-				return;
-			SetGroupKeyState( header, !header.IsExpanded );
-			RefreshGroupedFlatList( keptSelection );
 		}
 
-		if( DispatcherQueue is { } queue )
-			queue.TryEnqueue( ApplyToggle );
-		else
+		List<EntryRow> keptSelection = [ .. this.ViewModel.SelectedEntries ];
+		this._pendingHeaderToggle = true;
+		void ApplyToggle()
+		{
+			this._pendingHeaderToggle = false;
+			if( this._left ) {
+				return;
+			}
+			this.SetGroupKeyState( header, !header.IsExpanded );
+			this.RefreshGroupedFlatList( keptSelection );
+		}
+
+		if( this.DispatcherQueue is { } queue ) {
+			_ = queue.TryEnqueue( ApplyToggle );
+		} else {
 			ApplyToggle();
+		}
 	}
 
 	private void HandleGroupedSelectionChanged( SelectionChangedEventArgs e )
 	{
-		if( _syncingGroupedSelection || _pendingHeaderToggle )
+		if( this._syncingGroupedSelection || this._pendingHeaderToggle ) {
 			return;
+		}
 
 		bool hasAddedHeader = e.AddedItems.Any( static i => i is EntryGroupHeader );
-		List<EntryGroupHeader> selectedHeaders = GroupedEntryList.SelectedItems.ExtractSelected<EntryGroupHeader>();
-		if( hasAddedHeader || selectedHeaders.Count > 0 )
-		{
-			WithSyncingGroupedSelection( () =>
-			{
-				foreach( EntryGroupHeader header in selectedHeaders )
-					GroupedEntryList.SelectedItems.Remove( header );
-				if( hasAddedHeader )
-				{
-					foreach( object removed in e.RemovedItems )
-					{
-						if( removed is EntryRow removedRow && !GroupedEntryList.SelectedItems.Contains( removedRow ) )
-							GroupedEntryList.SelectedItems.Add( removedRow );
+		List<EntryGroupHeader> selectedHeaders = this.GroupedEntryList.SelectedItems.ExtractSelected<EntryGroupHeader>();
+		if( hasAddedHeader || selectedHeaders.Count > 0 ) {
+			this.WithSyncingGroupedSelection( () => {
+				foreach( EntryGroupHeader header in selectedHeaders ) {
+					_ = this.GroupedEntryList.SelectedItems.Remove( header );
+				}
+				if( hasAddedHeader ) {
+					foreach( object removed in e.RemovedItems ) {
+						if( removed is EntryRow removedRow && !this.GroupedEntryList.SelectedItems.Contains( removedRow ) ) {
+							this.GroupedEntryList.SelectedItems.Add( removedRow );
+						}
 					}
 				}
 			} );
-			if( hasAddedHeader )
+			if( hasAddedHeader ) {
 				return;
+			}
 		}
 
-		CommitGroupedSelection( GroupedEntryList.SelectedItems.ExtractSelected<EntryRow>() );
+		this.CommitGroupedSelection( this.GroupedEntryList.SelectedItems.ExtractSelected<EntryRow>() );
 	}
 
 	private void HandleGroupedRightTapped( RightTappedRoutedEventArgs e )
 	{
-		if( FindGroupedEntryRow( e.OriginalSource as DependencyObject ) is { } row
-			&& !GroupedEntryList.SelectedItems.Contains( row ) )
-		{
-			WithSyncingGroupedSelection( () =>
-			{
-				GroupedEntryList.SelectedItems.Clear();
-				GroupedEntryList.SelectedItems.Add( row );
+		if( this.FindGroupedEntryRow( e.OriginalSource as DependencyObject ) is { } row
+			&& !this.GroupedEntryList.SelectedItems.Contains( row ) ) {
+			this.WithSyncingGroupedSelection( () => {
+				this.GroupedEntryList.SelectedItems.Clear();
+				this.GroupedEntryList.SelectedItems.Add( row );
 			} );
-			CommitGroupedSelection( [ row ] );
+			this.CommitGroupedSelection( [ row ] );
 		}
-		OdooEntryList.ContextFlyout?.ShowAt( GroupedEntryList, new FlyoutShowOptions { Position = e.GetPosition( GroupedEntryList ) } );
+		this._entryContextFlyout?.ShowAt(
+			this.GroupedEntryList,
+			new FlyoutShowOptions { Position = e.GetPosition( this.GroupedEntryList ) } );
 	}
 
 	private void HandleGroupedDoubleTapped( DoubleTappedRoutedEventArgs e )
 	{
-		if( FindGroupedEntryRow( e.OriginalSource as DependencyObject ) is not null )
-			OpenSelectedEntries();
-	}
-
-	private void ExpandAllGroups_Click( object sender, RoutedEventArgs e ) => SetAllGroupsExpanded( true );
-	private void CollapseAllGroups_Click( object sender, RoutedEventArgs e ) => SetAllGroupsExpanded( false );
-
-	private void SetAllGroupsExpanded( bool expanded )
-	{
-		_groupDefaultCollapsed = !expanded;
-		_collapsedGroupKeys.Clear();
-		_expandedGroupKeys.Clear();
-		foreach( EntryGroupHeader group in _groups )
-			group.IsExpanded = expanded;
-		RefreshGroupedFlatList();
+		if( this.FindGroupedEntryRow( e.OriginalSource as DependencyObject ) is not null ) {
+			this.OpenSelectedEntries();
+		}
 	}
 
 	private void OnRowsReplaced( IReadOnlyDictionary<EntryRow, EntryRow?> replacements )
 	{
-		IReadOnlyList<EntryRow> selected = ViewModel.SelectedEntries;
-		if( selected is not { Count: > 0 } )
+		IReadOnlyList<EntryRow> selected = this.ViewModel.SelectedEntries;
+		if( selected is not { Count: > 0 } ) {
 			return;
+		}
 
-		HashSet<EntryRow> currentEntries = [ .. ViewModel.Entries ];
+		HashSet<EntryRow> currentEntries = [ .. this.ViewModel.Entries ];
 		List<EntryRow> target = SelectionRules.ReconcileSelection( selected, currentEntries, replacements );
 		bool changed = target.Count != selected.Count
 			|| ( target.Count == 1 && !ReferenceEquals( target[ 0 ], selected[ 0 ] ) );
 
-		if( IsUsingGroupedList )
-		{
-			CommitGroupedSelection( target, showDetails: target.Count == 0 || changed );
+		if( this.IsUsingGroupedList ) {
+			this.CommitGroupedSelection( target, showDetails: target.Count == 0 || changed );
 			return;
 		}
 
-		ViewModel.SelectedEntries = target;
-		if( target.Count == 0 )
-		{
-			OdooEntryList.SetSelectionBatch( [] );
-			ScheduleSelectionDetails( null );
+		this.ViewModel.SelectedEntries = target;
+		if( target.Count == 0 ) {
+			this.OdooEntryList.SetSelectionBatch( [] );
+			this.ScheduleSelectionDetails( null );
 			return;
 		}
-		SelectEntryRows( target, scroll: false );
-		if( changed )
-			ScheduleSelectionDetails( SingleOrNull( target ) );
+		this.SelectEntryRows( target, scroll: false );
+		if( changed ) {
+			this.ScheduleSelectionDetails( SingleOrNull( target ) );
+		}
 	}
 
 	private EntryRow? FindGroupedEntryRow( DependencyObject? source )
 	{
 		for( DependencyObject? current = source;
-			current is not null && !ReferenceEquals( current, GroupedEntryList );
-			current = VisualTreeHelper.GetParent( current ) )
-		{
-			if( current is ListViewItem container )
-				return GroupedEntryList.ItemFromContainer( container ) as EntryRow;
-			if( current is FrameworkElement { DataContext: EntryRow row } )
+			current is not null && !ReferenceEquals( current, this.GroupedEntryList );
+			current = VisualTreeHelper.GetParent( current ) ) {
+			if( current is ListViewItem container ) {
+				return this.GroupedEntryList.ItemFromContainer( container ) as EntryRow;
+			}
+			if( current is FrameworkElement { DataContext: EntryRow row } ) {
 				return row;
+			}
 		}
 		return null;
 	}

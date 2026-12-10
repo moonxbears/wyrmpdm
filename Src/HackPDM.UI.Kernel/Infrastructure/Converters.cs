@@ -4,7 +4,7 @@ using System.Collections.Generic;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Primitives;
 using HackPDM.Presentation.Contracts;
-using HackPDM.UI.Kernel.Contracts;
+using HackPDM.UI.Contracts;
 using HackPDM.UI.Kernel.Hosting;
 
 using Microsoft.UI.Xaml;
@@ -22,8 +22,7 @@ internal static class KernelThemeBrushes
 	public static bool IsDarkActive( FrameworkElement? fallback = null )
 	{
 		if( HackAppHost.TryGetServices( out IEditionServiceProvider? sp )
-			&& sp?.GetOptional<IThemeController>() is { } theme )
-		{
+			&& sp?.GetOptional<IThemeController>() is { } theme ) {
 			return theme.IsDarkActive;
 		}
 		if( fallback is not null )
@@ -56,12 +55,10 @@ internal static class KernelThemeBrushes
 		if( root.ThemeDictionaries.TryGetValue( themeKey, out object? tdObj )
 			&& tdObj is ResourceDictionary td
 			&& td.TryGetValue( key, out object? val )
-			&& val is SolidColorBrush brush )
-		{
+			&& val is SolidColorBrush brush ) {
 			return brush;
 		}
-		foreach( ResourceDictionary merged in root.MergedDictionaries )
-		{
+		foreach( ResourceDictionary merged in root.MergedDictionaries ) {
 			if( TryGetFromThemeDict( merged, themeKey, key ) is { } nested )
 				return nested;
 		}
@@ -85,8 +82,7 @@ public sealed partial class ValueTextConverter : OneWayConverter
 
 public sealed partial class FileSizeConverter : OneWayConverter
 {
-	public override object? Convert( object? value, Type targetType, object? parameter, string language ) => value switch
-	{
+	public override object? Convert( object? value, Type targetType, object? parameter, string language ) => value switch {
 		long bytes => ByteSize.Format( bytes, " " ),
 		int bytes => ByteSize.Format( bytes, " " ),
 		null => string.Empty,
@@ -155,7 +151,7 @@ public static class StatusBrushes
 	private static readonly SolidColorBrush?[] TextCache = new SolidColorBrush?[ StatusCount ];
 	private static bool _cachedDark;
 	private static bool _cachedHighContrast;
-	private static bool _themeSubscribed;
+	private static long _cachedBrushGeneration;
 
 	public static void InvalidateCache()
 	{
@@ -199,7 +195,7 @@ public static class StatusBrushes
 				: ( "HackStatusNvTextBrush", 0xFFB49AF7u, 0xFF5B3DB8u ),
 			_ => null,
 		};
-		if( spec is not (string key, uint darkFallback, uint lightFallback) )
+		if( spec is not (string key, uint darkFallback, uint lightFallback ) )
 			return null;
 
 		SolidColorBrush brush = KernelThemeBrushes.GetSolidOrFallback(
@@ -211,25 +207,31 @@ public static class StatusBrushes
 
 	private static bool TryStatusIndex( FileStatus status, out int idx )
 	{
-		IEditionServiceProvider? sp = HackAppHost.TryGetServices( out IEditionServiceProvider? resolved ) ? resolved : null;
-		IThemeController? theme = sp?.GetOptional<IThemeController>();
-		if( !_themeSubscribed && theme is not null )
-		{
-			_themeSubscribed = true;
-			theme.ThemeChanged += InvalidateCache;
+		ThemeBrushCache? brushCache = ThemeBrushCache.ActiveInstance;
+		bool dark;
+		bool highContrast;
+		long generation;
+		if( brushCache is not null ) {
+			dark = brushCache.IsDarkActive;
+			highContrast = brushCache.HighContrastText;
+			generation = brushCache.Generation;
+		} else {
+			IEditionServiceProvider? sp = HackAppHost.TryGetServices( out IEditionServiceProvider? resolved ) ? resolved : null;
+			IThemeController? theme = sp?.GetOptional<IThemeController>();
+			dark = theme?.IsDarkActive ?? KernelThemeBrushes.IsDarkActive();
+			highContrast = theme?.HighContrastText
+				?? sp?.GetOptional<IUiConfigStore>()?.GlobalData.Display.HighContrastText
+				?? false;
+			generation = _cachedBrushGeneration;
 		}
-		bool dark = theme?.IsDarkActive ?? KernelThemeBrushes.IsDarkActive();
-		bool highContrast = theme?.HighContrastText
-			?? sp?.GetOptional<IUiConfigStore>()?.GlobalData.Display.HighContrastText
-			?? false;
-		if( dark != _cachedDark || highContrast != _cachedHighContrast )
-		{
+		if( dark != _cachedDark || highContrast != _cachedHighContrast || generation != _cachedBrushGeneration ) {
 			_cachedDark = dark;
 			_cachedHighContrast = highContrast;
+			_cachedBrushGeneration = generation;
 			InvalidateCache();
 		}
-		idx = (int)status;
-		return (uint)idx < StatusCount;
+		idx = ( int )status;
+		return ( uint )idx < StatusCount;
 	}
 
 	private static Brush? GetRowGradient( FileStatus status, bool doublePainted )
@@ -250,19 +252,18 @@ public static class StatusBrushes
 			FileStatus.Nv => ( "HackStatusNvRowTintBrush", 0xFF7A5AD6u, 0xFF6544C2u, Pick( 26, 46 ), Pick( 7, 12 ) ),
 			_ => null,
 		};
-		if( spec is not (string key, uint darkFallback, uint lightFallback, byte startAlpha, byte midAlpha) )
+		if( spec is not (string key, uint darkFallback, uint lightFallback, byte startAlpha, byte midAlpha ) )
 			return null;
 
 		Color c = KernelThemeBrushes.TryGetSolid( key, _cachedDark )?.Color
 			?? UiColors.ToUiColor( _cachedDark ? darkFallback : lightFallback );
-		if( _cachedHighContrast )
-		{
-			startAlpha = (byte)Math.Max( 12, startAlpha * 2 / 3 );
-			midAlpha = (byte)Math.Max( 4, midAlpha * 2 / 3 );
+		if( _cachedHighContrast ) {
+			startAlpha = ( byte )Math.Max( 12, startAlpha * 2 / 3 );
+			midAlpha = ( byte )Math.Max( 4, midAlpha * 2 / 3 );
 		}
 
 		LinearGradientBrush brush = new() { StartPoint = new Point( 0, 0.5 ), EndPoint = new Point( 1, 0.5 ) };
-		foreach( (byte alpha, double offset) in ((byte, double)[])[ ( startAlpha, 0.0 ), ( midAlpha, 0.55 ), ( 0, 1.0 ) ] )
+		foreach( (byte alpha, double offset) in ( (byte, double)[] )[ (startAlpha, 0.0), (midAlpha, 0.55), (0, 1.0) ] )
 			brush.GradientStops.Add( new GradientStop { Color = Color.FromArgb( alpha, c.R, c.G, c.B ), Offset = offset } );
 		return cache[ idx ] = brush;
 

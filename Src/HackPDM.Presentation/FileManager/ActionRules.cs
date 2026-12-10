@@ -21,33 +21,52 @@ public static class ActionRules
 {
 	public const string DeleteUnmodifiedLocalFilesOptionLabel = "Also delete unmodified local files";
 
-	private static readonly Func<EntryRow, bool> IsRemoteEntry = static e => e.Id is > 0;
-	private static readonly Func<EntryRow, bool> HasLocalCopy = static e => e.ReprType is EntryReprType.Local or EntryReprType.Both;
+	private static readonly Func<EntryRow, bool> s_isRemoteEntry = static e => e.Id is > 0;
+	private static readonly Func<EntryRow, bool> s_hasLocalCopy = static e => e.ReprType is EntryReprType.Local or EntryReprType.Both;
 
-	public static bool GetLatestDirectoryWithDeleted() => false;
-	public static FileManagerRefresh RefreshScopeForSelectionAction() => FileManagerRefresh.All;
+	public static bool GetLatestDirectoryWithDeleted()
+	{
+		return false;
+	}
+
+	public static FileManagerRefresh RefreshScopeForSelectionAction()
+	{
+		return FileManagerRefresh.All;
+	}
 
 	public static PromptSpec? BuildDependencyPrompt( CheckoutPlanDto plan )
-		=> BuildDependencyPromptCore( plan.DependencyEntryIds.Count, checkout: true );
+	{
+		ArgumentNullException.ThrowIfNull( plan );
+		return BuildDependencyPromptCore( plan.DependencyEntryIds.Count, checkout: true );
+	}
 
 	public static PromptSpec? BuildDependencyPrompt( UnCheckoutPlanDto plan )
-		=> BuildDependencyPromptCore( plan.DependencyEntryIds.Count, checkout: false );
+	{
+		ArgumentNullException.ThrowIfNull( plan );
+		return BuildDependencyPromptCore( plan.DependencyEntryIds.Count, checkout: false );
+	}
 
 	public static PromptSpec? BuildUncheckoutRevertPrompt( UnCheckoutPlanDto plan )
-		=> BuildUncheckoutRevertPromptCore( plan.ModifiedLocalPaths );
+	{
+		ArgumentNullException.ThrowIfNull( plan );
+		return BuildUncheckoutRevertPromptCore( plan.ModifiedLocalPaths );
+	}
 
 	private static PromptSpec? BuildDependencyPromptCore( int dependencyCount, bool checkout )
-		=> dependencyCount == 0
+	{
+		return dependencyCount == 0
 			? null
 			: new PromptSpec(
 				$"The selected file(s) reference {dependencyCount} additional dependency file(s).\n"
 				+ $"Include referenced dependencies when you {( checkout ? "check out" : "undo check out of" )}?",
 				checkout ? "Include Dependencies on Checkout?" : "Include Dependencies on Undo Checkout?" );
+	}
 
 	private static PromptSpec? BuildUncheckoutRevertPromptCore( IReadOnlyList<string> modifiedLocalPaths )
 	{
-		if( modifiedLocalPaths.Count == 0 )
+		if( modifiedLocalPaths.Count == 0 ) {
 			return null;
+		}
 
 		int count = modifiedLocalPaths.Count;
 		string preview = string.Join( Environment.NewLine, modifiedLocalPaths.Take( 6 ).Select( Path.GetFileName ) );
@@ -59,24 +78,34 @@ public static class ActionRules
 	}
 
 	public static PromptSpec BuildLogicalDeleteDirectoryPrompt( string directoryName, int count )
-		=> new( $"Mark {count} remote entry/entries in '{directoryName}' (and subdirectories) as deleted?", "Logical Delete Directory" );
+	{
+		return new PromptSpec( $"Mark {count} remote entry/entries in '{directoryName}' (and subdirectories) as deleted?", "Logical Delete Directory" );
+	}
 
 	public static PromptSpec BuildLogicalDeleteSelectedPrompt( int count )
-		=> new( $"Mark {count} selected remote entry/entries as deleted?", "Logical Delete" );
+	{
+		return new PromptSpec( $"Mark {count} selected remote entry/entries as deleted?", "Logical Delete" );
+	}
 
 	public static PromptSpec BuildRestoreSelectedPrompt( int count )
-		=> new( $"Restore {count} logically deleted entry/entries on the server?", "Restore Entries" );
+	{
+		return new PromptSpec( $"Restore {count} logically deleted entry/entries on the server?", "Restore Entries" );
+	}
 
 	public static PromptSpec BuildForceGetLatestPrompt( int count )
-		=> new(
+	{
+		return new PromptSpec(
 			$"Overwrite local modifications for {count} selected file(s) with the latest server version?\n"
 			+ "Uncommitted local changes will be discarded.",
 			"Force Get Latest (Overwrite Local Changes)" );
+	}
 
 	public static PromptSpec? BuildGetLatestOverwritePrompt( IReadOnlyList<string> modifiedLocalPaths )
 	{
-		if( modifiedLocalPaths.Count == 0 )
+		ArgumentNullException.ThrowIfNull( modifiedLocalPaths );
+		if( modifiedLocalPaths.Count == 0 ) {
 			return null;
+		}
 
 		int count = modifiedLocalPaths.Count;
 		string preview = string.Join( Environment.NewLine, modifiedLocalPaths.Take( 6 ).Select( Path.GetFileName ) );
@@ -89,6 +118,7 @@ public static class ActionRules
 
 	public static PromptSpec BuildForceUndoOtherMachinePrompt( IReadOnlyList<EntryRow> entries )
 	{
+		ArgumentNullException.ThrowIfNull( entries );
 		int count = entries.Count;
 		string[] machines = [ .. entries
 			.Select( static e => !string.IsNullOrWhiteSpace( e.CheckoutNodeName )
@@ -103,147 +133,217 @@ public static class ActionRules
 	}
 
 	public static string? BuildOperationOutcomeMessage( bool wasCancelled, bool hasErrors, string successMessage = "Completed!" )
-		=> wasCancelled || hasErrors ? null : successMessage;
+	{
+		return wasCancelled || hasErrors ? null : successMessage;
+	}
 
 	public static string? BuildPermanentDeleteErrorMessage( bool wasCancelled, bool deleted )
-		=> wasCancelled || deleted ? null : "Was unable to delete entries.";
-
-	public static IReadOnlyList<string> FindRemainingFiles( IEnumerable<string> paths, Func<string, bool>? fileExists = null )
 	{
-		Func<string, bool> exists = fileExists ?? File.Exists;
-		return [ .. paths.Where( p => !string.IsNullOrEmpty( p ) && exists( p ) ) ];
+		return wasCancelled || deleted ? null : "Was unable to delete entries.";
+	}
+
+	/// <summary>Returns paths that still exist according to the caller-supplied existence predicate (zero direct disk I/O).</summary>
+	public static IReadOnlyList<string> FindRemainingFiles( IEnumerable<string> paths, Func<string, bool> fileExists )
+	{
+		ArgumentNullException.ThrowIfNull( paths );
+		ArgumentNullException.ThrowIfNull( fileExists );
+		return [ .. paths.Where( p => !string.IsNullOrEmpty( p ) && fileExists( p ) ) ];
 	}
 
 	public static bool CanRunRemoteDirectoryOp( DirectoryRef? dir, bool isOperationBusy = false )
-		=> !isOperationBusy && dir is { DirectoryId: > 0 };
+	{
+		return !isOperationBusy && dir is { DirectoryId: > 0 };
+	}
 
 	public static bool CanCommitDirectory( DirectoryRef? dir, bool isOperationBusy = false )
-		=> IsLocalDirectoryIdle( dir, isOperationBusy );
+	{
+		return IsLocalDirectoryIdle( dir, isOperationBusy );
+	}
 
 	public static bool CanOpenDirectory( DirectoryRef? dir, bool isOperationBusy = false )
-		=> IsLocalDirectoryIdle( dir, isOperationBusy );
+	{
+		return IsLocalDirectoryIdle( dir, isOperationBusy );
+	}
 
 	public static bool CanLocalDeleteDirectory( DirectoryRef? dir, bool isOperationBusy = false )
-		=> IsLocalDirectoryIdle( dir, isOperationBusy );
+	{
+		return IsLocalDirectoryIdle( dir, isOperationBusy );
+	}
 
 	public static bool IsCheckedOutByMeOnOtherNode(
 		EntryRow entry,
 		int? currentUserId = null,
 		int? currentNodeId = null )
 	{
-		if( entry.Id is not > 0 )
+		ArgumentNullException.ThrowIfNull( entry );
+		if( entry.Id is not > 0 ) {
 			return false;
-		if( entry.IsCheckedOutByMeOnOtherNode )
+		}
+		if( entry.IsCheckedOutByMeOnOtherNode ) {
 			return true;
-		if( entry.Checkout?.id is not int ownerId || ownerId <= 0 )
+		}
+		if( entry.Checkout?.id is not int ownerId || ownerId <= 0 ) {
 			return false;
-		if( currentUserId is not int uid || uid <= 0 || ownerId != uid )
+		}
+		if( currentUserId is not int uid || uid <= 0 || ownerId != uid ) {
 			return false;
+		}
 		return entry.CheckoutNodeId is int nodeId and > 0
 			&& currentNodeId is int myNodeId and > 0
 			&& nodeId != myNodeId;
 	}
 
 	public static bool CanGetLatestSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, IsRemoteEntry );
+	{
+		return AnyIdle( selected, isOperationBusy, s_isRemoteEntry );
+	}
 
 	public static bool CanForceGetLatest( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, static e =>
+	{
+		return AnyIdle( selected, isOperationBusy, static e =>
 			e.Id is > 0
 			&& e.Status != FileStatus.Dt
-			&& ( e.Status is FileStatus.Lm or FileStatus.Cm || HasLocalCopy( e ) ) );
+			&& ( e.Status is FileStatus.Lm or FileStatus.Cm || s_hasLocalCopy( e ) ) );
+	}
 
 	public static bool CanCheckoutSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, static e => e.Id is > 0 && e.Checkout is null );
+	{
+		return AnyIdle( selected, isOperationBusy, static e => e.Id is > 0 && e.Checkout is null );
+	}
 
 	public static bool CanUndoCheckoutSelected(
 		IReadOnlyList<EntryRow> selected,
 		int? currentUserId = null,
 		bool isOperationBusy = false,
 		int? currentNodeId = null )
-		=> AnyIdle( selected, isOperationBusy, e =>
+	{
+		return AnyIdle( selected, isOperationBusy, e =>
 			e.Id is > 0
 			&& e.Checkout is not null
 			&& !IsCheckedOutByMeOnOtherNode( e, currentUserId, currentNodeId )
 			&& e.Status != FileStatus.Co
 			&& ( currentUserId is null or <= 0 || e.Checkout.id is null or <= 0 || e.Checkout.id == currentUserId ) );
+	}
 
 	public static bool CanForceUndoOtherMachine(
 		IReadOnlyList<EntryRow> selected,
 		int? currentUserId = null,
 		int? currentNodeId = null,
 		bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, e => IsCheckedOutByMeOnOtherNode( e, currentUserId, currentNodeId ) );
+	{
+		return AnyIdle( selected, isOperationBusy, e => IsCheckedOutByMeOnOtherNode( e, currentUserId, currentNodeId ) );
+	}
 
 	public static bool CanCommitSelected(
 		IReadOnlyList<EntryRow> selected,
 		bool isOperationBusy = false,
 		int? currentUserId = null,
 		int? currentNodeId = null )
-		=> AnyIdle( selected, isOperationBusy, e =>
+	{
+		return AnyIdle( selected, isOperationBusy, e =>
 			!IsCheckedOutByMeOnOtherNode( e, currentUserId, currentNodeId )
 			&& e.Status is FileStatus.Lo or FileStatus.Lm or FileStatus.Cm );
+	}
 
 	public static bool CanLogicalDeleteSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, static e => e.Id is > 0 && e.Status != FileStatus.Dt );
+	{
+		return AnyIdle( selected, isOperationBusy, static e => e.Id is > 0 && e.Status != FileStatus.Dt );
+	}
 
 	public static bool CanRestoreSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, static e => e.Id is > 0 && e.Status == FileStatus.Dt );
+	{
+		return AnyIdle( selected, isOperationBusy, static e => e.Id is > 0 && e.Status == FileStatus.Dt );
+	}
 
 	public static bool CanPermanentDeleteSelected(
 		IReadOnlyList<EntryRow> selected,
 		bool isOperationBusy = false,
 		bool isPdmAdmin = true )
-		=> isPdmAdmin && AnyIdle( selected, isOperationBusy, IsRemoteEntry );
+	{
+		return isPdmAdmin && AnyIdle( selected, isOperationBusy, s_isRemoteEntry );
+	}
 
 	public static bool CanLocalDeleteSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, static e => HasLocalCopy( e ) || e.Status is not FileStatus.Ro and not FileStatus.Dt );
+	{
+		return AnyIdle( selected, isOperationBusy, static e => s_hasLocalCopy( e ) || e.Status is not FileStatus.Ro and not FileStatus.Dt );
+	}
 
 	public static bool CanOpenSelected( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> !isOperationBusy && selected.Count > 0;
+	{
+		return !isOperationBusy && selected.Count > 0;
+	}
 
 	public static bool CanOpenSelectedLatestLocal( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, HasLocalCopy );
+	{
+		return AnyIdle( selected, isOperationBusy, s_hasLocalCopy );
+	}
 
 	public static bool CanOpenSelectedLatestRemote( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, IsRemoteEntry );
+	{
+		return AnyIdle( selected, isOperationBusy, s_isRemoteEntry );
+	}
 
 	public static bool CanOpenSelectedFolders( IReadOnlyList<EntryRow> selected, bool isOperationBusy = false )
-		=> AnyIdle( selected, isOperationBusy, HasLocalCopy );
+	{
+		return AnyIdle( selected, isOperationBusy, s_hasLocalCopy );
+	}
 
-	public static bool CanCopySelectedRelativePath( IReadOnlyList<EntryRow> selected, string? currentFolderTreePath = null )
-		=> PathCopyRules.CanCopyEntryPaths( selected, absolute: false, currentFolderTreePath );
+	public static bool CanCopySelectedRelativePath(
+		IReadOnlyList<EntryRow> selected,
+		string? currentFolderTreePath = null,
+		string? vaultRoot = null )
+	{
+		return PathCopyRules.CanCopyEntryPaths( selected, absolute: false, currentFolderTreePath, vaultRoot: vaultRoot );
+	}
 
-	public static bool CanCopySelectedAbsolutePath( IReadOnlyList<EntryRow> selected, string? currentFolderTreePath = null )
-		=> PathCopyRules.CanCopyEntryPaths( selected, absolute: true, currentFolderTreePath );
+	public static bool CanCopySelectedAbsolutePath(
+		IReadOnlyList<EntryRow> selected,
+		string? currentFolderTreePath = null,
+		string? vaultRoot = null )
+	{
+		return PathCopyRules.CanCopyEntryPaths( selected, absolute: true, currentFolderTreePath, vaultRoot: vaultRoot );
+	}
 
 	public static bool CanUploadPreview(
 		IReadOnlyList<EntryRow> selected,
 		int? selectedHistoryVersionId = null,
 		bool isOperationBusy = false )
-		=> !isOperationBusy
+	{
+		return !isOperationBusy
 			&& selected.Count == 1
 			&& selected[ 0 ].Status != FileStatus.Dt
 			&& ( selected[ 0 ].LatestId is > 0 || selectedHistoryVersionId is > 0 );
+	}
 
-	public static bool CanRunHistoryAction( bool isOperationBusy = false ) => !isOperationBusy;
+	public static bool CanRunHistoryAction( bool isOperationBusy = false )
+	{
+		return !isOperationBusy;
+	}
 
 	public static bool CanResumeSavedDownload( bool hasResumableDownload, bool isOperationBusy = false )
-		=> !isOperationBusy && hasResumableDownload;
+	{
+		return !isOperationBusy && hasResumableDownload;
+	}
 
 	public static bool CanClearSavedDownload( bool hasResumableDownload, bool isOperationBusy = false )
-		=> !isOperationBusy && hasResumableDownload;
+	{
+		return !isOperationBusy && hasResumableDownload;
+	}
 
 	private static bool IsLocalDirectoryIdle( DirectoryRef? dir, bool isOperationBusy )
-		=> !isOperationBusy && dir is { IsRemoteOnly: false };
+	{
+		return !isOperationBusy && dir is { IsRemoteOnly: false };
+	}
 
 	private static bool AnyIdle( IReadOnlyList<EntryRow> rows, bool isOperationBusy, Func<EntryRow, bool> predicate )
 	{
-		if( isOperationBusy )
+		if( isOperationBusy ) {
 			return false;
+		}
 		for( int i = 0; i < rows.Count; i++ ) {
-			if( predicate( rows[ i ] ) )
+			if( predicate( rows[ i ] ) ) {
 				return true;
+			}
 		}
 		return false;
 	}

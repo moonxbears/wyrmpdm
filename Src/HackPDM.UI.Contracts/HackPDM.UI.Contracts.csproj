@@ -1,0 +1,39 @@
+<Project Sdk="Uno.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <UnoSingleProject>false</UnoSingleProject>
+    <UnoDisableResizetizer>true</UnoDisableResizetizer>
+    <UnoResizetizerEnabled>false</UnoResizetizerEnabled>
+    <DisableDefaultUnoResizetizerItems>true</DisableDefaultUnoResizetizerItems>
+    <DisableTransitiveProjectReferences>true</DisableTransitiveProjectReferences>
+    <PackageConflictResolution>false</PackageConflictResolution>
+    <TargetFrameworks>net10.0-windows10.0.26100.0;net10.0-desktop</TargetFrameworks>
+    <TargetPlatformMinVersion Condition="$(TargetFramework.Contains('windows'))">10.0.17763.0</TargetPlatformMinVersion>
+    <WindowsTargetPlatformVersion Condition="$(TargetFramework.Contains('windows'))">10.0.26100.0</WindowsTargetPlatformVersion>
+    <EnableWindowsTargeting Condition="$(TargetFramework.Contains('windows'))">true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <RootNamespace>HackPDM.UI.Contracts</RootNamespace>
+    <AssemblyName>HackPDM.UI.Contracts</AssemblyName>
+    <NoWarn>$(NoWarn);NU1605;NU1903;NU1202;CA1416</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HackPDM.Core\HackPDM.Core.csproj" />
+    <ProjectReference Include="..\HackPDM.Presentation\HackPDM.Presentation.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup Condition="$(TargetFramework.Contains('windows'))">
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260529003" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AdditionalFiles Include="..\..\BannedSymbols.txt" Link="BannedSymbols.txt" />
+  </ItemGroup>
+
+</Project>

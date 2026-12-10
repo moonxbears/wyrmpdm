@@ -18,7 +18,7 @@ public sealed record ClassifiedWatcherBatch(
 	bool ReloadCurrentEntries,
 	string? FallbackSelectedPath );
 
-/// <summary>Pure-C# watcher queue merging, folder/entry classification, and case-aware live-batch rules.</summary>
+/// <summary>Pure-C# watcher queue merging, folder/entry classification, and case-aware live-batch rules (zero direct disk I/O).</summary>
 public static class WatcherRules
 {
 	public static void MergeQueuedChange( Dictionary<string, LocalFileChange> queue, LocalFileChange incoming )
@@ -26,28 +26,32 @@ public static class WatcherRules
 		ArgumentNullException.ThrowIfNull( queue );
 		ArgumentNullException.ThrowIfNull( incoming );
 
-		if( !queue.TryGetValue( incoming.FullPath, out LocalFileChange? existing ) )
-		{
+		if( !queue.TryGetValue( incoming.FullPath, out LocalFileChange? existing ) ) {
 			queue[ incoming.FullPath ] = incoming;
 			return;
 		}
 
-		if( LocalChangeBatcher.Merge( existing.Kind, incoming.Kind ) is { } kind )
+		if( LocalChangeBatcher.Merge( existing.Kind, incoming.Kind ) is { } kind ) {
 			queue[ incoming.FullPath ] = new LocalFileChange( incoming.FullPath, kind, existing.IsDirectory || incoming.IsDirectory );
-		else
+		} else {
 			queue.Remove( incoming.FullPath );
+		}
 	}
 
 	public static void MergeElsewhere( Dictionary<string, LocalChangeKind> map, string folder, LocalChangeKind kind )
-		=> map[ folder ] = map.TryGetValue( folder, out LocalChangeKind prev ) && prev != kind ? LocalChangeKind.Updated : kind;
+	{
+		ArgumentNullException.ThrowIfNull( map );
+		map[ folder ] = map.TryGetValue( folder, out LocalChangeKind prev ) && prev != kind ? LocalChangeKind.Updated : kind;
+	}
 
 	public static Dictionary<string, int> BuildNameIndex( IReadOnlyList<EntryRow> entries )
 	{
+		ArgumentNullException.ThrowIfNull( entries );
 		Dictionary<string, int> indexByName = new( entries.Count, PwaPaths.PathComparer );
-		for( int i = 0; i < entries.Count; i++ )
-		{
-			if( entries[ i ].Name is { } name )
+		for( int i = 0; i < entries.Count; i++ ) {
+			if( entries[ i ].Name is { } name ) {
 				indexByName.TryAdd( name, i );
+			}
 		}
 		return indexByName;
 	}
@@ -61,74 +65,76 @@ public static class WatcherRules
 		bool entriesLoading,
 		Func<string, bool>? directoryExists = null )
 	{
-		directoryExists ??= Directory.Exists;
+		ArgumentNullException.ThrowIfNull( batch );
+
 		List<LocalFileChange> here = [];
 		List<LocalFileChange> pending = [];
 		Dictionary<string, LocalChangeKind> elsewhere = new( PwaPaths.PathComparer );
 		bool treeChanged = false;
 		bool reloadCurrentEntries = false;
 
-		for( int i = 0; i < batch.Count; i++ )
-		{
+		for( int i = 0; i < batch.Count; i++ ) {
 			LocalFileChange change = batch[ i ];
 			string? itemServerPath = PwaPaths.ToServerName( change.FullPath );
 			string? parentFolder = PwaPaths.ToServerName( Path.GetDirectoryName( change.FullPath ) );
-			if( itemServerPath is null && parentFolder is null )
+			if( itemServerPath is null && parentFolder is null ) {
 				continue;
-
-			string[]? itemSegments = null;
-			bool isDirectory = change.IsDirectory || ( change.Kind != LocalChangeKind.Deleted && directoryExists( change.FullPath ) );
-			if( !isDirectory && change.Kind == LocalChangeKind.Deleted && treeSnapshot is not null )
-			{
-				itemSegments = PwaPaths.Segments( itemServerPath );
-				if( itemSegments.Length > 0 )
-					isDirectory = WithTreeLock( treeLock, () => treeSnapshot.FindBySegments( itemSegments ) is not null );
 			}
 
-			if( isDirectory )
-			{
+			string[]? itemSegments = null;
+			bool isDirectory = change.IsDirectory
+				|| ( change.Kind != LocalChangeKind.Deleted && directoryExists is not null && directoryExists( change.FullPath ) );
+			if( !isDirectory && change.Kind == LocalChangeKind.Deleted && treeSnapshot is not null ) {
+				itemSegments = PwaPaths.Segments( itemServerPath );
+				if( itemSegments.Length > 0 ) {
+					isDirectory = WithTreeLock( treeLock, () => treeSnapshot.FindBySegments( itemSegments ) is not null );
+				}
+			}
+
+			if( isDirectory ) {
 				itemSegments ??= PwaPaths.Segments( itemServerPath );
-				if( itemSegments.Length > 0 && treeSnapshot is not null )
-				{
-					WithTreeLock( treeLock, () =>
-					{
-						if( change.Kind == LocalChangeKind.Created )
+				if( itemSegments.Length > 0 && treeSnapshot is not null ) {
+					WithTreeLock( treeLock, () => {
+						if( change.Kind == LocalChangeKind.Created ) {
 							treeChanged |= treeSnapshot.EnsureLocalPath( itemSegments );
-						else if( change.Kind == LocalChangeKind.Deleted )
-						{
+						} else if( change.Kind == LocalChangeKind.Deleted ) {
 							treeChanged |= treeSnapshot.MarkLocalDeleted( itemSegments );
-							if( activeFolder is not null && PwaPaths.IsSameOrAncestorTreePath( itemServerPath, activeFolder ) )
+							if( activeFolder is not null && PwaPaths.IsSameOrAncestorTreePath( itemServerPath, activeFolder ) ) {
 								reloadCurrentEntries = true;
+							}
 						}
 						return true;
 					} );
 				}
-				if( parentFolder is not null && ( listed is null || !PwaPaths.SameTreePath( parentFolder, listed ) ) )
+				if( parentFolder is not null && ( listed is null || !PwaPaths.SameTreePath( parentFolder, listed ) ) ) {
 					MergeElsewhere( elsewhere, parentFolder, change.Kind );
+				}
 				continue;
 			}
 
-			if( parentFolder is null )
+			if( parentFolder is null ) {
 				continue;
-			if( listed is not null && PwaPaths.SameTreePath( parentFolder, listed ) )
+			}
+			if( listed is not null && PwaPaths.SameTreePath( parentFolder, listed ) ) {
 				here.Add( change );
-			else if( entriesLoading && PwaPaths.SameTreePath( parentFolder, activeFolder ) )
+			} else if( entriesLoading && PwaPaths.SameTreePath( parentFolder, activeFolder ) ) {
 				pending.Add( change );
-			else
+			} else {
 				MergeElsewhere( elsewhere, parentFolder, change.Kind );
+			}
 		}
 
 		string? fallbackSelectedPath = null;
-		if( treeChanged && treeSnapshot is not null && activeFolder is not null )
-		{
+		if( treeChanged && treeSnapshot is not null && activeFolder is not null ) {
 			string[] selectedSegments = PwaPaths.Segments( activeFolder );
-			WithTreeLock( treeLock, () =>
-			{
-				if( treeSnapshot.FindBySegments( selectedSegments ) is not null )
+			WithTreeLock( treeLock, () => {
+				if( treeSnapshot.FindBySegments( selectedSegments ) is not null ) {
 					return true;
+				}
 				int len = selectedSegments.Length - 1;
-				while( len > 0 && treeSnapshot.FindBySegments( selectedSegments.AsSpan( 0, len ) ) is null )
+				while( len > 0 && treeSnapshot.FindBySegments( selectedSegments.AsSpan( 0, len ) ) is null ) {
 					len--;
+				}
 				fallbackSelectedPath = len == 0
 					? treeSnapshot.Name
 					: string.Join( PwaPaths.NameSeparator, [ treeSnapshot.Name, .. selectedSegments[ ..len ] ] );
@@ -142,9 +148,11 @@ public static class WatcherRules
 
 	private static T WithTreeLock<T>( Lock? treeLock, Func<T> action )
 	{
-		if( treeLock is null )
+		if( treeLock is null ) {
 			return action();
-		lock( treeLock )
+		}
+		lock( treeLock ) {
 			return action();
+		}
 	}
 }

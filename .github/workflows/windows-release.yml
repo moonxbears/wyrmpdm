@@ -86,7 +86,7 @@ jobs:
           if ($file -ne "$env:HACKPDM_VERSION.0") { throw "HackPDM.Lite.exe is version $file, expected $env:HACKPDM_VERSION.0" }
 
           $badHp = Get-ChildItem publish/HackPDM-Lite -File -Filter 'HackPDM*' |
-            Where-Object { $_.Name -notmatch '^HackPDM\.(Lite|Core|Presentation)\.(dll|exe|deps\.json|runtimeconfig\.json|pdb)$' }
+            Where-Object { $_.Name -notmatch '^HackPDM\.(Lite|Core|Presentation|UI\.Contracts)\.(dll|exe|deps\.json|runtimeconfig\.json|pdb)$|^HackPDM\.Lite\.pri$' }
           if ($badHp) { throw "Unexpected HackPDM files in Lite publish: $($badHp.Name -join ', ')" }
 
           $serverDlls = Get-ChildItem publish/HackPDM-Lite -File |

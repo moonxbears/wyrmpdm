@@ -1,3 +1,4 @@
+using HackPDM.Core.Application;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Primitives;
@@ -21,78 +22,79 @@ public sealed record BrokenDependency( string? FullPath, HackResult Reason )
 public static class DependencyScanner
 {
 	public static async Task<(bool Success, List<HackFile> Files, List<BrokenDependency> Broken)> GetFileWithDependenciesAsync(
-		IEntryFileSource entry, CancellationToken token = default )
+		IEntryFileSource entry, CancellationToken token = default, IDocumentParserRegistry? parserRegistry = null )
 	{
+		IDocumentParserRegistry parsers = parserRegistry ?? DocumentParserRegistry.Default;
 		HackFile hack = new( entry );
-		IReadOnlyList<string> sandboxedRoots = SwDocumentTypes.IsSolidWorks( hack.FullPath )
+		IReadOnlyList<string> sandboxedRoots = IsParsable( hack.FullPath, parsers )
 			? await FetchSandboxedDirectoryPathsAsync( token ).ConfigureAwait( false )
 			: [];
 		Func<string, bool>? isSandboxed = BuildSandboxPredicate( sandboxedRoots );
-		return await Task.Run( () => ScanSingle( hack, sharedResolver: null, isSandboxed, token ), token )
+		return await Task.Run( () => ScanSingle( hack, sharedResolver: null, isSandboxed, token, parsers ), token )
 			.ConfigureAwait( false );
 	}
 
 	public static async Task<(bool Success, List<HackFile> Files, List<BrokenDependency> Broken)> GetFileWithDependenciesAsync(
-		HackFile file, CancellationToken token = default )
+		HackFile file, CancellationToken token = default, IDocumentParserRegistry? parserRegistry = null )
 	{
-		IReadOnlyList<string> sandboxedRoots = SwDocumentTypes.IsSolidWorks( file.FullPath )
+		IDocumentParserRegistry parsers = parserRegistry ?? DocumentParserRegistry.Default;
+		IReadOnlyList<string> sandboxedRoots = IsParsable( file.FullPath, parsers )
 			? await FetchSandboxedDirectoryPathsAsync( token ).ConfigureAwait( false )
 			: [];
 		Func<string, bool>? isSandboxed = BuildSandboxPredicate( sandboxedRoots );
-		return await Task.Run( () => ScanSingle( file, sharedResolver: null, isSandboxed, token ), token )
+		return await Task.Run( () => ScanSingle( file, sharedResolver: null, isSandboxed, token, parsers ), token )
 			.ConfigureAwait( false );
 	}
 
 	public static async Task<(List<HackFile> Files, List<BrokenDependency> Broken)> GetFolderWithDependenciesAsync(
-		string folderPath, CancellationToken token = default )
+		string folderPath, CancellationToken token = default, IDocumentParserRegistry? parserRegistry = null )
 	{
+		IDocumentParserRegistry parsers = parserRegistry ?? DocumentParserRegistry.Default;
 		IReadOnlyList<string> sandboxedRoots = await FetchSandboxedDirectoryPathsAsync( token ).ConfigureAwait( false );
 		Func<string, bool>? isSandboxed = BuildSandboxPredicate( sandboxedRoots );
-		return await Task.Run( () => ScanFolder( folderPath, sharedResolver: null, isSandboxed, token ), token )
+		return await Task.Run( () => ScanFolder( folderPath, sharedResolver: null, isSandboxed, token, parsers ), token )
 			.ConfigureAwait( false );
 	}
 
 	internal static async Task<(HashSet<HackFile> Files, List<BrokenDependency>? Broken)> CollectEntryFilesAsync(
 		IReadOnlyList<IEntryFileSource> snapshot, bool restrictTypes, CancellationToken token,
-		bool skipBrokenDependencies = false )
+		bool skipBrokenDependencies = false, IDocumentParserRegistry? parserRegistry = null )
 	{
-		bool hasSw = snapshot.Any( static item =>
+		IDocumentParserRegistry parsers = parserRegistry ?? DocumentParserRegistry.Default;
+		bool hasParsable = snapshot.Any( item =>
 			SwDocumentTypes.IsSolidWorksExtension( item.Type )
-			|| SwDocumentTypes.IsSolidWorks( item.FullName )
-			|| SwDocumentTypes.IsSolidWorks( item.LocalPath ) );
-		IReadOnlyList<string> sandboxedRoots = hasSw
+			|| IsParsable( item.FullName, parsers )
+			|| IsParsable( item.LocalPath, parsers ) );
+		IReadOnlyList<string> sandboxedRoots = hasParsable
 			? await FetchSandboxedDirectoryPathsAsync( token ).ConfigureAwait( false )
 			: [];
 		Func<string, bool>? isSandboxed = BuildSandboxPredicate( sandboxedRoots );
-		return await Task.Run( () =>
-		{
+		return await Task.Run( () => {
 			OdooLookupCache lookups = OdooDefaults.Instance.Lookups;
 			bool enforceRestrict = restrictTypes && !lookups.IsCurrentUserPdmAdmin;
 			HashSet<HackFile> collected = [];
 			List<BrokenDependency>? skippedBroken = null;
 			ScanContext? scanContext = null;
 
-			foreach( IEntryFileSource item in snapshot )
-			{
+			foreach( IEntryFileSource item in snapshot ) {
 				token.ThrowIfCancellationRequested();
 				if( string.IsNullOrEmpty( item.FullName ) )
 					continue;
 				if( enforceRestrict && string.IsNullOrEmpty( item.Type ) && !lookups.TryResolveType( item.FullName, out _ ) )
 					continue;
 
-				bool isSw = SwDocumentTypes.IsSolidWorksExtension( item.Type )
-					|| SwDocumentTypes.IsSolidWorks( item.FullName )
-					|| SwDocumentTypes.IsSolidWorks( item.LocalPath );
-				if( isSw )
-				{
+				bool isParsable = SwDocumentTypes.IsSolidWorksExtension( item.Type )
+					|| IsParsable( item.FullName, parsers )
+					|| IsParsable( item.LocalPath, parsers );
+				if( isParsable ) {
 					scanContext ??= new ScanContext(
 						new SwReferenceResolver( HackDefaults.Instance.PwaPathAbsolute ),
+						parsers,
 						useCaches: true, isSandboxed, token );
 					(List<HackFile> files, List<BrokenDependency> broken) = scanContext.WalkTree( new HackFile( item ) );
-					if( broken.Count > 0 )
-					{
+					if( broken.Count > 0 ) {
 						if( !skipBrokenDependencies )
-							return ( collected, (List<BrokenDependency>?)broken );
+							return (collected, ( List<BrokenDependency>? )broken);
 						( skippedBroken ??= [] ).AddRange( broken );
 						continue;
 					}
@@ -103,58 +105,58 @@ public static class DependencyScanner
 				if( HackFile.GetFromPath( item.LocalPath ) is { Exists: true } hack )
 					collected.Add( hack );
 			}
-			return ( collected, skipBrokenDependencies ? (List<BrokenDependency>?)null : skippedBroken );
+			return (collected, skipBrokenDependencies ? ( List<BrokenDependency>? )null : skippedBroken);
 		}, token ).ConfigureAwait( false );
 	}
 
 	internal static (bool Success, List<HackFile> Files, List<BrokenDependency> Broken) ScanSingle(
-		HackFile root, SwReferenceResolver? sharedResolver = null, CancellationToken token = default )
-		=> ScanSingle( root, sharedResolver, isPathSandboxed: null, token );
+		HackFile root, SwReferenceResolver? sharedResolver = null, CancellationToken token = default,
+		IDocumentParserRegistry? parserRegistry = null )
+	{
+		return ScanSingle( root, sharedResolver, isPathSandboxed: null, token, parserRegistry );
+	}
 
 	internal static (bool Success, List<HackFile> Files, List<BrokenDependency> Broken) ScanSingle(
 		HackFile root, SwReferenceResolver? sharedResolver, Func<string, bool>? isPathSandboxed,
-		CancellationToken token = default )
+		CancellationToken token = default, IDocumentParserRegistry? parserRegistry = null )
 	{
 		token.ThrowIfCancellationRequested();
+		IDocumentParserRegistry parsers = parserRegistry ?? DocumentParserRegistry.Default;
 		SwReferenceResolver resolver = sharedResolver ?? new( HackDefaults.Instance.PwaPathAbsolute );
 		(List<HackFile> collected, List<BrokenDependency> broken) =
-			new ScanContext( resolver, useCaches: false, isPathSandboxed, token ).WalkTree( root );
-		return broken.Count > 0 ? ( false, [], broken ) : ( true, collected, [] );
+			new ScanContext( resolver, parsers, useCaches: false, isPathSandboxed, token ).WalkTree( root );
+		return broken.Count > 0 ? (false, [], broken) : (true, collected, []);
 	}
 
 	internal static (List<HackFile> Files, List<BrokenDependency> Broken) ScanFolder(
 		string folderPath, SwReferenceResolver? sharedResolver, Func<string, bool>? isPathSandboxed,
-		CancellationToken token = default )
+		CancellationToken token = default, IDocumentParserRegistry? parserRegistry = null )
 	{
 		token.ThrowIfCancellationRequested();
 		if( string.IsNullOrWhiteSpace( folderPath ) || !Directory.Exists( folderPath ) )
-			return ( [], [] );
+			return ([], []);
 
 		IEnumerable<string> paths;
-		try
-		{
+		try {
 			paths = Directory.EnumerateFiles( folderPath, "*", FileOps.ShallowEnumOptions );
-		}
-		catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException )
-		{
+		} catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException ) {
 			HackLogger.Warn( nameof( DependencyScanner ), $"Could not enumerate '{folderPath}': {ex.Message}", ex );
-			return ( [], [] );
+			return ([], []);
 		}
 
+		IDocumentParserRegistry parsers = parserRegistry ?? DocumentParserRegistry.Default;
 		HashSet<HackFile> files = [];
 		List<BrokenDependency> broken = [];
 		HashSet<(string? Path, HackResult Reason)> seenBroken = new( BrokenKeyComparer.Instance );
 		SwReferenceResolver resolver = sharedResolver ?? new( HackDefaults.Instance.PwaPathAbsolute );
-		ScanContext ctx = new( resolver, useCaches: true, isPathSandboxed, token );
+		ScanContext ctx = new( resolver, parsers, useCaches: true, isPathSandboxed, token );
 
-		foreach( string path in paths )
-		{
+		foreach( string path in paths ) {
 			token.ThrowIfCancellationRequested();
 			if( EntryStatusResolver.IsFilteredName( Path.GetFileName( path ) )
 				|| ctx.LoadExistingFile( path ) is not { } hack )
 				continue;
-			if( !SwDocumentTypes.IsSolidWorks( path ) )
-			{
+			if( !IsParsable( path, parsers ) ) {
 				HackResult check = ValidateFile( hack );
 				if( check == HackResult.Clean )
 					files.Add( hack );
@@ -164,15 +166,22 @@ public static class DependencyScanner
 			}
 
 			(List<HackFile> tree, List<BrokenDependency> treeBroken) = ctx.WalkTree( hack );
-			if( treeBroken.Count == 0 )
+			if( treeBroken.Count == 0 ) {
 				files.UnionWith( tree );
-			else
-			{
+			} else {
 				foreach( BrokenDependency b in treeBroken )
 					AddBroken( broken, seenBroken, b );
 			}
 		}
-		return ( [ .. files ], broken );
+		return ([ .. files ], broken);
+	}
+
+	internal static bool IsParsable( string? filePath, IDocumentParserRegistry? parserRegistry = null )
+	{
+		if( string.IsNullOrWhiteSpace( filePath ) )
+			return false;
+		IDocumentParserRegistry parsers = parserRegistry ?? DocumentParserRegistry.Default;
+		return parsers.Resolve( filePath ) is not null;
 	}
 
 	internal static async Task<IReadOnlyList<string>> FetchSandboxedDirectoryPathsAsync( CancellationToken token = default )
@@ -183,8 +192,7 @@ public static class DependencyScanner
 			|| string.IsNullOrWhiteSpace( defaults.OdooUrl ) )
 			return [];
 
-		try
-		{
+		try {
 			Result<HpDirectory[]> res = await Repository<HpDirectory>.SearchReadAsync(
 				OdooDomain.Where( nameof( HpDirectory.sandboxed ), true ),
 				FieldSelection.Only(
@@ -195,8 +203,7 @@ public static class DependencyScanner
 				return [];
 
 			List<string> roots = new( dirs.Length );
-			foreach( HpDirectory dir in dirs )
-			{
+			foreach( HpDirectory dir in dirs ) {
 				if( dir.sandboxed is not true || string.IsNullOrWhiteSpace( dir.name ) )
 					continue;
 				string serverDir = dir.parent_id?.name is { Length: > 0 } parentName
@@ -207,13 +214,9 @@ public static class DependencyScanner
 					roots.Add( Path.TrimEndingDirectorySeparator( PwaPaths.TryFullPath( localDir ) ) );
 			}
 			return roots;
-		}
-		catch( OperationCanceledException )
-		{
+		} catch( OperationCanceledException ) {
 			throw;
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Debug( nameof( DependencyScanner ), $"Sandboxed directory lookup unavailable; deferring to server check: {ex.Message}" );
 			return [];
 		}
@@ -230,8 +233,7 @@ public static class DependencyScanner
 			return false;
 
 		string candidate = Path.TrimEndingDirectorySeparator( PwaPaths.TryFullPath( localPath ) );
-		for( int i = 0; i < sandboxedRoots.Count; i++ )
-		{
+		for( int i = 0; i < sandboxedRoots.Count; i++ ) {
 			string root = sandboxedRoots[ i ];
 			if( string.IsNullOrEmpty( root ) )
 				continue;
@@ -270,7 +272,7 @@ public static class DependencyScanner
 	}
 
 	private sealed class ScanContext(
-		SwReferenceResolver resolver, bool useCaches, Func<string, bool>? isPathSandboxed, CancellationToken token )
+		SwReferenceResolver resolver, IDocumentParserRegistry parsers, bool useCaches, Func<string, bool>? isPathSandboxed, CancellationToken token )
 	{
 		private readonly Dictionary<string, List<SwDependencies.Reference>?>? _depCache =
 			useCaches ? new( PwaPaths.PathComparer ) : null;
@@ -281,12 +283,12 @@ public static class DependencyScanner
 		public HackFile? LoadExistingFile( string path )
 		{
 			string canonical = PwaPaths.TryFullPath( path );
-			if( _fileCache is not null && _fileCache.TryGetValue( canonical, out HackFile? cached ) )
+			if( this._fileCache is not null && this._fileCache.TryGetValue( canonical, out HackFile? cached ) )
 				return cached;
 			if( HackFile.GetFromPath( path, computeChecksum: false ) is not { Exists: true } hack )
 				return null;
-			if( _fileCache is not null )
-				_fileCache[ canonical ] = hack;
+			if( this._fileCache is not null )
+				this._fileCache[ canonical ] = hack;
 			return hack;
 		}
 
@@ -295,10 +297,10 @@ public static class DependencyScanner
 			List<HackFile> collected = [];
 			List<BrokenDependency> broken = [];
 			HashSet<(string? Path, HackResult Reason)> seenBroken = new( BrokenKeyComparer.Instance );
-			_activeBranch.Clear();
-			_visited.Clear();
-			Walk( root, parentPath: null, collected, broken, seenBroken );
-			return ( collected, broken );
+			this._activeBranch.Clear();
+			this._visited.Clear();
+			this.Walk( root, parentPath: null, collected, broken, seenBroken );
+			return (collected, broken);
 		}
 
 		private void Walk(
@@ -307,36 +309,31 @@ public static class DependencyScanner
 		{
 			token.ThrowIfCancellationRequested();
 			HackResult check = ValidateFile( file );
-			if( check != HackResult.Clean )
-			{
+			if( check != HackResult.Clean ) {
 				AddBroken( broken, seenBroken, new BrokenDependency( file.FullPath, check ) { ParentPath = parentPath } );
 				return;
 			}
 
 			string canonical = Path.GetFullPath( file.FullPath! );
-			if( _activeBranch.Contains( canonical ) || !_visited.Add( canonical ) )
+			if( this._activeBranch.Contains( canonical ) || !this._visited.Add( canonical ) )
 				return;
 			collected.Add( file );
-			if( file.TypeExt is not { } ext || !SwDocumentTypes.IsSolidWorksExtension( ext ) )
+			IDocumentMetadataParser? parser = parsers.Resolve( canonical );
+			if( parser is null )
 				return;
 
-			if( ReadReferences( canonical ) is not { } references )
-			{
+			if( this.ReadReferences( canonical, parser ) is not { } references ) {
 				AddBroken( broken, seenBroken, new BrokenDependency( canonical, HackResult.CorruptDepFile ) { ParentPath = parentPath } );
 				return;
 			}
 
-			_activeBranch.Add( canonical );
-			try
-			{
-				foreach( SwDependencies.Reference reference in references )
-				{
+			this._activeBranch.Add( canonical );
+			try {
+				foreach( SwDependencies.Reference reference in references ) {
 					token.ThrowIfCancellationRequested();
 					if( reference.IsAmbiguous
-						|| ( reference.Tier == ResolutionTier.VaultSearch && ( reference.Local is null || reference.SharedParentFolders < 1 ) ) )
-					{
-						AddBroken( broken, seenBroken, new BrokenDependency( reference.Stored, HackResult.MissingDepFile )
-						{
+						|| ( reference.Tier == ResolutionTier.VaultSearch && ( reference.Local is null || reference.SharedParentFolders < 1 ) ) ) {
+						AddBroken( broken, seenBroken, new BrokenDependency( reference.Stored, HackResult.MissingDepFile ) {
 							Tier = reference.Tier,
 							SharedParentFolders = reference.SharedParentFolders,
 							IsAmbiguous = reference.IsAmbiguous,
@@ -348,10 +345,8 @@ public static class DependencyScanner
 					}
 
 					if( reference.Local is { Length: > 0 } resolvedChild
-						&& IsSandboxedDependencyViolation( canonical, resolvedChild, isPathSandboxed ) )
-					{
-						AddBroken( broken, seenBroken, new BrokenDependency( resolvedChild, HackResult.SandboxedDependency )
-						{
+						&& IsSandboxedDependencyViolation( canonical, resolvedChild, isPathSandboxed ) ) {
+						AddBroken( broken, seenBroken, new BrokenDependency( resolvedChild, HackResult.SandboxedDependency ) {
 							Tier = reference.Tier,
 							SharedParentFolders = reference.SharedParentFolders,
 							ParentPath = canonical,
@@ -362,41 +357,40 @@ public static class DependencyScanner
 
 					string refPath = reference.Local ?? UnresolvedPath( reference.Stored, canonical );
 					string refKey = PwaPaths.TryFullPath( refPath );
-					if( _activeBranch.Contains( refKey ) || _visited.Contains( refKey ) )
+					if( this._activeBranch.Contains( refKey ) || this._visited.Contains( refKey ) )
 						continue;
-					HackFile child = _fileCache?.GetValueOrDefault( refKey )
+					HackFile child = this._fileCache?.GetValueOrDefault( refKey )
 						?? ( HackFile.GetFromPath( refPath, computeChecksum: false ) ?? new HackFile { FullPath = refPath } );
-					if( _fileCache is not null )
-						_fileCache[ refKey ] = child;
-					Walk( child, canonical, collected, broken, seenBroken );
+					if( this._fileCache is not null )
+						this._fileCache[ refKey ] = child;
+					this.Walk( child, canonical, collected, broken, seenBroken );
 				}
-			}
-			finally
-			{
-				_activeBranch.Remove( canonical );
+			} finally {
+				this._activeBranch.Remove( canonical );
 			}
 		}
 
-		private List<SwDependencies.Reference>? ReadReferences( string canonical )
+		private List<SwDependencies.Reference>? ReadReferences( string canonical, IDocumentMetadataParser parser )
 		{
-			if( _depCache is not null && _depCache.TryGetValue( canonical, out List<SwDependencies.Reference>? cached ) )
+			if( this._depCache is not null && this._depCache.TryGetValue( canonical, out List<SwDependencies.Reference>? cached ) )
 				return cached;
-			try
-			{
-				List<SwDependencies.Reference> refs = SwDependencies.Of( canonical, resolver, token );
-				if( _depCache is not null )
-					_depCache[ canonical ] = refs;
+			try {
+				IReadOnlyList<string> storedRefs = parser.ReadDependenciesAsync( canonical, token ).GetAwaiter().GetResult();
+				List<SwDependencies.Reference> refs = new( storedRefs.Count );
+				for( int i = 0; i < storedRefs.Count; i++ ) {
+					token.ThrowIfCancellationRequested();
+					string stored = storedRefs[ i ];
+					refs.Add( new SwDependencies.Reference( stored, resolver.ResolveDetailed( stored, canonical, token ) ) );
+				}
+				if( this._depCache is not null )
+					this._depCache[ canonical ] = refs;
 				return refs;
-			}
-			catch( OperationCanceledException )
-			{
+			} catch( OperationCanceledException ) {
 				throw;
-			}
-			catch( Exception e )
-			{
+			} catch( Exception e ) {
 				HackLogger.Warn( "Dependencies", $"References of '{canonical}' could not be read: {e.Message}", e );
-				if( _depCache is not null )
-					_depCache[ canonical ] = null;
+				if( this._depCache is not null )
+					this._depCache[ canonical ] = null;
 				return null;
 			}
 		}
@@ -413,7 +407,7 @@ public static class DependencyScanner
 	private static void AddBroken(
 		List<BrokenDependency> broken, HashSet<(string? Path, HackResult Reason)> seen, BrokenDependency entry )
 	{
-		if( seen.Add( ( entry.FullPath, entry.Reason ) ) )
+		if( seen.Add( (entry.FullPath, entry.Reason) ) )
 			broken.Add( entry );
 	}
 

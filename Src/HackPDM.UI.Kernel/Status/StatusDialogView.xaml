@@ -62,45 +62,12 @@
 				<RowDefinition Height="Auto" />
 			</Grid.RowDefinitions>
 
-			<!--  Saved Download Resume Banner  -->
-			<Border
+			<!--  Reactive status banners (status.banners — built-in resumable download + plugins)  -->
+			<StackPanel
+				x:Name="StatusBannersPanel"
 				Grid.Row="0"
-				Style="{StaticResource HackBannerInfoStyle}"
-				Visibility="{x:Bind ViewModel.ShowResumableDownloadBanner, Mode=OneWay}">
-				<Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
-					<FontIcon
-						VerticalAlignment="Center"
-						FontSize="16"
-						Foreground="{ThemeResource OnSecondaryContainerBrush}"
-						Glyph="&#xE896;" />
-					<StackPanel Grid.Column="1" VerticalAlignment="Center">
-						<TextBlock
-							Foreground="{ThemeResource OnSecondaryContainerBrush}"
-							Style="{StaticResource TitleSmall}"
-							Text="Unfinished download ready to resume" />
-						<TextBlock
-							Foreground="{ThemeResource OnSecondaryContainerBrush}"
-							Style="{StaticResource BodySmall}"
-							Text="{x:Bind ViewModel.ResumableDownloadSummary, Mode=OneWay}"
-							TextTrimming="CharacterEllipsis" />
-					</StackPanel>
-					<StackPanel
-						Grid.Column="2"
-						VerticalAlignment="Center"
-						Orientation="Horizontal"
-						Spacing="4">
-						<Button
-							Command="{x:Bind ViewModel.ResumeSavedDownloadCommand}"
-							Content="Resume Download"
-							Style="{StaticResource FilledButtonStyle}" />
-						<Button
-							Command="{x:Bind ViewModel.ClearSavedDownloadCommand}"
-							Content="Clear"
-							Style="{StaticResource TextButtonStyle}"
-							ToolTipService.ToolTip="Discard saved download progress" />
-					</StackPanel>
-				</Grid>
-			</Border>
+				Spacing="6"
+				Visibility="Collapsed" />
 
 			<!--  Main Operations Log Card  -->
 			<Border Grid.Row="1" Style="{StaticResource HackPaneOutlinedStyle}">
@@ -169,7 +136,7 @@
 				Maximum="{x:Bind ViewModel.MaxCount, Mode=OneWay}"
 				Value="{x:Bind ViewModel.TotalProcessed, Mode=OneWay}" />
 
-			<!--  Footer: Metrics & Actions (2x2 grid adapts between wide and narrow)  -->
+			<!--  Footer: Metrics & Reactive Actions (status.footerActions)  -->
 			<Grid
 				x:Name="StatusFooterGrid"
 				Grid.Row="5"
@@ -211,48 +178,11 @@
 					HorizontalAlignment="Right"
 					VerticalAlignment="Center"
 					Orientation="Horizontal"
-					Spacing="8">
-					<StackPanel.Resources>
-						<Style BasedOn="{StaticResource TextButtonStyle}" TargetType="Button" />
-					</StackPanel.Resources>
-					<Button
-						Click="SwitchToMinimalStatus_Click"
-						Content="Minimal"
-						ToolTipService.ToolTip="Switch to compact category bar" />
-					<Button
-						x:Name="DockStatusBtn"
-						Click="DockStatusBtn_Click"
-						Content="Dock"
-						ToolTipService.ToolTip="Dock Status Log into the main window"
-						Visibility="Collapsed" />
-					<Button
-						Command="{x:Bind ViewModel.OpenLogsFolderCommand}"
-						Content="Logs Folder"
-						ToolTipService.ToolTip="Open the HackPDM diagnostic logs folder" />
-					<Button
-						Click="CopyDiagnosticsBtn_Click"
-						Content="Copy Diagnostics"
-						ToolTipService.ToolTip="Copy redacted client/server diagnostic summary to clipboard" />
-					<Button
-						Click="StatusSettings_Click"
-						Content="Configure Settings"
-						IsEnabled="{x:Bind ViewModel.IsNotOperationLocked, Mode=OneWay}" />
-					<CheckBox Content="Close When Complete" IsChecked="{x:Bind ViewModel.AutoClose, Mode=TwoWay}" />
-					<Button
-						Command="{x:Bind ViewModel.TogglePauseCommand}"
-						Content="{x:Bind ViewModel.PauseButtonText, Mode=OneWay}"
-						Style="{StaticResource OutlinedButtonStyle}"
-						Visibility="{x:Bind ViewModel.ShowPauseButton, Mode=OneWay}" />
-					<Button
-						Command="{x:Bind ViewModel.CancelCommand}"
-						Content="Cancel"
-						Style="{StaticResource OutlinedButtonStyle}" />
-					<Button Click="CmdCloseClick" Content="Close" Style="{StaticResource FilledTonalButtonStyle}" />
-				</StackPanel>
+					Spacing="8" />
 			</Grid>
 		</Grid>
 
-		<!--  Minimal Status Category Strip  -->
+		<!--  Minimal Status Category Strip (status.categoryPills)  -->
 		<Border
 			x:Name="MinimalStatusRoot"
 			Margin="12"
@@ -265,79 +195,11 @@
 			</Border.Resources>
 			<Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
 				<StackPanel
+					x:Name="StatusCategoryPillsPanel"
 					Grid.Column="0"
 					VerticalAlignment="Center"
 					Orientation="Horizontal"
-					Spacing="8">
-					<Border
-						PointerPressed="CategoryPill_PointerPressed"
-						Style="{StaticResource StatusCategoryPillStyle}"
-						ToolTipService.ToolTip="{x:Bind ViewModel.LatestProcessingMessage, Mode=OneWay}">
-						<StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="6">
-							<ProgressRing
-								Width="13"
-								Height="13"
-								IsActive="{x:Bind ViewModel.IsActivelyRunning, Mode=OneWay}"
-								Visibility="{x:Bind ViewModel.IsInProcess, Mode=OneWay}" />
-							<FontIcon Glyph="&#xE9D9;" />
-							<TextBlock
-								Style="{StaticResource LabelLarge}"
-								Text="{x:Bind ViewModel.ProcessingSummaryText, Mode=OneWay}" />
-							<TextBlock
-								MaxWidth="200"
-								Style="{StaticResource HackCaptionCenteredStyle}"
-								Text="{x:Bind ViewModel.LatestProcessingMessage, Mode=OneWay}"
-								TextTrimming="CharacterEllipsis" />
-						</StackPanel>
-					</Border>
-
-					<Border
-						x:Name="InfoPill"
-						PointerEntered="CategoryPill_PointerEntered"
-						PointerExited="CategoryPill_PointerExited"
-						PointerPressed="CategoryPill_PointerPressed"
-						Style="{StaticResource StatusCategoryPillStyle}"
-						Tag="INFO">
-						<StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="5">
-							<FontIcon Glyph="&#xE946;" />
-							<TextBlock
-								Style="{StaticResource LabelLarge}"
-								Text="{x:Bind ViewModel.InfoSummaryText, Mode=OneWay}" />
-						</StackPanel>
-					</Border>
-
-					<Border
-						x:Name="WarningsPill"
-						PointerEntered="CategoryPill_PointerEntered"
-						PointerExited="CategoryPill_PointerExited"
-						PointerPressed="CategoryPill_PointerPressed"
-						Style="{StaticResource StatusCategoryPillStyle}"
-						Tag="WARNING">
-						<StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="5">
-							<FontIcon x:Name="WarningsPillIcon" Glyph="&#xE7BA;" />
-							<TextBlock
-								x:Name="WarningsPillText"
-								Style="{StaticResource LabelLarge}"
-								Text="{x:Bind ViewModel.WarningSummaryText, Mode=OneWay}" />
-						</StackPanel>
-					</Border>
-
-					<Border
-						x:Name="ErrorsPill"
-						PointerEntered="CategoryPill_PointerEntered"
-						PointerExited="CategoryPill_PointerExited"
-						PointerPressed="CategoryPill_PointerPressed"
-						Style="{StaticResource StatusCategoryPillStyle}"
-						Tag="ERROR">
-						<StackPanel VerticalAlignment="Center" Orientation="Horizontal" Spacing="5">
-							<FontIcon x:Name="ErrorsPillIcon" Glyph="&#xEA39;" />
-							<TextBlock
-								x:Name="ErrorsPillText"
-								Style="{StaticResource LabelLarge}"
-								Text="{x:Bind ViewModel.ErrorSummaryText, Mode=OneWay}" />
-						</StackPanel>
-					</Border>
-				</StackPanel>
+					Spacing="8" />
 
 				<StackPanel
 					Grid.Column="1"

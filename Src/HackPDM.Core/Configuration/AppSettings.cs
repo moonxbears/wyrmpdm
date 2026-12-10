@@ -48,8 +48,7 @@ public interface ISettingsProvider
 
 	void SetMany( IEnumerable<KeyValuePair<string, object?>> values )
 	{
-		foreach( var (key, value) in values )
-		{
+		foreach( var (key, value) in values ) {
 			if( value is null )
 				Remove( key );
 			else
@@ -59,7 +58,7 @@ public interface ISettingsProvider
 }
 
 /// <summary>Thread-safe JSON file settings store written atomically via a temp file.</summary>
-public sealed class JsonFileSettingsProvider : ISettingsProvider
+public sealed class JsonFileSettingsProvider : ISettingsProvider, ISettingsChangeNotifier
 {
 	private readonly record struct FileStamp( bool Exists, long Length, long LastWriteUtcTicks );
 
@@ -73,6 +72,7 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 	private static readonly JsonWriterOptions IndentedWriterOptions = new() { Indented = true };
 	private static readonly Lock ResolversGate = new();
 	private static IJsonTypeInfoResolver[] _registeredResolvers = [];
+	private static JsonSerializerOptions s_fallbackResolverOptions = CreateFallbackResolverOptions();
 
 	private readonly object _gate = new();
 	private readonly string _canonicalPath;
@@ -91,11 +91,41 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 	public static void RegisterTypeInfoResolver( IJsonTypeInfoResolver resolver )
 	{
 		ArgumentNullException.ThrowIfNull( resolver );
-		lock( ResolversGate )
-		{
-			if( Array.IndexOf( _registeredResolvers, resolver ) < 0 )
+		lock( ResolversGate ) {
+			if( Array.IndexOf( _registeredResolvers, resolver ) < 0 ) {
 				_registeredResolvers = [ .. _registeredResolvers, resolver ];
+				Volatile.Write( ref s_fallbackResolverOptions, CreateFallbackResolverOptions() );
+			}
 		}
+	}
+
+	/// <summary>
+	/// Unregisters a previously registered <see cref="IJsonTypeInfoResolver"/> and atomically rebuilds
+	/// fallback <see cref="JsonSerializerOptions"/> so no cached <see cref="JsonTypeInfo"/> references remain.
+	/// </summary>
+	public static bool UnregisterTypeInfoResolver( IJsonTypeInfoResolver resolver )
+	{
+		ArgumentNullException.ThrowIfNull( resolver );
+		lock( ResolversGate ) {
+			int idx = Array.IndexOf( _registeredResolvers, resolver );
+			if( idx < 0 )
+				return false;
+
+			IJsonTypeInfoResolver[] next = new IJsonTypeInfoResolver[ _registeredResolvers.Length - 1 ];
+			if( idx > 0 )
+				Array.Copy( _registeredResolvers, 0, next, 0, idx );
+			if( idx < _registeredResolvers.Length - 1 )
+				Array.Copy( _registeredResolvers, idx + 1, next, idx, _registeredResolvers.Length - idx - 1 );
+
+			_registeredResolvers = next;
+			Volatile.Write( ref s_fallbackResolverOptions, CreateFallbackResolverOptions() );
+			return true;
+		}
+	}
+
+	private static JsonSerializerOptions CreateFallbackResolverOptions()
+	{
+		return new JsonSerializerOptions( AppSettingsJsonContext.Default.Options );
 	}
 
 	public JsonFileSettingsProvider( string filePath ) : this( filePath, additionalTypeInfoResolver: null ) { }
@@ -107,16 +137,13 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		_canonicalPath = PwaPaths.TryFullPath( filePath );
 		_syncState = FileSyncStates.GetOrAdd( _canonicalPath, static _ => new FileSyncState() );
 		_syncState.Gate.Wait();
-		try
-		{
+		try {
 			Existed = File.Exists( filePath );
 			_values = Load( filePath, _errors, out bool writeProtected, out FileStamp diskStamp );
 			_unreadableFileProtected = writeProtected;
 			_lastDiskStamp = diskStamp;
 			_lastSyncEpoch = Volatile.Read( ref _syncState.WriteEpoch );
-		}
-		finally
-		{
+		} finally {
 			_syncState.Gate.Release();
 		}
 	}
@@ -125,33 +152,28 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 	public bool Existed { get; }
 	public bool IsWriteProtected => _unreadableFileProtected;
 
-	public IReadOnlyList<string> Errors
-	{
-		get
-		{
+	public IReadOnlyList<string> Errors {
+		get {
 			lock( _gate )
 				return [ .. _errors ];
 		}
 	}
 
 	public event Action<string>? ErrorOccurred;
+	public event Action<SettingsChangedEvent>? SettingsChanged;
 
 	public T? Get<T>( string key, T? defaultValue = default )
 	{
 		JsonElement value;
-		lock( _gate )
-		{
+		lock( _gate ) {
 			if( !_values.TryGetValue( key, out value ) || value.ValueKind == JsonValueKind.Null )
 				return defaultValue;
 		}
 		if( ResolveTypeInfo( typeof( T ) ) is not JsonTypeInfo<T> typeInfo )
 			return defaultValue;
-		try
-		{
+		try {
 			return JsonSerializer.Deserialize( value, typeInfo );
-		}
-		catch( Exception e ) when( e is JsonException or NotSupportedException or InvalidOperationException )
-		{
+		} catch( Exception e ) when( e is JsonException or NotSupportedException or InvalidOperationException ) {
 			return defaultValue;
 		}
 	}
@@ -161,7 +183,7 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		if( IsNullOrUndefined( value ) )
 			Remove( key );
 		else
-			CommitBatch( [ ( key, SerializeToJsonElement( value ) ) ] );
+			CommitBatch( [ (key, SerializeToJsonElement( value )) ] );
 	}
 
 	public void SetMany( IEnumerable<KeyValuePair<string, object?>> values )
@@ -178,31 +200,26 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 			return _values.ContainsKey( key );
 	}
 
-	public void Remove( string key ) => CommitBatch( [ ( key, null ) ] );
+	public void Remove( string key ) => CommitBatch( [ (key, null) ] );
 
 	/// <summary>Reloads all settings from disk, discarding stale cached values and synchronizing external edits.</summary>
 	public bool Reload()
 	{
 		string? errorToNotify = null;
 		bool ok = false;
+		string[]? reloadedKeys = null;
 		_syncState.Gate.Wait();
-		try
-		{
+		try {
 			using Mutex? crossProcessMutex = TryAcquireCrossProcessMutex( _canonicalPath, out bool mutexOwned, out Exception? lockTimeout );
-			if( lockTimeout is not null )
-			{
+			if( lockTimeout is not null ) {
 				errorToNotify = RecordError( $"Settings could not be reloaded from '{FilePath}': {lockTimeout.Message}", lockTimeout );
-			}
-			else
-			{
-				try
-				{
+			} else {
+				try {
 					FileStamp diskStamp = GetFileStamp( FilePath );
 					long syncEpoch = Volatile.Read( ref _syncState.WriteEpoch );
-					if( !File.Exists( FilePath ) )
-					{
-						lock( _gate )
-						{
+					if( !File.Exists( FilePath ) ) {
+						lock( _gate ) {
+							reloadedKeys = [ .. _values.Keys ];
 							_values.Clear();
 							_dirtyChanges.Clear();
 							_writtenVersion = _stateVersion;
@@ -212,14 +229,13 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 						_unreadableFileProtected = false;
 						Interlocked.Exchange( ref _unreadableErrorRecorded, 0 );
 						ok = true;
-					}
-					else
-					{
+					} else {
 						(Dictionary<string, JsonElement>? values, Exception? readError, bool isCorruptJson) = ReadJsonObject( FilePath );
-						if( values is not null )
-						{
-							lock( _gate )
-							{
+						if( values is not null ) {
+							lock( _gate ) {
+								HashSet<string> affected = new( _values.Keys, StringComparer.Ordinal );
+								affected.UnionWith( values.Keys );
+								reloadedKeys = [ .. affected ];
 								_values.Clear();
 								foreach( KeyValuePair<string, JsonElement> kv in values )
 									_values[ kv.Key ] = kv.Value;
@@ -231,33 +247,28 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 							_unreadableFileProtected = false;
 							Interlocked.Exchange( ref _unreadableErrorRecorded, 0 );
 							ok = true;
-						}
-						else
-						{
+						} else {
 							errorToNotify = RecordError(
 								$"Settings file '{FilePath}' could not be reloaded ({readError?.Message ?? "unreadable"}).",
 								readError );
-							if( isCorruptJson && !EnsureBackedUp( FilePath ) && File.Exists( FilePath ) )
-							{
+							if( isCorruptJson && !EnsureBackedUp( FilePath ) && File.Exists( FilePath ) ) {
 								_unreadableFileProtected = true;
 								HackLogger.Warn( "Settings", $"Protecting unreadable settings file '{FilePath}' from overwrite because no backup could be created." );
 							}
 						}
 					}
-				}
-				finally
-				{
+				} finally {
 					ReleaseMutexSafe( crossProcessMutex, mutexOwned );
 				}
 			}
-		}
-		finally
-		{
+		} finally {
 			_syncState.Gate.Release();
 		}
 
 		if( errorToNotify is not null )
 			ErrorOccurred?.Invoke( errorToNotify );
+		if( ok )
+			this.SettingsChanged?.Invoke( new SettingsChangedEvent( reloadedKeys ?? [], SettingsChangeKind.Reloaded ) );
 		return ok;
 	}
 
@@ -265,40 +276,47 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 	{
 		List<(string Key, JsonElement? Element)>? added = null;
 		long version = 0;
-		lock( _gate )
-		{
-			foreach( var (key, value) in values )
-			{
+		lock( _gate ) {
+			foreach( var (key, value) in values ) {
 				if( value is null || _values.ContainsKey( key ) || !TryToJsonElement( value, out JsonElement element ) )
 					continue;
 				_values[ key ] = element;
-				( added ??= [] ).Add( ( key, element ) );
+				( added ??= [] ).Add( (key, element) );
 			}
 			if( added is not null )
 				version = RecordDirtyLocked( added );
 		}
-		if( version > 0 )
+		if( version > 0 ) {
 			FlushSnapshot( version );
+			string[] changedKeys = [ .. added!.Select( static item => item.Key ) ];
+			this.SettingsChanged?.Invoke( new SettingsChangedEvent( changedKeys, SettingsChangeKind.Updated ) );
+		}
 		return added?.Count ?? 0;
 	}
 
 	private void CommitBatch( List<(string Key, JsonElement? Element)> updates )
 	{
 		long version = 0;
-		lock( _gate )
-		{
-			if( ApplyBatchUpdatesLocked( updates ) )
+		List<string>? changedKeys = null;
+		bool allRemoved = true;
+		lock( _gate ) {
+			if( this.ApplyBatchUpdatesLocked( updates, out changedKeys, out allRemoved ) )
 				version = RecordDirtyLocked( updates );
 		}
-		if( version > 0 )
+		if( version > 0 ) {
 			FlushSnapshot( version );
+			if( changedKeys is { Count: > 0 } ) {
+				SettingsChangeKind kind = allRemoved ? SettingsChangeKind.Removed : SettingsChangeKind.Updated;
+				this.SettingsChanged?.Invoke( new SettingsChangedEvent( changedKeys, kind ) );
+			}
+		}
 	}
 
 	private long RecordDirtyLocked( List<(string Key, JsonElement? Element)> updates )
 	{
 		long version = ++_stateVersion;
 		foreach( var (k, el) in updates )
-			_dirtyChanges[ k ] = ( el, version );
+			_dirtyChanges[ k ] = (el, version);
 		return version;
 	}
 
@@ -314,8 +332,7 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 			return builtIn;
 		if( ResolveFrom( _additionalTypeInfoResolver, type ) is { } perInstance )
 			return perInstance;
-		foreach( IJsonTypeInfoResolver extra in Volatile.Read( ref _registeredResolvers ) )
-		{
+		foreach( IJsonTypeInfoResolver extra in Volatile.Read( ref _registeredResolvers ) ) {
 			if( ResolveFrom( extra, type ) is { } resolved )
 				return resolved;
 		}
@@ -323,11 +340,13 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 	}
 
 	private static JsonTypeInfo? ResolveFrom( IJsonTypeInfoResolver? resolver, Type type )
-		=> resolver is null
+	{
+		return resolver is null
 			? null
 			: resolver.GetTypeInfo(
 				type,
-				resolver is JsonSerializerContext ctx ? ctx.Options : AppSettingsJsonContext.Default.Options );
+				resolver is JsonSerializerContext ctx ? ctx.Options : Volatile.Read( ref s_fallbackResolverOptions ) );
+	}
 
 	private static bool IsNullOrUndefined<T>( [NotNullWhen( false )] T value )
 		=> value is null || ( value is JsonElement je && je.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined );
@@ -344,33 +363,35 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 	private List<(string Key, JsonElement? Element)> PrepareBatchUpdates( IEnumerable<KeyValuePair<string, object?>> values )
 	{
 		List<(string Key, JsonElement? Element)> updates = [];
-		foreach( var (key, value) in values )
-		{
-			if( IsNullOrUndefined( value ) )
-			{
-				updates.Add( ( key, null ) );
+		foreach( var (key, value) in values ) {
+			if( IsNullOrUndefined( value ) ) {
+				updates.Add( (key, null) );
 				continue;
 			}
 			if( !TryToJsonElement( value, out JsonElement element ) )
 				throw new NotSupportedException( $"Settings type '{value.GetType().Name}' is not supported without reflection." );
-			updates.Add( ( key, element ) );
+			updates.Add( (key, element) );
 		}
 		return updates;
 	}
 
-	private bool ApplyBatchUpdatesLocked( List<(string Key, JsonElement? Element)> updates )
+	private bool ApplyBatchUpdatesLocked(
+		List<(string Key, JsonElement? Element)> updates,
+		out List<string>? changedKeys,
+		out bool allRemoved )
 	{
 		bool changed = false;
-		foreach( var (key, element) in updates )
-		{
-			if( element is { } value )
-			{
-				_values[ key ] = value;
+		changedKeys = null;
+		allRemoved = true;
+		foreach( (string key, JsonElement? element) in updates ) {
+			if( element is { } value ) {
+				this._values[ key ] = value;
 				changed = true;
-			}
-			else if( _values.Remove( key ) )
-			{
+				allRemoved = false;
+				( changedKeys ??= [] ).Add( key );
+			} else if( this._values.Remove( key ) ) {
 				changed = true;
+				( changedKeys ??= [] ).Add( key );
 			}
 		}
 		return changed;
@@ -378,18 +399,15 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 
 	private bool TryToJsonElement( object value, out JsonElement element )
 	{
-		if( value is JsonElement je )
-		{
+		if( value is JsonElement je ) {
 			element = je.ValueKind == JsonValueKind.Undefined ? default : je.Clone();
 			return je.ValueKind != JsonValueKind.Undefined;
 		}
-		if( ( value is float f && !float.IsFinite( f ) ) || ( value is double d && !double.IsFinite( d ) ) )
-		{
+		if( ( value is float f && !float.IsFinite( f ) ) || ( value is double d && !double.IsFinite( d ) ) ) {
 			element = default;
 			return false;
 		}
-		if( ResolveTypeInfo( value.GetType() ) is { } typeInfo )
-		{
+		if( ResolveTypeInfo( value.GetType() ) is { } typeInfo ) {
 			element = JsonSerializer.SerializeToElement( value, typeInfo );
 			return true;
 		}
@@ -402,8 +420,7 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 	{
 		writeProtected = false;
 		diskStamp = GetFileStamp( filePath );
-		if( File.Exists( filePath ) )
-		{
+		if( File.Exists( filePath ) ) {
 			var (values, error, _) = ReadJsonObject( filePath );
 			if( values is not null )
 				return values;
@@ -411,8 +428,7 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 			string msg = $"Settings file '{filePath}' could not be read ({error!.Message}); starting with defaults.";
 			errors.Add( msg );
 			HackLogger.Warn( "Settings", msg, error );
-			if( !EnsureBackedUp( filePath ) && File.Exists( filePath ) )
-			{
+			if( !EnsureBackedUp( filePath ) && File.Exists( filePath ) ) {
 				writeProtected = true;
 				HackLogger.Warn( "Settings", $"Protecting unreadable settings file '{filePath}' from overwrite because no backup could be created." );
 			}
@@ -426,13 +442,10 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 
 	private static FileStamp GetFileStamp( string filePath )
 	{
-		try
-		{
+		try {
 			FileInfo info = new( filePath );
 			return info.Exists ? new FileStamp( true, info.Length, info.LastWriteTimeUtc.Ticks ) : default;
-		}
-		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
-		{
+		} catch( Exception e ) when( e is IOException or UnauthorizedAccessException ) {
 			return default;
 		}
 	}
@@ -440,22 +453,17 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 	private static (Dictionary<string, JsonElement>? Values, Exception? Error, bool IsCorruptJson) ReadJsonObject(
 		string filePath )
 	{
-		try
-		{
+		try {
 			using FileStream stream = File.OpenRead( filePath );
 			using JsonDocument doc = JsonDocument.Parse( stream );
 			if( doc.RootElement.ValueKind != JsonValueKind.Object )
 				throw new JsonException( $"Expected JSON object root, found {doc.RootElement.ValueKind}." );
 
-			return ( JsonObjectCloner.CloneObjectProperties( doc.RootElement ), null, false );
-		}
-		catch( JsonException e )
-		{
-			return ( null, e, true );
-		}
-		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
-		{
-			return ( null, e, false );
+			return (JsonObjectCloner.CloneObjectProperties( doc.RootElement ), null, false);
+		} catch( JsonException e ) {
+			return (null, e, true);
+		} catch( Exception e ) when( e is IOException or UnauthorizedAccessException ) {
+			return (null, e, false);
 		}
 	}
 
@@ -464,17 +472,15 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		string[] keys = [ .. _values.Keys ];
 		Array.Sort( keys, StringComparer.Ordinal );
 		using MemoryStream memory = new( Math.Max( 256, keys.Length * 48 ) );
-		using( Utf8JsonWriter writer = new( memory, IndentedWriterOptions ) )
-		{
+		using( Utf8JsonWriter writer = new( memory, IndentedWriterOptions ) ) {
 			writer.WriteStartObject();
-			foreach( string k in keys )
-			{
+			foreach( string k in keys ) {
 				writer.WritePropertyName( k );
 				_values[ k ].WriteTo( writer );
 			}
 			writer.WriteEndObject();
 		}
-		return ( _stateVersion, memory.ToArray() );
+		return (_stateVersion, memory.ToArray());
 	}
 
 	private static Mutex? TryAcquireCrossProcessMutex( string canonicalPath, out bool owned, out Exception? timeoutError )
@@ -482,30 +488,23 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 		owned = false;
 		timeoutError = null;
 		Mutex? mutex = null;
-		try
-		{
+		try {
 			string normalized = OperatingSystem.IsWindows() ? canonicalPath.ToUpperInvariant() : canonicalPath;
 			string hash = Convert.ToHexString( SHA256.HashData( Encoding.UTF8.GetBytes( normalized ) ) );
 			string mutexName = OperatingSystem.IsWindows() ? $"Local\\HackPDM_Settings_{hash}" : $"HackPDM_Settings_{hash}";
 			mutex = new Mutex( initiallyOwned: false, name: mutexName );
-			try
-			{
+			try {
 				owned = mutex.WaitOne( TimeSpan.FromSeconds( 30 ) );
-			}
-			catch( AbandonedMutexException )
-			{
+			} catch( AbandonedMutexException ) {
 				owned = true;
 			}
-			if( !owned )
-			{
+			if( !owned ) {
 				timeoutError = new TimeoutException( $"Timed out waiting for cross-process lock on settings file '{canonicalPath}'." );
 				mutex.Dispose();
 				return null;
 			}
 			return mutex;
-		}
-		catch( Exception e ) when( e is UnauthorizedAccessException or IOException or PlatformNotSupportedException )
-		{
+		} catch( Exception e ) when( e is UnauthorizedAccessException or IOException or PlatformNotSupportedException ) {
 			mutex?.Dispose();
 			owned = false;
 			HackLogger.Warn(
@@ -519,8 +518,7 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 	private string? WriteSnapshot( long version )
 	{
 		_syncState.Gate.Wait();
-		try
-		{
+		try {
 			if( _writtenVersion >= version )
 				return null;
 			if( _unreadableFileProtected && File.Exists( FilePath ) )
@@ -529,33 +527,27 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 			using Mutex? crossProcessMutex = TryAcquireCrossProcessMutex( _canonicalPath, out bool mutexOwned, out Exception? lockTimeout );
 			if( lockTimeout is not null )
 				return RecordWriteError( lockTimeout );
-			try
-			{
+			try {
 				if( SyncExternalChanges() is { } syncError )
 					return syncError;
 
 				long snapVersion;
 				byte[] payload;
 				lock( _gate )
-					( snapVersion, payload ) = SnapshotCurrentLocked();
+					(snapVersion, payload) = SnapshotCurrentLocked();
 
 				string? error = WritePayloadSync( payload );
-				if( error is null )
-				{
+				if( error is null ) {
 					_lastDiskStamp = GetFileStamp( FilePath );
 					_lastSyncEpoch = Interlocked.Increment( ref _syncState.WriteEpoch );
 					_writtenVersion = snapVersion;
 					ClearFlushedDirty( snapVersion );
 				}
 				return error;
-			}
-			finally
-			{
+			} finally {
 				ReleaseMutexSafe( crossProcessMutex, mutexOwned );
 			}
-		}
-		finally
-		{
+		} finally {
 			_syncState.Gate.Release();
 		}
 	}
@@ -568,15 +560,13 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 			return null;
 
 		var (externalValues, readError, isCorruptJson) = ReadJsonObject( FilePath );
-		if( externalValues is not null )
-		{
+		if( externalValues is not null ) {
 			MergeExternalLocked( externalValues );
 			return null;
 		}
 		if( !isCorruptJson && readError is not null )
 			return RecordWriteError( readError );
-		if( isCorruptJson && !EnsureBackedUp( FilePath ) )
-		{
+		if( isCorruptJson && !EnsureBackedUp( FilePath ) ) {
 			_unreadableFileProtected = true;
 			return RecordUnreadableProtectionError();
 		}
@@ -585,13 +575,11 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 
 	private void MergeExternalLocked( Dictionary<string, JsonElement> externalValues )
 	{
-		lock( _gate )
-		{
+		lock( _gate ) {
 			_values.Clear();
 			foreach( var (k, el) in externalValues )
 				_values[ k ] = el;
-			foreach( var (k, dirty) in _dirtyChanges )
-			{
+			foreach( var (k, dirty) in _dirtyChanges ) {
 				if( dirty.Element is { } el )
 					_values[ k ] = el;
 				else
@@ -602,8 +590,7 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 
 	private void ClearFlushedDirty( long snapVersion )
 	{
-		lock( _gate )
-		{
+		lock( _gate ) {
 			foreach( string k in _dirtyChanges.Where( kv => kv.Value.Version <= snapVersion ).Select( kv => kv.Key ).ToArray() )
 				_dirtyChanges.Remove( k );
 		}
@@ -613,12 +600,9 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 	{
 		if( mutex is null || !owned )
 			return;
-		try
-		{
+		try {
 			mutex.ReleaseMutex();
-		}
-		catch( ApplicationException )
-		{
+		} catch( ApplicationException ) {
 		}
 	}
 
@@ -629,13 +613,10 @@ public sealed class JsonFileSettingsProvider : ISettingsProvider
 
 	private string? WritePayloadSync( byte[] payload )
 	{
-		try
-		{
+		try {
 			AtomicFileStore.WriteAtomic( FilePath, payload, flushToDisk: true );
 			return null;
-		}
-		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
-		{
+		} catch( Exception e ) when( e is IOException or UnauthorizedAccessException ) {
 			return RecordWriteError( e );
 		}
 	}

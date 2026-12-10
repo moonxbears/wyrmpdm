@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 using HackPDM.Core.Contracts;
 using HackPDM.Core.Primitives;
 
@@ -84,6 +86,7 @@ public interface IPdmEventStream
 {
 	IAsyncEnumerable<PdmDomainEvent> SubscribeAsync( PdmEventFilter filter, CancellationToken ct = default );
 	IReadOnlyList<PdmDomainEvent> GetSince( long afterSequence, int max = 200, PdmDomainEventKind? kind = null );
+	PdmDomainEvent PublishCustom( string eventType, string? payloadJson = null, string? message = null );
 }
 
 public sealed record PdmExecutionPolicy(
@@ -106,9 +109,32 @@ public sealed record PdmCallContext(
 	string Transport,
 	PdmExecutionPolicy? NarrowedPolicy = null );
 
+/// <summary>Composable policy rule evaluated monotonically alongside non-removable Core safety checks.</summary>
+public interface IPdmPolicyEvaluator
+{
+	string PolicyId { get; }
+	int Priority { get; }
+	PdmResult Evaluate( OperationDescriptor operation, PdmCallContext call, IPdmSessionContext session, object? command );
+}
+
+/// <summary>Ordered registry of <see cref="IPdmPolicyEvaluator"/> instances where Core safety is non-removable.</summary>
+public interface IPdmPolicyEvaluatorRegistry
+{
+	void Add( IPdmPolicyEvaluator evaluator );
+	void Replace( string policyId, IPdmPolicyEvaluator replacement );
+	bool Remove( string policyId );
+	bool TryGet( string policyId, [MaybeNullWhen( false )] out IPdmPolicyEvaluator evaluator );
+	IReadOnlyList<IPdmPolicyEvaluator> GetAll();
+}
+
 public interface IPdmPolicyGate
 {
 	PdmResult Authorize( OperationDescriptor operation, PdmCallContext call, IPdmSessionContext session );
+
+	PdmResult Authorize( OperationDescriptor operation, PdmCallContext call, IPdmSessionContext session, object? command )
+	{
+		return this.Authorize( operation, call, session );
+	}
 }
 
 public enum LocalChangeKind

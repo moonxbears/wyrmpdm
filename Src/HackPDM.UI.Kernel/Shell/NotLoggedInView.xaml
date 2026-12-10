@@ -6,8 +6,9 @@
 	xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
 	xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
 	mc:Ignorable="d">
-	<Grid Padding="24" Background="{ThemeResource BackgroundBrush}">
+	<Grid x:Name="SessionGateRoot" Padding="24" Background="{ThemeResource BackgroundBrush}">
 		<StackPanel
+			x:Name="DefaultGateContent"
 			MaxWidth="640"
 			HorizontalAlignment="Center"
 			VerticalAlignment="Center"
@@ -27,16 +28,11 @@
 				Text="Configure your Odoo server and local folder settings, then sign in through Profile Manager."
 				TextAlignment="Center"
 				TextWrapping="Wrap" />
-			<StackPanel HorizontalAlignment="Center" Orientation="Horizontal" Spacing="12">
-				<Button
-					Click="OpenProfile_Click"
-					Content="Open Profile Manager"
-					Style="{StaticResource FilledButtonStyle}" />
-				<Button
-					Click="OpenConfig_Click"
-					Content="Open Configurations"
-					Style="{StaticResource OutlinedButtonStyle}" />
-			</StackPanel>
+			<StackPanel
+				x:Name="SessionGateActionsPanel"
+				HorizontalAlignment="Center"
+				Orientation="Horizontal"
+				Spacing="12" />
 		</StackPanel>
 	</Grid>
 </Page>

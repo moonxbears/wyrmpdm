@@ -1,5 +1,6 @@
 #if !WINDOWS
 using System;
+using System.Threading;
 
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
@@ -14,42 +15,30 @@ public sealed class Program
 	[STAThread]
 	public static void Main( string[] args )
 	{
-		try
-		{
+		try {
 			ConfigureX11Renderer();
 			UnoPlatformHostBuilder.Create()
-				.App( () => new HackApp() )
+				.App( static () => new HackApp() )
 				.UseX11()
 				.UseLinuxFrameBuffer()
 				.UseMacOS()
 				.UseWin32()
 				.Build()
 				.Run();
-		}
-		catch( Exception ex )
-		{
-			try
-			{
+		} catch( Exception ex ) {
+			try {
 				HackLogger.WriteCrashDump( "Program.Main", ex, ClientUpdate.CurrentText );
 				HackLogger.Critical( "App", $"Unhandled exception in desktop host: {ex.Message}", ex );
 				HackLogger.FlushAsync().Wait( TimeSpan.FromSeconds( 1 ) );
+			} catch {
 			}
-			catch { }
-			try
-			{
-				HackAppHost.DisposeLocalFilesIfCreated();
-			}
-			catch { }
+			HackAppHost.ShutdownOnCrash();
 			Environment.Exit( 1 );
-		}
-		finally
-		{
-			try
-			{
-				HackAppHost.DisposeLocalFilesIfCreated();
-				HackLogger.FlushAsync().Wait( TimeSpan.FromSeconds( 1 ) );
+		} finally {
+			try {
+				HackAppHost.ShutdownAsync( CancellationToken.None ).Wait( TimeSpan.FromSeconds( 4 ) );
+			} catch {
 			}
-			catch { }
 		}
 	}
 

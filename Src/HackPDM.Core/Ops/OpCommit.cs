@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 
+using HackPDM.Core.Application;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Contracts;
 using HackPDM.Core.Odoo;
@@ -10,7 +11,50 @@ using HackPDM.Core.SolidWorks.Format;
 
 namespace HackPDM.Core.Ops;
 
-/// <summary>Structured per-item outcome returned by <see cref="OpCommit.RunDetailedAsync"/>.</summary>
+/// <summary>Typed request executed by <see cref="OpCommit"/>.</summary>
+internal sealed record OpCommitRequest(
+	IReadOnlyList<string> LocalPaths,
+	bool SkipBrokenDependencies = false,
+	bool IgnoreReadErrors = false,
+	string? Comment = null,
+	IDocumentParserRegistry? DocumentParsers = null );
+
+/// <summary>Prepared commit state carried across Prep, Execute, Finish, and Rollback phases.</summary>
+internal sealed class OpCommitPlan(
+	SwReferenceResolver sharedResolver,
+	IDocumentParserRegistry documentParsers,
+	IReadOnlyList<string> sandboxedRoots,
+	HackFile[] collectedFiles,
+	List<PdmItemError> scanErrors,
+	bool ignoreReadErrors,
+	string? comment,
+	OpCommitOutcome? shortCircuitOutcome = null )
+{
+	public SwReferenceResolver SharedResolver { get; } = sharedResolver;
+	public IDocumentParserRegistry DocumentParsers { get; } = documentParsers;
+	public IReadOnlyList<string> SandboxedRoots { get; } = sandboxedRoots;
+	public HackFile[] CollectedFiles { get; } = collectedFiles;
+	public List<PdmItemError> ScanErrors { get; } = scanErrors;
+	public bool IgnoreReadErrors { get; } = ignoreReadErrors;
+	public string? Comment { get; } = comment;
+	public OpCommitOutcome? ShortCircuitOutcome { get; } = shortCircuitOutcome;
+	public HpPDMCommit? ActiveCommit { get; set; }
+	public bool Committed { get; set; }
+	public bool Cleared { get; set; }
+}
+
+/// <summary>Intermediate server execution result finalized by <see cref="OpCommit.FinishAsync"/>.</summary>
+internal sealed record OpCommitExecution(
+	OpCommitPlan Plan,
+	OpCommitOutcome? EarlyOutcome,
+	(HackFile File, bool InOdoo)[] Staged,
+	HpEntry[] Unchanged,
+	List<int> ExistingEntryIds,
+	ConcurrentBag<int> StagedEntryIds,
+	ConcurrentBag<int> StagedVersionIds,
+	List<PdmItemError> AllErrors );
+
+/// <summary>Structured per-item outcome returned by <see cref="OpCommit"/>.</summary>
 internal sealed record OpCommitOutcome(
 	IReadOnlyList<int> CommittedEntryIds,
 	IReadOnlyList<int> CreatedVersionIds,
@@ -19,8 +63,10 @@ internal sealed record OpCommitOutcome(
 	bool CompletedWithoutErrors );
 
 /// <summary>Filters commit candidates, stages missing server directories atomically, stages records, and commits atomically.</summary>
-internal static class OpCommit
+internal sealed class OpCommit : IOp<OpCommitRequest, OpCommitPlan, OpCommitExecution, OpCommitOutcome>
 {
+	public static OpCommit Instance { get; } = new();
+
 	private const int LookupChunkSize = 50;
 	private const int VersionChunkSize = 200;
 	private static readonly string[] EntryLookupFields =
@@ -42,23 +88,10 @@ internal static class OpCommit
 		Dictionary<string, HpEntry> RemoteByServerName,
 		List<PdmItemError> ItemErrors );
 
-	private sealed class NoOpReporter : IOperationReporter
+	public static string[] DirectorySegments( HackFile hack )
 	{
-		public static readonly NoOpReporter Instance = new();
-		public void Log( StatusMessage status, string message ) { }
-		public void ShowWindow() { }
-		public CancellationTokenSource BeginOperation() => new();
-		public void Cancel() { }
-		public void SetTotal( int total ) { }
-		public void Advance( int processed, int skipped = 0 ) { }
-		public void SetProcessed( int processed ) { }
-		public void AddDownloadedBytes( long bytes ) { }
-		public void AddUploadedBytes( long bytes ) { }
-		public void Complete() { }
-		public Task NotifyAsync( string message, string caption = "Status" ) => Task.CompletedTask;
+		return PdmPathHelpers.DirectorySegments( hack );
 	}
-
-	public static string[] DirectorySegments( HackFile hack ) => PdmPathHelpers.DirectorySegments( hack );
 
 	public static async Task<HpDirectory?> CreateDirectoriesAsync( HackFile? hack, CancellationToken token = default )
 	{
@@ -69,191 +102,115 @@ internal static class OpCommit
 			?? throw new InvalidOperationException( $"{HpDirectory.ModelName} didn't create any records" );
 	}
 
-	internal static async Task<OpCommitOutcome> RunDetailedAsync(
-		IReadOnlyList<string> localPaths,
-		bool skipBrokenDependencies = false,
-		bool ignoreReadErrors = false,
-		string? comment = null,
-		IOperationReporter? reporter = null,
-		CancellationToken token = default )
+	public async ValueTask<OpCommitPlan> PrepAsync( OpCommitRequest request, OpContext context )
 	{
-		ArgumentNullException.ThrowIfNull( localPaths );
-		token.ThrowIfCancellationRequested();
+		ArgumentNullException.ThrowIfNull( request );
+		ArgumentNullException.ThrowIfNull( context );
+		context.Token.ThrowIfCancellationRequested();
 
-		IOperationReporter effectiveReporter = reporter ?? NoOpReporter.Instance;
-		OpContext context = new(
-			effectiveReporter,
-			effectiveReporter.Log,
-			localFiles: null,
-			operationLock: null,
-			pause: effectiveReporter.PauseController,
-			token: token );
-
-		if( localPaths.Count == 0 )
-			return new OpCommitOutcome( [], [], 0, [], CompletedWithoutErrors: true );
-
+		IDocumentParserRegistry parsers = request.DocumentParsers ?? DocumentParserRegistry.Default;
 		SwReferenceResolver sharedResolver = new( HackDefaults.Instance?.PwaPathAbsolute );
 		sharedResolver.InvalidateIndex();
-		try
-		{
-			bool mayContainSw = localPaths.Any( static p =>
-				!string.IsNullOrWhiteSpace( p ) && ( Directory.Exists( p ) || SwDocumentTypes.IsSolidWorks( p ) ) );
-			IReadOnlyList<string> sandboxedRoots = mayContainSw
-				? await DependencyScanner.FetchSandboxedDirectoryPathsAsync( token ).ConfigureAwait( false )
-				: [];
-			Func<string, bool>? isSandboxed = DependencyScanner.BuildSandboxPredicate( sandboxedRoots );
 
-			HashSet<HackFile> collected = [];
-			List<BrokenDependency> brokenDeps = [];
-			List<PdmItemError> scanErrors = [];
+		if( request.LocalPaths.Count == 0 ) {
+			return new OpCommitPlan(
+				sharedResolver, parsers, [], [], [], request.IgnoreReadErrors, request.Comment,
+				new OpCommitOutcome( [], [], 0, [], CompletedWithoutErrors: true ) );
+		}
 
-			foreach( string rawPath in localPaths )
-			{
-				token.ThrowIfCancellationRequested();
-				if( string.IsNullOrWhiteSpace( rawPath ) )
-					continue;
-				if( !PwaPaths.IsInside( rawPath ) )
-				{
-					string msg = $"Path '{rawPath}' is outside the local workspace.";
-					context.Log( StatusMessage.ERROR, msg );
-					scanErrors.Add( new PdmItemError( rawPath, PdmErrorCode.ValidationFailed, msg, Path.GetFileName( rawPath ) ) );
-					continue;
-				}
-				if( Directory.Exists( rawPath ) )
-				{
-					(List<HackFile> folderFiles, List<BrokenDependency> folderBroken) =
-						DependencyScanner.ScanFolder( rawPath, sharedResolver, isSandboxed, token );
-					foreach( HackFile f in folderFiles )
-						collected.Add( f );
-					brokenDeps.AddRange( folderBroken );
-				}
-				else if( HackFile.GetFromPath( rawPath, computeChecksum: false ) is { Exists: true } hf )
-				{
-					if( EntryStatusResolver.IsFilteredName( hf.Name ) )
-						continue;
-					if( SwDocumentTypes.IsSolidWorks( hf.FullPath ) )
-					{
-						(bool ok, List<HackFile> depFiles, List<BrokenDependency> depBroken) =
-							DependencyScanner.ScanSingle( hf, sharedResolver, isSandboxed, token );
-						if( ok )
-						{
-							foreach( HackFile f in depFiles )
-								collected.Add( f );
-						}
-						else
-						{
-							brokenDeps.AddRange( depBroken );
-						}
-					}
-					else
-					{
-						collected.Add( hf );
-					}
-				}
-				else
-				{
-					string msg = $"Local path '{rawPath}' does not exist.";
-					context.Log( StatusMessage.ERROR, msg );
-					scanErrors.Add( new PdmItemError( rawPath, PdmErrorCode.NotFound, msg, Path.GetFileName( rawPath ) ) );
-				}
+		bool mayContainParsable = request.LocalPaths.Any( p =>
+			!string.IsNullOrWhiteSpace( p ) && ( Directory.Exists( p ) || DependencyScanner.IsParsable( p, parsers ) ) );
+		IReadOnlyList<string> sandboxedRoots = mayContainParsable
+			? await DependencyScanner.FetchSandboxedDirectoryPathsAsync( context.Token ).ConfigureAwait( false )
+			: [];
+		Func<string, bool>? isSandboxed = DependencyScanner.BuildSandboxPredicate( sandboxedRoots );
+
+		HashSet<HackFile> collected = [];
+		List<BrokenDependency> brokenDeps = [];
+		List<PdmItemError> scanErrors = [];
+
+		foreach( string rawPath in request.LocalPaths ) {
+			context.Token.ThrowIfCancellationRequested();
+			if( string.IsNullOrWhiteSpace( rawPath ) )
+				continue;
+			if( !PwaPaths.IsInside( rawPath ) ) {
+				string msg = $"Path '{rawPath}' is outside the local workspace.";
+				context.Log( StatusMessage.ERROR, msg );
+				scanErrors.Add( new PdmItemError( rawPath, PdmErrorCode.ValidationFailed, msg, Path.GetFileName( rawPath ) ) );
+				continue;
 			}
-
-			if( brokenDeps.Count > 0 )
-			{
-				if( !skipBrokenDependencies )
-				{
-					foreach( BrokenDependency b in brokenDeps )
-					{
-						string msg = DependencyScanner.FormatBrokenDependencyMessage( b );
-						context.Log( StatusMessage.ERROR, msg );
-						scanErrors.Add( new PdmItemError(
-							b.FullPath ?? "",
-							PdmErrorCode.ValidationFailed,
-							msg,
-							Path.GetFileName( b.FullPath ) ) );
+			if( Directory.Exists( rawPath ) ) {
+				(List<HackFile> folderFiles, List<BrokenDependency> folderBroken) =
+					DependencyScanner.ScanFolder( rawPath, sharedResolver, isSandboxed, context.Token, parsers );
+				foreach( HackFile f in folderFiles )
+					collected.Add( f );
+				brokenDeps.AddRange( folderBroken );
+			} else if( HackFile.GetFromPath( rawPath, computeChecksum: false ) is { Exists: true } hf ) {
+				if( EntryStatusResolver.IsFilteredName( hf.Name ) )
+					continue;
+				if( DependencyScanner.IsParsable( hf.FullPath, parsers ) ) {
+					(bool ok, List<HackFile> depFiles, List<BrokenDependency> depBroken) =
+						DependencyScanner.ScanSingle( hf, sharedResolver, isSandboxed, context.Token, parsers );
+					if( ok ) {
+						foreach( HackFile f in depFiles )
+							collected.Add( f );
+					} else {
+						brokenDeps.AddRange( depBroken );
 					}
-					return new OpCommitOutcome( [], [], scanErrors.Count, scanErrors, CompletedWithoutErrors: false );
+				} else {
+					collected.Add( hf );
 				}
+			} else {
+				string msg = $"Local path '{rawPath}' does not exist.";
+				context.Log( StatusMessage.ERROR, msg );
+				scanErrors.Add( new PdmItemError( rawPath, PdmErrorCode.NotFound, msg, Path.GetFileName( rawPath ) ) );
+			}
+		}
 
-				foreach( BrokenDependency b in brokenDeps )
-				{
+		if( brokenDeps.Count > 0 ) {
+			if( !request.SkipBrokenDependencies ) {
+				foreach( BrokenDependency b in brokenDeps ) {
 					string msg = DependencyScanner.FormatBrokenDependencyMessage( b );
-					context.Log( StatusMessage.WARNING, $"Skipping parent assembly with broken dependency: {msg}" );
+					context.Log( StatusMessage.ERROR, msg );
+					scanErrors.Add( new PdmItemError(
+						b.FullPath ?? "",
+						PdmErrorCode.ValidationFailed,
+						msg,
+						Path.GetFileName( b.FullPath ) ) );
 				}
+				return new OpCommitPlan(
+					sharedResolver, parsers, sandboxedRoots, [], scanErrors, request.IgnoreReadErrors, request.Comment,
+					new OpCommitOutcome( [], [], scanErrors.Count, scanErrors, CompletedWithoutErrors: false ) );
 			}
 
-			if( collected.Count == 0 )
-				return new OpCommitOutcome( [], [], scanErrors.Count, scanErrors, CompletedWithoutErrors: scanErrors.Count == 0 );
+			foreach( BrokenDependency b in brokenDeps ) {
+				string msg = DependencyScanner.FormatBrokenDependencyMessage( b );
+				context.Log( StatusMessage.WARNING, $"Skipping parent assembly with broken dependency: {msg}" );
+			}
+		}
 
-			(OpCommitOutcome outcome, bool _) = await RunWorkflowCoreAsync(
-				[ .. collected ], context, ignoreReadErrors, comment, sharedResolver, sandboxedRoots, scanErrors )
-				.ConfigureAwait( false );
-			return outcome;
+		if( collected.Count == 0 ) {
+			return new OpCommitPlan(
+				sharedResolver, parsers, sandboxedRoots, [], scanErrors, request.IgnoreReadErrors, request.Comment,
+				new OpCommitOutcome( [], [], scanErrors.Count, scanErrors, CompletedWithoutErrors: scanErrors.Count == 0 ) );
 		}
-		finally
-		{
-			sharedResolver.InvalidateIndex();
-		}
+
+		return new OpCommitPlan(
+			sharedResolver, parsers, sandboxedRoots, [ .. collected ], scanErrors, request.IgnoreReadErrors, request.Comment );
 	}
 
-	internal static async Task<OpCommitOutcome> RunWorkflowDetailedAsync(
-		IReadOnlyList<HackFile> files, OpContext context,
-		bool ignoreReadErrors = false, string? comment = null )
+	public async Task<OpCommitExecution> ExecuteAsync( OpCommitPlan plan, OpContext context )
 	{
-		SwReferenceResolver sharedResolver = new( HackDefaults.Instance?.PwaPathAbsolute );
-		sharedResolver.InvalidateIndex();
-		try
-		{
-			bool hasSw = files.Any( static f => SwDocumentTypes.IsSolidWorks( f.FullPath ) || SwDocumentTypes.IsSolidWorksExtension( f.TypeExt ) );
-			IReadOnlyList<string> sandboxedRoots = hasSw
-				? await DependencyScanner.FetchSandboxedDirectoryPathsAsync( context.Token ).ConfigureAwait( false )
-				: [];
-			(OpCommitOutcome outcome, bool _) = await RunWorkflowCoreAsync(
-				files, context, ignoreReadErrors, comment, sharedResolver, sandboxedRoots, initialErrors: null )
-				.ConfigureAwait( false );
-			return outcome;
-		}
-		finally
-		{
-			sharedResolver.InvalidateIndex();
-		}
-	}
+		ArgumentNullException.ThrowIfNull( plan );
+		ArgumentNullException.ThrowIfNull( context );
 
-	internal static async Task<bool> RunWorkflowAsync(
-		IReadOnlyList<HackFile> files, OpContext context,
-		bool ignoreReadErrors = false, string? comment = null )
-	{
-		SwReferenceResolver sharedResolver = new( HackDefaults.Instance?.PwaPathAbsolute );
-		sharedResolver.InvalidateIndex();
-		try
-		{
-			bool hasSw = files.Any( static f => SwDocumentTypes.IsSolidWorks( f.FullPath ) || SwDocumentTypes.IsSolidWorksExtension( f.TypeExt ) );
-			IReadOnlyList<string> sandboxedRoots = hasSw
-				? await DependencyScanner.FetchSandboxedDirectoryPathsAsync( context.Token ).ConfigureAwait( false )
-				: [];
-			(OpCommitOutcome _, bool succeeded) = await RunWorkflowCoreAsync(
-				files, context, ignoreReadErrors, comment, sharedResolver, sandboxedRoots, initialErrors: null )
-				.ConfigureAwait( false );
-			return succeeded;
+		if( plan.ShortCircuitOutcome is { } shortCircuit ) {
+			return new OpCommitExecution( plan, shortCircuit, [], [], [], [], [], plan.ScanErrors );
 		}
-		finally
-		{
-			sharedResolver.InvalidateIndex();
-		}
-	}
 
-	private static async Task<(OpCommitOutcome Outcome, bool WorkflowSucceeded)> RunWorkflowCoreAsync(
-		IReadOnlyList<HackFile> files,
-		OpContext context,
-		bool ignoreReadErrors,
-		string? comment,
-		SwReferenceResolver sharedResolver,
-		IReadOnlyList<string> sandboxedRoots,
-		List<PdmItemError>? initialErrors )
-	{
-		List<PdmItemError> allErrors = initialErrors is { Count: > 0 } ? [ .. initialErrors ] : [];
+		List<PdmItemError> allErrors = plan.ScanErrors.Count > 0 ? [ .. plan.ScanErrors ] : [];
 
-		async Task<(OpCommitOutcome, bool)> FailAsync(
+		async Task<OpCommitExecution> FailExecutionAsync(
 			string notifyMessage, string? logMessage = null, PdmErrorCode code = PdmErrorCode.UpstreamError )
 		{
 			if( logMessage is not null )
@@ -261,12 +218,13 @@ internal static class OpCommit
 			if( allErrors.Count == 0 )
 				allErrors.Add( new PdmItemError( "", code, logMessage ?? notifyMessage ) );
 			await context.Reporter.NotifyAsync( notifyMessage, "Commit Files" ).ConfigureAwait( false );
-			return ( new OpCommitOutcome( [], [], allErrors.Count, allErrors, CompletedWithoutErrors: false ), false );
+			OpCommitOutcome failOutcome = new( [], [], allErrors.Count, allErrors, CompletedWithoutErrors: false );
+			return new OpCommitExecution( plan, failOutcome, [], [], [], [], [], allErrors );
 		}
 
 		await context.WaitIfPausedAsync().ConfigureAwait( false );
 		SegmentCommitResult segmented = await SegmentCommitFilesDetailedAsync(
-			files.Where( static h => !EntryStatusResolver.IsFilteredName( h.Name ) ),
+			plan.CollectedFiles.Where( static h => !EntryStatusResolver.IsFilteredName( h.Name ) ),
 			context.Log, context.Token, context.Pause ).ConfigureAwait( false );
 		allErrors.AddRange( segmented.ItemErrors );
 
@@ -275,31 +233,25 @@ internal static class OpCommit
 		HpEntry[] unchanged = segmented.UnchangedCheckedOut;
 		Dictionary<string, HpEntry> remoteByServerName = segmented.RemoteByServerName;
 
-		if( localOnly.Length == 0 && remoteExisting.Length == 0 )
-		{
-			if( unchanged.Length == 0 )
-				return await FailAsync(
+		if( localOnly.Length == 0 && remoteExisting.Length == 0 ) {
+			if( unchanged.Length == 0 ) {
+				return await FailExecutionAsync(
 					"No eligible entries to commit (see the status log).", "--- No entries to commit ---",
-					PdmErrorCode.ValidationFailed )
-					.ConfigureAwait( false );
+					PdmErrorCode.ValidationFailed ).ConfigureAwait( false );
+			}
 
-			await FinalizeCommittedFilesAsync( [], unchanged, context ).ConfigureAwait( false );
-			int[] checkedInIds = [ .. unchanged.Select( static e => e.id ).OfType<int>().Distinct() ];
-			return ( new OpCommitOutcome(
-				checkedInIds, [], allErrors.Count, allErrors, CompletedWithoutErrors: allErrors.Count == 0 ), true );
+			return new OpCommitExecution( plan, EarlyOutcome: null, [], unchanged, [], [], [], allErrors );
 		}
 
 		(HackFile File, bool InOdoo)[] staged =
 			[ .. localOnly.Select( static f => ( f, false ) ), .. remoteExisting.Select( static f => ( f, true ) ) ];
 		List<int> existingEntryIds = [];
-		foreach( HackFile remoteFile in remoteExisting )
-		{
+		foreach( HackFile remoteFile in remoteExisting ) {
 			string serverName = PdmPathHelpers.ServerWindowsName( remoteFile );
 			if( remoteByServerName.TryGetValue( serverName, out HpEntry? existing ) && existing.id is int eid and > 0 )
 				existingEntryIds.Add( eid );
 		}
-		foreach( HpEntry unchangedEntry in unchanged )
-		{
+		foreach( HpEntry unchangedEntry in unchanged ) {
 			if( unchangedEntry.id is int eid and > 0 )
 				existingEntryIds.Add( eid );
 		}
@@ -309,20 +261,19 @@ internal static class OpCommit
 		HpPDMCommit commit = new()
 		{
 			node_by = OdooDefaults.Instance.Lookups.MyNode?.id,
-			name = string.IsNullOrWhiteSpace( comment ) ? null : comment.Trim(),
+			name = string.IsNullOrWhiteSpace( plan.Comment ) ? null : plan.Comment.Trim(),
 		};
-		bool committed = false;
-		bool cleared = false;
+		plan.ActiveCommit = commit;
 
-		try
-		{
+		try {
 			int commitId = await context.RunScopedAsync(
-				() => commit.CreateCommitAsync( context.Token, comment ) ).ConfigureAwait( false );
-			if( commitId <= 0 )
-				return await FailAsync(
+				() => commit.CreateCommitAsync( context.Token, plan.Comment ) ).ConfigureAwait( false );
+			if( commitId <= 0 ) {
+				return await FailExecutionAsync(
 					$"Commit failed: {commit.LastError ?? "could not create server commit record."}",
 					$"Commit failed: {commit.LastError ?? "could not create server commit record."}" )
 					.ConfigureAwait( false );
+			}
 
 			context.Reporter.SetTotal( staged.Length );
 			context.Log( StatusMessage.PROCESSING, "--- Preparing to stage records ---" );
@@ -331,49 +282,83 @@ internal static class OpCommit
 				.ConfigureAwait( false );
 
 			(string? stageError, List<PdmItemError> stageItemErrors) = await StageBatchAsync(
-				staged, commit, directoryCache, remoteByServerName, context, sharedResolver,
-				ignoreReadErrors, sandboxedRoots, stagedEntryIds, stagedVersionIds ).ConfigureAwait( false );
-			if( stageError is not null )
-			{
-				cleared = true;
+				staged, commit, directoryCache, remoteByServerName, context, plan.SharedResolver,
+				plan.IgnoreReadErrors, plan.SandboxedRoots, stagedEntryIds, stagedVersionIds, plan.DocumentParsers )
+				.ConfigureAwait( false );
+			if( stageError is not null ) {
+				plan.Cleared = true;
 				allErrors.AddRange( stageItemErrors );
-				return await FailAsync( stageError ).ConfigureAwait( false );
+				return await FailExecutionAsync( stageError ).ConfigureAwait( false );
 			}
 
 			await context.WaitIfPausedAsync().ConfigureAwait( false );
 
 			(bool ok, string? error) serverCommit = await context
 				.RunScopedAsync( () => commit.ServerCommit( context.Token ) ).ConfigureAwait( false );
-			if( !serverCommit.ok )
-			{
+			if( !serverCommit.ok ) {
 				await SafeClearCommitAsync( commit ).ConfigureAwait( false );
-				cleared = true;
+				plan.Cleared = true;
 				allErrors.Add( new PdmItemError( "", PdmErrorCode.UpstreamError, $"Commit failed on the server: {serverCommit.error}" ) );
-				return await FailAsync(
+				return await FailExecutionAsync(
 					$"Commit failed: {serverCommit.error}", $"Commit failed on the server: {serverCommit.error}" )
 					.ConfigureAwait( false );
 			}
-			committed = true;
-		}
-		catch( OperationCanceledException )
-		{
-			if( !committed && !cleared )
-				await SafeClearCommitAsync( commit ).ConfigureAwait( false );
+			plan.Committed = true;
+		} catch( OperationCanceledException ) {
 			throw;
-		}
-		catch( Exception ex )
-		{
-			if( !committed && !cleared )
+		} catch( Exception ex ) {
+			if( !plan.Committed && !plan.Cleared ) {
+				plan.Cleared = true;
 				await SafeClearCommitAsync( commit ).ConfigureAwait( false );
+			}
 			allErrors.Add( new PdmItemError( "", PdmErrorCode.UpstreamError, ex.Message ) );
-			return await FailAsync( $"Commit failed: {ex.Message}", $"Commit failed: {ex.Message}" ).ConfigureAwait( false );
+			return await FailExecutionAsync( $"Commit failed: {ex.Message}", $"Commit failed: {ex.Message}" ).ConfigureAwait( false );
 		}
 
-		(List<int> committedEntryIds, List<int> createdVersionIds) = await ResolveCommittedRecordIdsAsync(
-			existingEntryIds, stagedEntryIds, stagedVersionIds, context.Token ).ConfigureAwait( false );
-		await FinalizeCommittedFilesAsync( staged, unchanged, context ).ConfigureAwait( false );
-		return ( new OpCommitOutcome(
-			committedEntryIds, createdVersionIds, allErrors.Count, allErrors, CompletedWithoutErrors: allErrors.Count == 0 ), true );
+		return new OpCommitExecution( plan, EarlyOutcome: null, staged, unchanged, existingEntryIds, stagedEntryIds, stagedVersionIds, allErrors );
+	}
+
+	public async ValueTask<OpCommitOutcome> FinishAsync( OpCommitExecution execution, OpContext context )
+	{
+		ArgumentNullException.ThrowIfNull( execution );
+		ArgumentNullException.ThrowIfNull( context );
+
+		try {
+			if( execution.EarlyOutcome is { } early )
+				return early;
+
+			if( execution.Staged.Length == 0 ) {
+				await FinalizeCommittedFilesAsync( [], execution.Unchanged, context ).ConfigureAwait( false );
+				int[] checkedInIds = [ .. execution.Unchanged.Select( static e => e.id ).OfType<int>().Distinct() ];
+				return new OpCommitOutcome(
+					checkedInIds, [], execution.AllErrors.Count, execution.AllErrors,
+					CompletedWithoutErrors: execution.AllErrors.Count == 0 );
+			}
+
+			(List<int> committedEntryIds, List<int> createdVersionIds) = await ResolveCommittedRecordIdsAsync(
+				execution.ExistingEntryIds, execution.StagedEntryIds, execution.StagedVersionIds, context.Token )
+				.ConfigureAwait( false );
+			await FinalizeCommittedFilesAsync( execution.Staged, execution.Unchanged, context ).ConfigureAwait( false );
+			return new OpCommitOutcome(
+				committedEntryIds, createdVersionIds, execution.AllErrors.Count, execution.AllErrors,
+				CompletedWithoutErrors: execution.AllErrors.Count == 0 );
+		} finally {
+			execution.Plan.SharedResolver.InvalidateIndex();
+		}
+	}
+
+	public async Task RollbackAsync( OpCommitPlan plan, OpContext context )
+	{
+		ArgumentNullException.ThrowIfNull( plan );
+		_ = context;
+		try {
+			if( plan.ActiveCommit is { } commit && !plan.Committed && !plan.Cleared ) {
+				plan.Cleared = true;
+				await SafeClearCommitAsync( commit ).ConfigureAwait( false );
+			}
+		} finally {
+			plan.SharedResolver.InvalidateIndex();
+		}
 	}
 
 	internal static async Task<(
@@ -384,7 +369,7 @@ internal static class OpCommit
 	{
 		SegmentCommitResult res = await SegmentCommitFilesDetailedAsync( hackFiles, log, token, pause )
 			.ConfigureAwait( false );
-		return ( res.LocalOnly, res.RemoteExisting, res.UnchangedCheckedOut, res.RemoteByServerName );
+		return (res.LocalOnly, res.RemoteExisting, res.UnchangedCheckedOut, res.RemoteByServerName);
 	}
 
 	private static async Task<SegmentCommitResult> SegmentCommitFilesDetailedAsync(
@@ -396,17 +381,15 @@ internal static class OpCommit
 		OdooDefaults defaults = OdooDefaults.Instance;
 		OdooLookupCache lookups = defaults.Lookups;
 
-		foreach( HackFile hack in hackFiles )
-		{
+		foreach( HackFile hack in hackFiles ) {
 			token.ThrowIfCancellationRequested();
 			_ = OpCommitStaging.TypeOf( hack, out bool restricted );
-			if( restricted )
-			{
+			if( restricted ) {
 				log?.Invoke( StatusMessage.SKIP, $"not a file type the vault accepts, not committed: {hack.Name}" );
 				continue;
 			}
 			string dirPath = PwaPaths.ToServerDirectory( hack.DirectoryName ) ?? hack.DirectoryName ?? "";
-			allowed.Add( ( hack, dirPath, PdmPathHelpers.ServerWindowsName( hack ) ) );
+			allowed.Add( (hack, dirPath, PdmPathHelpers.ServerWindowsName( hack )) );
 		}
 		if( allowed.Count == 0 )
 			return new SegmentCommitResult( [], [], [], new( StringComparer.OrdinalIgnoreCase ), itemErrors );
@@ -436,13 +419,10 @@ internal static class OpCommit
 		int myId = defaults.OdooId;
 		int? myNodeId = lookups.MyNode?.id;
 
-		foreach( (HackFile hack, string filePath, string serverName) in allowed )
-		{
+		foreach( (HackFile hack, string filePath, string serverName) in allowed ) {
 			if( entryByServerName.TryGetValue( serverName, out HpEntry? entry )
-				&& string.Equals( entry.name, hack.Name, StringComparison.OrdinalIgnoreCase ) )
-			{
-				if( entry.deleted is true )
-				{
+				&& string.Equals( entry.name, hack.Name, StringComparison.OrdinalIgnoreCase ) ) {
+				if( entry.deleted is true ) {
 					string msg = $"entry '{filePath}' already exists on the server as deleted (Dt); restore or permanently delete it before committing";
 					log?.Invoke( StatusMessage.ERROR, msg );
 					itemErrors.Add( new PdmItemError( hack.FullPath ?? filePath, PdmErrorCode.Conflict, msg, hack.Name ) );
@@ -450,8 +430,7 @@ internal static class OpCommit
 				}
 				bool mine = entry.IsCheckedOutByUser( myId );
 				bool otherNode = entry.IsCheckedOutByUserOnOtherNode( myId, myNodeId );
-				if( mine && otherNode )
-				{
+				if( mine && otherNode ) {
 					string otherNodeName = entry.checkout_node?.name ?? $"workstation #{entry.checkout_node?.id}";
 					string msg = $"entry '{filePath}' is checked out by you on another workstation ({otherNodeName}); commit from that workstation or force undo checkout first";
 					log?.Invoke( StatusMessage.ERROR, msg );
@@ -462,8 +441,7 @@ internal static class OpCommit
 				string? latest = entry.latest_version_id?.id is int vid and not 0
 					&& versionsById.TryGetValue( vid, out HpVersion? ver )
 					? VersionFileService.ExpectedChecksum( ver ) : null;
-				if( latest is { Length: > 0 } && string.Equals( latest, hack.GetChecksum(), StringComparison.OrdinalIgnoreCase ) )
-				{
+				if( latest is { Length: > 0 } && string.Equals( latest, hack.GetChecksum(), StringComparison.OrdinalIgnoreCase ) ) {
 					log?.Invoke( StatusMessage.SKIP, mine
 						? $"unchanged since the latest version, checked in without a new version: {filePath}"
 						: $"unchanged since the latest version, nothing to commit: {filePath}" );
@@ -471,13 +449,10 @@ internal static class OpCommit
 						unchanged.Add( entry );
 					continue;
 				}
-				if( mine )
-				{
+				if( mine ) {
 					log?.Invoke( StatusMessage.FOUND, $"entry found remotely for: {filePath}" );
 					remoteExisting.Add( hack );
-				}
-				else
-				{
+				} else {
 					string msg = $"entry found remotely but is not checked out to current user: {filePath}";
 					log?.Invoke( StatusMessage.ERROR, msg );
 					itemErrors.Add( new PdmItemError( hack.FullPath ?? filePath, PdmErrorCode.Conflict, msg, hack.Name ) );
@@ -502,7 +477,8 @@ internal static class OpCommit
 		IReadOnlyList<string>? sandboxedDirectoryPaths = null,
 		Dictionary<string, StagedDirectoryRef>? stagedDirectoryCache = null,
 		Action<int>? onEntryStaged = null,
-		Action<int>? onVersionStaged = null )
+		Action<int>? onVersionStaged = null,
+		IDocumentParserRegistry? documentParsers = null )
 	{
 		async Task<bool> FailStageAsync( string message )
 		{
@@ -520,13 +496,13 @@ internal static class OpCommit
 				.ConfigureAwait( false );
 
 		await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
-		SwCommitMetadata swMeta = ReadSwCommitMetadata( hack );
+		SwCommitMetadata swMeta = await ReadCommitMetadataAsync(
+			hack, documentParsers ?? DocumentParserRegistry.Default, token ).ConfigureAwait( false );
 		MetadataStageResult preReadCheck = OpCommitStaging.ValidateSwMetadataRead( hack.Name, swMeta.Error, ignoreReadErrors );
 		if( !preReadCheck.Ok )
 			return await FailStageAsync( preReadCheck.Error! ).ConfigureAwait( false );
 
-		try
-		{
+		try {
 			token.ThrowIfCancellationRequested();
 			(HpEntry entry, HpRecordStaged? entryStaged) = await ResolveAndStageEntryAsync(
 				hack, commit, inOdoo, directoryCache, stagedDirectoryCache, remoteEntryCache, token, pause )
@@ -559,8 +535,7 @@ internal static class OpCommit
 			if( versionStaged.id is int stagedVersionId and > 0 )
 				onVersionStaged?.Invoke( stagedVersionId );
 
-			if( !TryResolveReferences( hack, swMeta.Deps, swMeta.Error, out List<string[]>? dependencies, out string? refError ) )
-			{
+			if( !TryResolveReferences( hack, swMeta.Deps, swMeta.Error, out List<string[]>? dependencies, out string? refError ) ) {
 				MetadataStageResult refCheck = OpCommitStaging.ValidateSwMetadataRead( hack.Name, refError, ignoreReadErrors );
 				if( !refCheck.Ok )
 					throw new InvalidOperationException( refCheck.Error! );
@@ -570,8 +545,7 @@ internal static class OpCommit
 				return true;
 			}
 
-			await OperationPauseController.RunScopedAsync( pause, async () =>
-			{
+			await OperationPauseController.RunScopedAsync( pause, async () => {
 				object? stagedName = versionStaged.payload?.GetValueOrDefault( nameof( HpVersion.name ) );
 				MetadataStageResult metaStage = await OpCommitStaging.StageMetadataDetailedAsync(
 					versionStaged, dependencies, swMeta.Properties, sharedResolver, sandboxedDirectoryPaths, token )
@@ -582,11 +556,8 @@ internal static class OpCommit
 			}, token ).ConfigureAwait( false );
 			onRecordStaged?.Invoke();
 			return true;
-		}
-		catch( Exception e )
-		{
-			if( e is OperationCanceledException )
-			{
+		} catch( Exception e ) {
+			if( e is OperationCanceledException ) {
 				if( clearOnFailure )
 					await SafeClearCommitAsync( commit ).ConfigureAwait( false );
 				throw;
@@ -603,11 +574,9 @@ internal static class OpCommit
 		CancellationToken token,
 		OperationPauseController? pause )
 	{
-		foreach( HackFile hack in files )
-		{
+		foreach( HackFile hack in files ) {
 			token.ThrowIfCancellationRequested();
-			if( hack.FullPath is not null && File.Exists( hack.FullPath ) )
-			{
+			if( hack.FullPath is not null && File.Exists( hack.FullPath ) ) {
 				_ = await OpCommitStaging.StageMissingDirectoriesAsync(
 					PdmPathHelpers.DirectorySegments( hack ), commit, directoryCache, token, pause )
 					.ConfigureAwait( false );
@@ -625,7 +594,8 @@ internal static class OpCommit
 		bool ignoreReadErrors,
 		IReadOnlyList<string> sandboxedRoots,
 		ConcurrentBag<int> stagedEntryIds,
-		ConcurrentBag<int> stagedVersionIds )
+		ConcurrentBag<int> stagedVersionIds,
+		IDocumentParserRegistry documentParsers )
 	{
 		string? lastStageError = null;
 		ConcurrentQueue<PdmItemError> stageErrors = new();
@@ -633,18 +603,15 @@ internal static class OpCommit
 		int stageFailed = 0;
 		using DisposeAction _ = context.TrackTransfer( upload: true );
 		using CancellationTokenSource batchCts = CancellationTokenSource.CreateLinkedTokenSource( context.Token );
-		try
-		{
+		try {
 			ParallelOptions parallelOptions = AsyncHelper.ParallelOptions(
 				staged.Length == 1 ? 1 : OdooRpc.ChunkParallelism, batchCts.Token );
-			await Parallel.ForEachAsync( staged, parallelOptions, async ( item, ct ) =>
-			{
+			await Parallel.ForEachAsync( staged, parallelOptions, async ( item, ct ) => {
 				await OperationPauseController.WaitIfPausedAsync( context.Pause, ct ).ConfigureAwait( false );
 				string? itemError = null;
 				void LogItem( StatusMessage status, string message )
 				{
-					if( status == StatusMessage.ERROR )
-					{
+					if( status == StatusMessage.ERROR ) {
 						itemError = message;
 						Volatile.Write( ref lastStageError, message );
 					}
@@ -656,10 +623,10 @@ internal static class OpCommit
 					() => context.Reporter.Advance( 1 ), bytes => context.Reporter.AddUploadedBytes( bytes ),
 					directoryCache: null, remoteEntryCache: remoteByServerName, clearOnFailure: false, ct, context.Pause,
 					sharedResolver, ignoreReadErrors, sandboxedRoots, directoryCache,
-					onEntryStaged: stagedEntryIds.Add, onVersionStaged: stagedVersionIds.Add )
+					onEntryStaged: stagedEntryIds.Add, onVersionStaged: stagedVersionIds.Add,
+					documentParsers: documentParsers )
 					.ConfigureAwait( false );
-				if( !ok )
-				{
+				if( !ok ) {
 					stageErrors.Enqueue( new PdmItemError(
 						item.File.FullPath ?? item.File.Name ?? "",
 						PdmErrorCode.ValidationFailed,
@@ -669,23 +636,18 @@ internal static class OpCommit
 					batchCts.Cancel();
 				}
 			} ).ConfigureAwait( false );
-		}
-		catch( OperationCanceledException ) when(
-			!context.Token.IsCancellationRequested && Volatile.Read( ref stageFailed ) != 0 )
-		{
-		}
-		catch( OperationCanceledException )
-		{
+		} catch( OperationCanceledException ) when(
+			  !context.Token.IsCancellationRequested && Volatile.Read( ref stageFailed ) != 0 ) {
+		} catch( OperationCanceledException ) {
 			await SafeClearCommitAsync( commit ).ConfigureAwait( false );
 			throw;
 		}
 
-		if( Volatile.Read( ref stageFailed ) != 0 )
-		{
+		if( Volatile.Read( ref stageFailed ) != 0 ) {
 			await SafeClearCommitAsync( commit ).ConfigureAwait( false );
-			return ( $"Commit failed: {Volatile.Read( ref lastStageError ) ?? "staging failed; changes rolled back."}", [ .. stageErrors ] );
+			return ($"Commit failed: {Volatile.Read( ref lastStageError ) ?? "staging failed; changes rolled back."}", [ .. stageErrors ]);
 		}
-		return ( null, [] );
+		return (null, []);
 	}
 
 	private static async Task<(List<int> EntryIds, List<int> VersionIds)> ResolveCommittedRecordIdsAsync(
@@ -697,20 +659,16 @@ internal static class OpCommit
 		HashSet<int> entryIds = [ .. existingEntryIds ];
 		HashSet<int> versionIds = [];
 		int[] allStagedIds = [ .. stagedEntryIds.Concat( stagedVersionIds ).Where( static id => id > 0 ).Distinct() ];
-		if( allStagedIds.Length > 0 )
-		{
-			try
-			{
+		if( allStagedIds.Length > 0 ) {
+			try {
 				Result<IReadOnlyList<OdooRow>> rows = await OdooRpc.ReadAsync(
 					HpRecordStaged.ModelName,
 					allStagedIds,
 					[ nameof( HpRecordStaged.target_model ), nameof( HpRecordStaged.target_id ) ],
 					OdooRpc.LongTimeout,
 					token ).ConfigureAwait( false );
-				if( rows.Ok && rows.Value is { Count: > 0 } loaded )
-				{
-					foreach( OdooRow row in loaded )
-					{
+				if( rows.Ok && rows.Value is { Count: > 0 } loaded ) {
+					foreach( OdooRow row in loaded ) {
 						string? targetModel = row.Text( nameof( HpRecordStaged.target_model ) );
 						int targetId = row.Int( nameof( HpRecordStaged.target_id ) ) ?? 0;
 						if( targetId <= 0 )
@@ -721,29 +679,22 @@ internal static class OpCommit
 							versionIds.Add( targetId );
 					}
 				}
-			}
-			catch( OperationCanceledException )
-			{
+			} catch( OperationCanceledException ) {
 				throw;
-			}
-			catch( Exception ex )
-			{
+			} catch( Exception ex ) {
 				HackLogger.Debug( "PdmCommit", $"Could not read committed target_ids from staged records: {ex.Message}" );
 			}
 		}
-		return ( [ .. entryIds ], [ .. versionIds ] );
+		return ([ .. entryIds ], [ .. versionIds ]);
 	}
 
 	private static async Task SafeClearCommitAsync( HpPDMCommit commit )
 	{
 		if( commit.id is not int commitId || commitId <= 0 )
 			return;
-		try
-		{
+		try {
 			await commit.ServerClear( CancellationToken.None ).ConfigureAwait( false );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( "PdmCommit", $"Best-effort rollback (ServerClear) for commit {commitId} failed: {ex.Message}", ex );
 		}
 	}
@@ -751,17 +702,14 @@ internal static class OpCommit
 	private static async Task FinalizeCommittedFilesAsync(
 		(HackFile File, bool InOdoo)[] stagedFiles, HpEntry[] unchangedCheckedOut, OpContext context )
 	{
-		foreach( (HackFile committedFile, bool _) in stagedFiles )
-		{
-			if( committedFile.FullPath is { Length: > 0 } localPath )
-			{
+		foreach( (HackFile committedFile, bool _) in stagedFiles ) {
+			if( committedFile.FullPath is { Length: > 0 } localPath ) {
 				FileOps.SetReadOnly( localPath, true );
 				committedFile.Info = null;
 			}
 		}
 
-		if( unchangedCheckedOut.Length > 0 )
-		{
+		if( unchangedCheckedOut.Length > 0 ) {
 			await context.WaitIfPausedAsync().ConfigureAwait( false );
 			context.Log( StatusMessage.INFO,
 				$"{unchangedCheckedOut.Length} unchanged file(s): checked in without a new version" );
@@ -789,8 +737,7 @@ internal static class OpCommit
 			pause: pause, parallelism: OdooRpc.ChunkParallelism, token: token ).ConfigureAwait( false );
 
 		Dictionary<string, HpEntry> map = new( StringComparer.OrdinalIgnoreCase );
-		foreach( HpEntry found in foundEntries )
-		{
+		foreach( HpEntry found in foundEntries ) {
 			if( found.id is not null and not 0 && found.windows_complete_name is { Length: > 0 } wcn
 				&& ( !map.TryGetValue( wcn, out HpEntry? existing )
 					|| ( existing.deleted is true && found.deleted is not true ) ) )
@@ -808,19 +755,15 @@ internal static class OpCommit
 	{
 		using OperationPauseController.WorkScope _ = OperationPauseController.EnterScope( pause );
 		HpEntry? entry;
-		if( inOdoo )
-		{
+		if( inOdoo ) {
 			string serverName = PdmPathHelpers.ServerWindowsName( hack );
 			if( remoteEntryCache is not null && remoteEntryCache.TryGetValue( serverName, out HpEntry? cached )
-				&& cached.id is not null and not 0 )
-			{
+				&& cached.id is not null and not 0 ) {
 				cached.returnType = EntryReturnType.GotExisting;
 				cached.commit_id = new Many2One { id = commit.id };
 				cached.windows_complete_name ??= serverName;
 				entry = cached;
-			}
-			else
-			{
+			} else {
 				StagedDirectoryRef dirRef = await ResolveDirectoryRefAsync(
 					hack, commit, legacyDirectoryCache, stagedDirectoryCache, token, pause ).ConfigureAwait( false );
 				HpEntry probe = OpCommitStaging.NewEntry( hack, dirRef.DirectoryId, commit, dirRef.IsStaged ) ?? new();
@@ -829,9 +772,7 @@ internal static class OpCommit
 			if( entry is null )
 				throw new InvalidOperationException(
 					$"Could not find existing remote entry for {hack.Name}; aborting commit to prevent duplicate records." );
-		}
-		else
-		{
+		} else {
 			StagedDirectoryRef dirRef = await ResolveDirectoryRefAsync(
 				hack, commit, legacyDirectoryCache, stagedDirectoryCache, token, pause ).ConfigureAwait( false );
 			entry = OpCommitStaging.NewEntry( hack, dirRef.DirectoryId, commit, dirRef.IsStaged )
@@ -841,7 +782,7 @@ internal static class OpCommit
 
 		HpRecordStaged? staged = entry.returnType is EntryReturnType.Staged
 			? await OpCommitStaging.StageEntryAsync( entry, token ).ConfigureAwait( false ) : null;
-		return ( entry, staged );
+		return (entry, staged);
 	}
 
 	private static async ValueTask<StagedDirectoryRef> ResolveDirectoryRefAsync(
@@ -850,8 +791,7 @@ internal static class OpCommit
 		Dictionary<string, StagedDirectoryRef>? stagedCache,
 		CancellationToken token, OperationPauseController? pause )
 	{
-		if( legacyCache is not null )
-		{
+		if( legacyCache is not null ) {
 			HpDirectory? legacyDir = await ResolveLegacyDirectoryCachedAsync( hack, legacyCache, token, pause )
 				.ConfigureAwait( false );
 			return new StagedDirectoryRef( legacyDir?.id ?? 0, IsStaged: false, IsSandboxed: legacyDir?.sandboxed is true );
@@ -865,40 +805,59 @@ internal static class OpCommit
 		OperationPauseController? pause = null )
 	{
 		string key = string.Join( PwaPaths.NameSeparator, PdmPathHelpers.DirectorySegments( hack ) );
-		lock( cache )
-		{
+		lock( cache ) {
 			if( cache.TryGetValue( key, out HpDirectory? existing ) )
 				return existing;
 		}
 		HpDirectory? created = await OperationPauseController.RunScopedAsync(
 			pause, () => CreateDirectoriesAsync( hack, token ), token ).ConfigureAwait( false );
-		if( created is not null )
-		{
+		if( created is not null ) {
 			lock( cache )
 				cache[ key ] = created;
 		}
 		return created;
 	}
 
-	private static SwCommitMetadata ReadSwCommitMetadata( HackFile hack )
+	private static async Task<SwCommitMetadata> ReadCommitMetadataAsync(
+		HackFile hack,
+		IDocumentParserRegistry parsers,
+		CancellationToken token )
 	{
-		if( hack.FullPath is null
-			|| !SwDocumentTypes.IsSolidWorks( hack.FullPath )
-			|| SolidWorksUtil.DocMgr is not SwFileReader )
+		if( hack.FullPath is null )
 			return default;
-		try
-		{
-			SwStreamStore? opened = SwFileReader.OpenStore( hack.FullPath, noInterrupt: false );
-			if( opened is null )
+
+		IDocumentMetadataParser? parser = parsers.Resolve( hack.FullPath );
+		if( parser is null )
+			return default;
+
+		if( DocumentParserRegistry.IsBuiltInSolidWorksParser( parser ) ) {
+			if( SolidWorksUtil.DocMgr is not SwFileReader )
 				return default;
-			bool includeConfigs = SwDocumentTypes.Of( hack.FullPath ) != SwDocumentKind.Drawing;
-			return new SwCommitMetadata(
-				SwFileReader.GetPreviewPng( opened ), HasPreview: true,
-				SwFileReader.FormatDependencyPairs( opened, hack.FullPath ),
-				SwFileReader.ReadProperties( opened, includeConfigs ), Error: null );
+			try {
+				SwStreamStore? opened = SwFileReader.OpenStore( hack.FullPath, noInterrupt: false );
+				if( opened is null )
+					return default;
+				bool includeConfigs = SwDocumentTypes.Of( hack.FullPath ) != SwDocumentKind.Drawing;
+				return new SwCommitMetadata(
+					SwFileReader.GetPreviewPng( opened ), HasPreview: true,
+					SwFileReader.FormatDependencyPairs( opened, hack.FullPath ),
+					SwFileReader.ReadProperties( opened, includeConfigs ), Error: null );
+			} catch( Exception ex ) {
+				return new SwCommitMetadata( null, HasPreview: false, null, null, ex.Message );
+			}
 		}
-		catch( Exception ex )
-		{
+
+		try {
+			byte[]? preview = await parser.ExtractPreviewBytesAsync( hack.FullPath, token ).ConfigureAwait( false );
+			IReadOnlyList<string> rawDeps = await parser.ReadDependenciesAsync( hack.FullPath, token ).ConfigureAwait( false );
+			IReadOnlyDictionary<string, string> rawProps = await parser.ReadPropertiesAsync( hack.FullPath, token ).ConfigureAwait( false );
+
+			List<string[]> deps = [ .. rawDeps.Select( static path => new[] { SwReferenceResolver.FileName( path ), path } ) ];
+			List<SwFileReader.SwProperty> props = [ .. rawProps.Select( static kv => new SwFileReader.SwProperty( "", kv.Key, "text", kv.Value ) ) ];
+			return new SwCommitMetadata( preview, HasPreview: preview is { Length: > 0 }, deps, props, Error: null );
+		} catch( OperationCanceledException ) {
+			throw;
+		} catch( Exception ex ) {
 			return new SwCommitMetadata( null, HasPreview: false, null, null, ex.Message );
 		}
 	}
@@ -913,13 +872,10 @@ internal static class OpCommit
 			return false;
 		if( dependencies is not null || !SwDocumentTypes.IsSolidWorksExtension( hack.TypeExt ) || hack.FullPath is null )
 			return true;
-		try
-		{
+		try {
 			dependencies = SolidWorksUtil.DocMgr?.GetDependencies( hack.FullPath );
 			return true;
-		}
-		catch( Exception e )
-		{
+		} catch( Exception e ) {
 			error = e.Message;
 			return false;
 		}

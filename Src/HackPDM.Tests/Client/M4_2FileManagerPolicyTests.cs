@@ -352,17 +352,17 @@ public sealed class M4_2FileManagerPolicyTests
 
 		// Breadcrumb folder paths (root, nested, and custom root name)
 		Assert.Equal( "root", PathCopyRules.ResolveFolderRelativePath( "root", [ "root" ] ) );
-		Assert.Equal( normalizedVault, PathCopyRules.ResolveFolderAbsolutePath( "root", [ "root" ] ) );
+		Assert.Equal( normalizedVault, PathCopyRules.ResolveFolderAbsolutePath( "root", [ "root" ], vaultRoot: normalizedVault ) );
 		Assert.Equal( @"root\Projects\Parts", PathCopyRules.ResolveFolderRelativePath( @"root\Projects\Parts", [ "root", "Projects", "Parts" ] ) );
 		Assert.Equal(
 			Path.Combine( normalizedVault, "Projects", "Parts" ),
-			PathCopyRules.ResolveFolderAbsolutePath( @"root\Projects\Parts", [ "root", "Projects", "Parts" ] ) );
+			PathCopyRules.ResolveFolderAbsolutePath( @"root\Projects\Parts", [ "root", "Projects", "Parts" ], vaultRoot: normalizedVault ) );
 		Assert.Equal(
 			@"VaultRoot\Projects\Parts",
 			PathCopyRules.ResolveFolderRelativePath( @"VaultRoot\Projects\Parts", [ "VaultRoot", "Projects", "Parts" ] ) );
 		Assert.Equal(
 			Path.Combine( normalizedVault, "Projects", "Parts" ),
-			PathCopyRules.ResolveFolderAbsolutePath( @"VaultRoot\Projects\Parts", [ "VaultRoot", "Projects", "Parts" ] ) );
+			PathCopyRules.ResolveFolderAbsolutePath( @"VaultRoot\Projects\Parts", [ "VaultRoot", "Projects", "Parts" ], vaultRoot: normalizedVault ) );
 
 		// Remote, synced (Both), local-only, and fallback entry paths
 		EntryRow remote = new()
@@ -397,24 +397,24 @@ public sealed class M4_2FileManagerPolicyTests
 			FullName = null,
 		};
 
-		Assert.Equal( @"root\Projects\Parts\Bracket.SLDPRT", PathCopyRules.ResolveEntryRelativePath( remote, @"root\Projects\Parts" ) );
-		Assert.Equal( Path.Combine( normalizedVault, "Projects", "Parts", "Bracket.SLDPRT" ), PathCopyRules.ResolveEntryAbsolutePath( remote, @"root\Projects\Parts" ) );
+		Assert.Equal( @"root\Projects\Parts\Bracket.SLDPRT", PathCopyRules.ResolveEntryRelativePath( remote, @"root\Projects\Parts", vaultRoot: normalizedVault ) );
+		Assert.Equal( Path.Combine( normalizedVault, "Projects", "Parts", "Bracket.SLDPRT" ), PathCopyRules.ResolveEntryAbsolutePath( remote, @"root\Projects\Parts", vaultRoot: normalizedVault ) );
 
-		Assert.Equal( @"root\Projects\Parts\Assy.SLDASM", PathCopyRules.ResolveEntryRelativePath( synced, @"root\Projects\Parts" ) );
-		Assert.Equal( Path.Combine( normalizedVault, "Projects", "Parts", "Assy.SLDASM" ), PathCopyRules.ResolveEntryAbsolutePath( synced, @"root\Projects\Parts" ) );
+		Assert.Equal( @"root\Projects\Parts\Assy.SLDASM", PathCopyRules.ResolveEntryRelativePath( synced, @"root\Projects\Parts", vaultRoot: normalizedVault ) );
+		Assert.Equal( Path.Combine( normalizedVault, "Projects", "Parts", "Assy.SLDASM" ), PathCopyRules.ResolveEntryAbsolutePath( synced, @"root\Projects\Parts", vaultRoot: normalizedVault ) );
 
-		Assert.Equal( @"root\Projects\Parts\Draft.txt", PathCopyRules.ResolveEntryRelativePath( localOnly, @"root\Projects\Parts" ) );
-		Assert.Equal( localFullPath, PathCopyRules.ResolveEntryAbsolutePath( localOnly, @"root\Projects\Parts" ) );
+		Assert.Equal( @"root\Projects\Parts\Draft.txt", PathCopyRules.ResolveEntryRelativePath( localOnly, @"root\Projects\Parts", vaultRoot: normalizedVault ) );
+		Assert.Equal( localFullPath, PathCopyRules.ResolveEntryAbsolutePath( localOnly, @"root\Projects\Parts", vaultRoot: normalizedVault ) );
 
-		Assert.Equal( @"root\Projects\Parts\Loose.pdf", PathCopyRules.ResolveEntryRelativePath( fallback, @"root\Projects\Parts" ) );
-		Assert.Equal( Path.Combine( normalizedVault, "Projects", "Parts", "Loose.pdf" ), PathCopyRules.ResolveEntryAbsolutePath( fallback, @"root\Projects\Parts" ) );
+		Assert.Equal( @"root\Projects\Parts\Loose.pdf", PathCopyRules.ResolveEntryRelativePath( fallback, @"root\Projects\Parts", vaultRoot: normalizedVault ) );
+		Assert.Equal( Path.Combine( normalizedVault, "Projects", "Parts", "Loose.pdf" ), PathCopyRules.ResolveEntryAbsolutePath( fallback, @"root\Projects\Parts", vaultRoot: normalizedVault ) );
 
 		// Multi-selection formatting
-		string? multiRelative = PathCopyRules.FormatEntryPaths( [ remote, localOnly ], absolute: false, @"root\Projects\Parts" );
+		string? multiRelative = PathCopyRules.FormatEntryPaths( [ remote, localOnly ], absolute: false, @"root\Projects\Parts", vaultRoot: normalizedVault );
 		Assert.Equal(
 			$"root\\Projects\\Parts\\Bracket.SLDPRT{Environment.NewLine}root\\Projects\\Parts\\Draft.txt",
 			multiRelative );
-		string? multiAbsolute = PathCopyRules.FormatEntryPaths( [ remote, localOnly ], absolute: true, @"root\Projects\Parts" );
+		string? multiAbsolute = PathCopyRules.FormatEntryPaths( [ remote, localOnly ], absolute: true, @"root\Projects\Parts", vaultRoot: normalizedVault );
 		Assert.Equal(
 			$"{Path.Combine( normalizedVault, "Projects", "Parts", "Bracket.SLDPRT" )}{Environment.NewLine}{localFullPath}",
 			multiAbsolute );
@@ -422,7 +422,7 @@ public sealed class M4_2FileManagerPolicyTests
 		// ActionRules enablement
 		Assert.False( ActionRules.CanCopySelectedRelativePath( [] ) );
 		Assert.False( ActionRules.CanCopySelectedAbsolutePath( [] ) );
-		Assert.True( ActionRules.CanCopySelectedRelativePath( [ remote ], @"root\Projects\Parts" ) );
-		Assert.True( ActionRules.CanCopySelectedAbsolutePath( [ remote ], @"root\Projects\Parts" ) );
+		Assert.True( ActionRules.CanCopySelectedRelativePath( [ remote ], @"root\Projects\Parts", vaultRoot: normalizedVault ) );
+		Assert.True( ActionRules.CanCopySelectedAbsolutePath( [ remote ], @"root\Projects\Parts", vaultRoot: normalizedVault ) );
 	}
 }

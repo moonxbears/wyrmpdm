@@ -3,9 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
-#if !WINDOWS
 using System.Runtime.InteropServices.WindowsRuntime;
-#endif
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -15,13 +13,16 @@ using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Primitives;
 using HackPDM.Presentation.Configuration;
 using HackPDM.Presentation.Contracts;
-using HackPDM.UI.Kernel.Contracts;
+using HackPDM.Presentation.Pipelines;
+using HackPDM.UI.Contracts;
 using HackPDM.UI.Kernel.Hosting;
 
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
-#if !WINDOWS
 
+#if WINDOWS
+using Windows.Storage.Streams;
+#else
 using SkiaSharp;
 
 using Svg.Skia;
@@ -103,13 +104,11 @@ public static partial class Assets
 	{
 		HashSet<string> bundledPaths = new( BundledImages.Length, StringComparer.OrdinalIgnoreCase );
 		BundledAssetMap = new( BundledImages.Length + ExtraImages.Length, StringComparer.OrdinalIgnoreCase );
-		foreach( var (key, path) in BundledImages )
-		{
+		foreach( var (key, path) in BundledImages ) {
 			bundledPaths.Add( path );
 			BundledAssetMap[ key ] = $"{Prefix}{path}";
 		}
-		foreach( var (key, path) in ExtraImages )
-		{
+		foreach( var (key, path) in ExtraImages ) {
 			if( bundledPaths.Contains( path ) )
 				BundledAssetMap[ key ] = $"{Prefix}{path}";
 		}
@@ -126,27 +125,22 @@ public static partial class Assets
 
 	private static void LoadLocalOverridesCore()
 	{
-		try
-		{
+		try {
 			string folder = LocalImagesFolder;
 			if( !Directory.Exists( folder ) )
 				return;
 
 			Dictionary<string, string>? overrides = null;
-			foreach( string file in Directory.EnumerateFiles( folder ) )
-			{
+			foreach( string file in Directory.EnumerateFiles( folder ) ) {
 				overrides ??= new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
 				overrides[ Path.GetFileNameWithoutExtension( file ) ] = new Uri( file ).AbsoluteUri;
 			}
 
-			if( overrides is { Count: > 0 } )
-			{
+			if( overrides is { Count: > 0 } ) {
 				Volatile.Write( ref _localOverrides, overrides );
 				UiDispatcher.RunOrPost( EntryIcons.InvalidateAllCache );
 			}
-		}
-		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
-		{
+		} catch( Exception e ) when( e is IOException or UnauthorizedAccessException ) {
 			HackLogger.Warn( nameof( Assets ), $"Local image assets not loaded: {e.Message}", e );
 		}
 	}
@@ -172,57 +166,136 @@ public static class EntryIcons
 	private static readonly ImageSource?[] StatusCache = new ImageSource?[ StatusCount ];
 	private static readonly bool[] StatusCached = new bool[ StatusCount ];
 
+	private static IAssetRegistry? s_assetRegistry;
 	private static int _targetTypeDipSize = ResolveInitialTypeDipSize();
 
-	private static int TargetStatusDipSize => Math.Max( MinIconDipSize, (int)Math.Ceiling( _targetTypeDipSize * StatusToTypeRatio ) );
+	private static int TargetStatusDipSize => Math.Max( MinIconDipSize, ( int )Math.Ceiling( _targetTypeDipSize * StatusToTypeRatio ) );
+
+	internal static void AttachAssetRegistry( IAssetRegistry? registry )
+	{
+		IAssetRegistry? previous = Interlocked.Exchange( ref s_assetRegistry, registry );
+		if( previous is not null ) {
+			previous.AssetsChanged -= OnRuntimeAssetChanged;
+		}
+		if( registry is not null ) {
+			registry.AssetsChanged += OnRuntimeAssetChanged;
+		}
+		UiDispatcher.RunOrPost( InvalidateAllCache );
+	}
+
+	private static void OnRuntimeAssetChanged( string key )
+	{
+		UiDispatcher.RunOrPost( () => {
+			Cache.Remove( key );
+			Cache.Remove( $"{StatusKeyPrefix}{key}" );
+			TypeCache.Clear();
+			Array.Clear( StatusCache );
+			Array.Clear( StatusCached );
+		} );
+	}
 
 	public static ImageSource? Asset( string key ) => Asset( key, isStatus: false );
 
 	private static ImageSource? Asset( string key, bool isStatus )
 	{
 		string cacheKey = isStatus ? $"{StatusKeyPrefix}{key}" : key;
-		if( Cache.TryGetValue( cacheKey, out ImageSource? cached ) )
+		if( Cache.TryGetValue( cacheKey, out ImageSource? cached ) ) {
 			return cached;
+		}
 
 		int dipSize = isStatus ? TargetStatusDipSize : _targetTypeDipSize;
 		double scale = GetDisplayScale();
-		ImageSource? image = Assets.TryGetUri( key, out string? uri )
-			? uri.EndsWith( ".svg", StringComparison.OrdinalIgnoreCase )
+
+		ImageSource? image = null;
+		if( Volatile.Read( ref s_assetRegistry ) is { } runtimeAssets
+			&& runtimeAssets.TryGetBytes( key, out ReadOnlyMemory<byte> bytes, out bool isSvg ) ) {
+			image = isSvg
+				? CreateSvgSourceFromBytes( bytes, ComputeRasterPixels( dipSize, scale ), key )
+				: CreateRasterSourceFromBytes( bytes, ComputeDecodePixels( dipSize, scale ) );
+		} else if( Assets.TryGetUri( key, out string? uri ) ) {
+			image = uri.EndsWith( ".svg", StringComparison.OrdinalIgnoreCase )
 				? CreateSvgSource( uri, ComputeRasterPixels( dipSize, scale ) )
-				: CreateRasterSource( uri, ComputeDecodePixels( dipSize, scale ) )
-			: null;
+				: CreateRasterSource( uri, ComputeDecodePixels( dipSize, scale ) );
+		}
+
 		return Cache[ cacheKey ] = image;
 	}
 
 #if WINDOWS
-	private static SvgImageSource CreateSvgSource( string uri, int rasterPixels ) => new( new Uri( uri ) )
-	{
+	private static SvgImageSource CreateSvgSource( string uri, int rasterPixels ) => new( new Uri( uri ) ) {
 		RasterizePixelWidth = rasterPixels,
 		RasterizePixelHeight = rasterPixels,
 	};
 
+	private static SvgImageSource CreateSvgSourceFromBytes( ReadOnlyMemory<byte> utf8SvgBytes, int rasterPixels, string key )
+	{
+		SvgImageSource svg = new()
+		{
+			RasterizePixelWidth = rasterPixels,
+			RasterizePixelHeight = rasterPixels,
+		};
+		_ = LoadSvgBytesAsync( svg, utf8SvgBytes.ToArray(), key );
+		return svg;
+	}
+
 	private static ImageSource CreateRasterSource( string uri, int decodePixels )
 		=> new BitmapImage( new Uri( uri ) ) { DecodePixelWidth = decodePixels };
+
+	private static ImageSource CreateRasterSourceFromBytes( ReadOnlyMemory<byte> bytes, int decodePixels )
+	{
+		BitmapImage image = new() { DecodePixelWidth = decodePixels };
+		_ = LoadBitmapBytesAsync( image, bytes.ToArray() );
+		return image;
+	}
+
+	private static async Task LoadSvgBytesAsync( SvgImageSource svg, byte[] bytes, string key )
+	{
+		try {
+			using InMemoryRandomAccessStream stream = new();
+			await stream.WriteAsync( bytes.AsBuffer() );
+			stream.Seek( 0 );
+			_ = await svg.SetSourceAsync( stream );
+		} catch( Exception ex ) {
+			HackLogger.Debug( nameof( EntryIcons ), $"Runtime SVG icon '{key}' failed to load: {ex.Message}", ex );
+		}
+	}
 #else
 	private static ImageSource? CreateSvgSource( string uri, int rasterPixels )
 	{
 		string? path = TryResolveLocalAssetPath( uri );
-		if( path is null || !File.Exists( path ) )
+		if( path is null || !File.Exists( path ) ) {
 			return null;
+		}
+		try {
+			using FileStream fs = File.OpenRead( path );
+			return RasterizeSvgStream( fs, rasterPixels, uri );
+		} catch( Exception ex ) {
+			HackLogger.Debug( nameof( EntryIcons ), $"SVG icon '{uri}' failed to open: {ex.Message}", ex );
+			return null;
+		}
+	}
 
+	private static ImageSource? CreateSvgSourceFromBytes( ReadOnlyMemory<byte> utf8SvgBytes, int rasterPixels, string key )
+	{
+		using MemoryStream ms = new( utf8SvgBytes.ToArray(), writable: false );
+		return RasterizeSvgStream( ms, rasterPixels, key );
+	}
+
+	private static ImageSource? RasterizeSvgStream( Stream stream, int rasterPixels, string label )
+	{
 		int minDesktopPixels = ComputeRasterPixels( DefaultTypeIconDipSize, GetDisplayScale() );
 		int size = Math.Clamp( Math.Max( rasterPixels, minDesktopPixels ), MinRasterPixels, MaxRasterPixels );
-		try
-		{
-			using FileStream fs = File.OpenRead( path );
+		try {
 			using SKSvg svg = new();
-			SKPicture? picture = svg.Load( fs );
-			if( picture is null )
+			SKPicture? picture = svg.Load( stream );
+			if( picture is null ) {
 				return null;
+			}
 
 			SKRect bounds = picture.CullRect;
-			if( bounds.Width <= 0 || bounds.Height <= 0 )
+			if( bounds.Width <= 0 || bounds.Height <= 0 ) {
 				return null;
+			}
 
 			float scale = Math.Min( size / bounds.Width, size / bounds.Height );
 			float dx = ( size - bounds.Width * scale ) * 0.5f - bounds.Left * scale;
@@ -230,21 +303,19 @@ public static class EntryIcons
 			SKMatrix matrix = SKMatrix.CreateScaleTranslation( scale, scale, dx, dy );
 
 			using SKBitmap skBitmap = new( new SKImageInfo( size, size, SKColorType.Bgra8888, SKAlphaType.Premul ) );
-			using( SKCanvas canvas = new( skBitmap ) )
-			{
+			using( SKCanvas canvas = new( skBitmap ) ) {
 				canvas.Clear( SKColors.Transparent );
 				canvas.DrawPicture( picture, in matrix, null );
 			}
 
 			WriteableBitmap bitmap = new( size, size );
-			using( Stream pixels = bitmap.PixelBuffer.AsStream() )
+			using( Stream pixels = bitmap.PixelBuffer.AsStream() ) {
 				pixels.Write( skBitmap.GetPixelSpan() );
+			}
 			bitmap.Invalidate();
 			return bitmap;
-		}
-		catch( Exception ex )
-		{
-			HackLogger.Debug( nameof( EntryIcons ), $"SVG icon '{uri}' failed to rasterize: {ex.Message}", ex );
+		} catch( Exception ex ) {
+			HackLogger.Debug( nameof( EntryIcons ), $"SVG icon '{label}' failed to rasterize: {ex.Message}", ex );
 			return null;
 		}
 	}
@@ -261,6 +332,13 @@ public static class EntryIcons
 				return wb;
 		}
 		return new BitmapImage( new Uri( uri ) ) { DecodePixelWidth = decodePixels };
+	}
+
+	private static ImageSource? CreateRasterSourceFromBytes( ReadOnlyMemory<byte> bytes, int decodePixels )
+	{
+		int minDesktopPixels = ComputeDecodePixels( DefaultTypeIconDipSize, GetDisplayScale() );
+		int targetWidth = Math.Clamp( Math.Max( decodePixels, minDesktopPixels ), MinRasterPixels, MaxRasterPixels );
+		return BitmapImageLoader.TryCreateWriteableBitmap( bytes.ToArray(), targetWidth );
 	}
 
 	private static string? TryResolveLocalAssetPath( string uri )
@@ -280,17 +358,14 @@ public static class EntryIcons
 
 	private static int ResolveInitialTypeDipSize()
 	{
-		try
-		{
+		try {
 			if( !HackAppHost.TryGetServices( out IEditionServiceProvider? sp ) || sp is null )
 				return DefaultTypeIconDipSize;
 			double configured = sp.GetRequired<IUiConfigStore>().GlobalData.ColumnsSettings.RowHeight;
 			double clamped = Math.Clamp( configured, DisplaySettings.MinRowHeight, DisplaySettings.MaxRowHeight );
 			double rowH = sp.GetOptional<ITypographyController>()?.ComputeRowHeight( clamped ) ?? clamped;
-			return Math.Clamp( (int)Math.Round( rowH - IconVerticalPadTotal ), MinIconDipSize, MaxIconDipSize );
-		}
-		catch
-		{
+			return Math.Clamp( ( int )Math.Round( rowH - IconVerticalPadTotal ), MinIconDipSize, MaxIconDipSize );
+		} catch {
 			return DefaultTypeIconDipSize;
 		}
 	}
@@ -306,8 +381,7 @@ public static class EntryIcons
 		double scale = GetDisplayScale();
 		int typePixels = ComputeRasterPixels( _targetTypeDipSize, scale );
 		int statusPixels = ComputeRasterPixels( TargetStatusDipSize, scale );
-		foreach( KeyValuePair<string, ImageSource?> kv in Cache )
-		{
+		foreach( KeyValuePair<string, ImageSource?> kv in Cache ) {
 			if( kv.Value is not SvgImageSource svg )
 				continue;
 			int px = kv.Key.StartsWith( StatusKeyPrefix, StringComparison.Ordinal ) ? statusPixels : typePixels;
@@ -357,12 +431,11 @@ public static class EntryIcons
 	public static ImageSource? ForStatus( FileStatus status )
 	{
 		int idx = (int)status;
-		if( (uint)idx < StatusCount && StatusCached[ idx ] )
+		if( ( uint )idx < StatusCount && StatusCached[ idx ] )
 			return StatusCache[ idx ];
 
 		ImageSource? icon = Asset( status.ToString().ToLowerInvariant(), isStatus: true );
-		if( (uint)idx < StatusCount )
-		{
+		if( ( uint )idx < StatusCount ) {
 			StatusCache[ idx ] = icon;
 			StatusCached[ idx ] = true;
 		}
@@ -410,12 +483,9 @@ public static class EntryIcons
 #if WINDOWS
 	private static async Task LoadBitmapBytesAsync( BitmapImage image, byte[] bytes )
 	{
-		try
-		{
+		try {
 			await BitmapImageLoader.LoadFromBytesAsync( image, bytes );
-		}
-		catch( Exception e )
-		{
+		} catch( Exception e ) {
 			HackLogger.Debug( nameof( EntryIcons ), $"Type icon failed to decode: {e.Message}", e );
 		}
 	}
@@ -436,21 +506,27 @@ public sealed partial class StatusIconConverter : OneWayConverter
 
 public sealed partial class FileStatusDescriptionConverter : OneWayConverter
 {
-	public static string Describe( FileStatus status ) => status switch
+	public static string Describe( FileStatus status )
 	{
-		FileStatus.Lo => "Lo — Local Only",
-		FileStatus.Ro => "Ro — Remote Only",
-		FileStatus.Ok => "Ok — Latest (In Sync)",
-		FileStatus.Nv => "Nv — Newer on Server",
-		FileStatus.Lm => "Lm — Modified Locally",
-		FileStatus.Dt => "Dt — Deleted on Server",
-		FileStatus.If => "If — Ignored by Filter",
-		FileStatus.Ft => "Ft — Unregistered Type",
-		FileStatus.Cm => "Cm — Checked Out (Me)",
-		FileStatus.Co => "Co — Checked Out (Other)",
-		FileStatus.NoVersions => "No Versions",
-		_ => status.ToString(),
-	};
+		if( HackAppHost.TryGetServices( out IEditionServiceProvider? sp )
+			&& sp?.FileStatuses.GetByStatus( status ) is { } descriptor ) {
+			return $"{descriptor.Code} — {descriptor.DisplayName}";
+		}
+		return status switch {
+			FileStatus.Lo => "Lo — Local Only",
+			FileStatus.Ro => "Ro — Remote Only",
+			FileStatus.Ok => "Ok — Latest (In Sync)",
+			FileStatus.Nv => "Nv — Newer on Server",
+			FileStatus.Lm => "Lm — Modified Locally",
+			FileStatus.Dt => "Dt — Deleted on Server",
+			FileStatus.If => "If — Ignored by Filter",
+			FileStatus.Ft => "Ft — Unregistered Type",
+			FileStatus.Cm => "Cm — Checked Out (Me)",
+			FileStatus.Co => "Co — Checked Out (Other)",
+			FileStatus.NoVersions => "No Versions",
+			_ => status.ToString(),
+		};
+	}
 
 	public override object? Convert( object? value, Type targetType, object? parameter, string language )
 		=> value is FileStatus status ? Describe( status ) : string.Empty;

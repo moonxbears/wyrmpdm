@@ -87,7 +87,7 @@ public sealed class Order1ParityRegressionTests
 			.Host().WithNode();
 
 		string localFile = host.WriteVaultText( "part.txt", "local" );
-		DefaultPdmSessionContext strictSession = new( policy: PdmExecutionPolicy.HeadlessSafeDefault );
+		DefaultPdmSessionContext strictSession = new( policy: PdmExecutionPolicy.HeadlessSafeDefault with { AllowDestructive = true } );
 		PdmWorkflowService strictWf = new(
 			new RecordingReporter(),
 			resumeStore: host.ResumeStore,

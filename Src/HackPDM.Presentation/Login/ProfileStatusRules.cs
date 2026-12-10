@@ -1,3 +1,7 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Contracts;
 using HackPDM.Core.Odoo;
@@ -10,7 +14,7 @@ public readonly record struct StatusCounts( int Error, int Warning, int Info );
 
 public sealed record KeyringWarningBanner( bool IsVisible, string Title, string Message );
 
-/// <summary>Pure WinUI-free profile status, degraded-keyring warning, and saved/MRU profile switcher rules.</summary>
+/// <summary>Pure WinUI-free profile status, degraded-keyring warning, and saved/MRU profile switcher rules (zero ambient static reads).</summary>
 public static class ProfileStatusRules
 {
 	public const int MaxStatusMessages = 200;
@@ -18,21 +22,30 @@ public static class ProfileStatusRules
 	public const string DefaultKeyringDegradedWarning =
 		"The operating system keyring is unavailable or locked. Your Odoo password is kept in memory for this session only and will not be saved to disk.";
 
-	private static readonly string[] ConfigKeywords =
+	private static readonly string[] s_configKeywords =
 		[ "must be set", "database", "address is not set", "not a valid server" ];
 
-	private static readonly string[] ConnectionKeywords =
+	private static readonly string[] s_connectionKeywords =
 		[ "unencrypted", "timeout", "timed out", "refused", "unreachable", "ssl", "tls", "connect" ];
 
-	public static StatusCounts Increment( StatusCounts counts, StatusMessage status ) => Adjust( counts, status, 1 );
-	public static StatusCounts Decrement( StatusCounts counts, StatusMessage status ) => Adjust( counts, status, -1 );
-
-	private static StatusCounts Adjust( StatusCounts counts, StatusMessage status, int delta ) => status switch
+	public static StatusCounts Increment( StatusCounts counts, StatusMessage status )
 	{
-		StatusMessage.ERROR => counts with { Error = Math.Max( 0, counts.Error + delta ) },
-		StatusMessage.WARNING => counts with { Warning = Math.Max( 0, counts.Warning + delta ) },
-		_ => counts with { Info = Math.Max( 0, counts.Info + delta ) },
-	};
+		return Adjust( counts, status, 1 );
+	}
+
+	public static StatusCounts Decrement( StatusCounts counts, StatusMessage status )
+	{
+		return Adjust( counts, status, -1 );
+	}
+
+	private static StatusCounts Adjust( StatusCounts counts, StatusMessage status, int delta )
+	{
+		return status switch {
+			StatusMessage.ERROR => counts with { Error = Math.Max( 0, counts.Error + delta ) },
+			StatusMessage.WARNING => counts with { Warning = Math.Max( 0, counts.Warning + delta ) },
+			_ => counts with { Info = Math.Max( 0, counts.Info + delta ) },
+		};
+	}
 
 	public static void AppendCapped(
 		IList<BasicStatusMessage> oStatus,
@@ -43,20 +56,26 @@ public static class ProfileStatusRules
 		BasicStatusMessage? selectedMessage,
 		out bool clearSelected )
 	{
+		ArgumentNullException.ThrowIfNull( oStatus );
+		ArgumentNullException.ThrowIfNull( filteredStatus );
+		ArgumentNullException.ThrowIfNull( entry );
+		ArgumentNullException.ThrowIfNull( matchesFilter );
+
 		clearSelected = false;
-		while( oStatus.Count >= MaxStatusMessages )
-		{
+		while( oStatus.Count >= MaxStatusMessages ) {
 			BasicStatusMessage evicted = oStatus[ 0 ];
 			oStatus.RemoveAt( 0 );
 			counts = Decrement( counts, evicted.Status );
 			filteredStatus.Remove( evicted );
-			if( ReferenceEquals( evicted, selectedMessage ) )
+			if( ReferenceEquals( evicted, selectedMessage ) ) {
 				clearSelected = true;
+			}
 		}
 		oStatus.Add( entry );
 		counts = Increment( counts, entry.Status );
-		if( matchesFilter( entry ) )
+		if( matchesFilter( entry ) ) {
 			filteredStatus.Insert( 0, entry );
+		}
 	}
 
 	public static StatusCounts SyncCapped(
@@ -67,22 +86,26 @@ public static class ProfileStatusRules
 		BasicStatusMessage? selectedMessage,
 		out bool clearSelected )
 	{
+		ArgumentNullException.ThrowIfNull( source );
+		ArgumentNullException.ThrowIfNull( replaceOStatus );
+		ArgumentNullException.ThrowIfNull( replaceFilteredStatus );
+		ArgumentNullException.ThrowIfNull( matchesFilter );
+
 		int start = Math.Max( 0, source.Count - MaxStatusMessages );
 		int count = source.Count - start;
 		List<BasicStatusMessage> capped = new( count );
 		List<BasicStatusMessage> filtered = new( count );
 		StatusCounts counts = default;
 
-		for( int i = start; i < source.Count; i++ )
-		{
+		for( int i = start; i < source.Count; i++ ) {
 			BasicStatusMessage item = source[ i ];
 			capped.Add( item );
 			counts = Increment( counts, item.Status );
 		}
-		for( int i = capped.Count - 1; i >= 0; i-- )
-		{
-			if( matchesFilter( capped[ i ] ) )
+		for( int i = capped.Count - 1; i >= 0; i-- ) {
+			if( matchesFilter( capped[ i ] ) ) {
 				filtered.Add( capped[ i ] );
+			}
 		}
 
 		replaceOStatus( capped );
@@ -97,12 +120,15 @@ public static class ProfileStatusRules
 		IReadOnlyList<string> categoryFilterOptions,
 		int selectedLevelFilterIndex )
 	{
-		if( selectedCategoryFilterIndex > 0 && selectedCategoryFilterIndex < categoryFilterOptions.Count
-			&& !string.Equals( item.Category, categoryFilterOptions[ selectedCategoryFilterIndex ], StringComparison.OrdinalIgnoreCase ) )
-			return false;
+		ArgumentNullException.ThrowIfNull( item );
+		ArgumentNullException.ThrowIfNull( categoryFilterOptions );
 
-		return selectedLevelFilterIndex switch
-		{
+		if( selectedCategoryFilterIndex > 0 && selectedCategoryFilterIndex < categoryFilterOptions.Count
+			&& !string.Equals( item.Category, categoryFilterOptions[ selectedCategoryFilterIndex ], StringComparison.OrdinalIgnoreCase ) ) {
+			return false;
+		}
+
+		return selectedLevelFilterIndex switch {
 			1 => item.Status is StatusMessage.ERROR or StatusMessage.WARNING,
 			2 => item.Status is StatusMessage.ERROR,
 			3 => item.Status is StatusMessage.INFO or StatusMessage.SUCCESS or StatusMessage.FOUND,
@@ -112,22 +138,28 @@ public static class ProfileStatusRules
 
 	public static string FormatCountsText( int totalCount, StatusCounts counts )
 	{
-		if( totalCount == 0 )
+		if( totalCount == 0 ) {
 			return "No status messages";
+		}
 		List<string> parts = new( 3 );
-		if( counts.Error > 0 )
+		if( counts.Error > 0 ) {
 			parts.Add( counts.Error == 1 ? "1 error" : $"{counts.Error} errors" );
-		if( counts.Warning > 0 )
+		}
+		if( counts.Warning > 0 ) {
 			parts.Add( counts.Warning == 1 ? "1 warning" : $"{counts.Warning} warnings" );
-		if( counts.Info > 0 )
+		}
+		if( counts.Info > 0 ) {
 			parts.Add( $"{counts.Info} info" );
+		}
 		return string.Join( " · ", parts );
 	}
 
 	public static string ClassifyErrorCategory( string message )
-		=> ContainsAny( message, ConfigKeywords ) ? ProfileStatusCategory.Configuration
-			: ContainsAny( message, ConnectionKeywords ) ? ProfileStatusCategory.Connection
+	{
+		return ContainsAny( message, s_configKeywords ) ? ProfileStatusCategory.Configuration
+			: ContainsAny( message, s_connectionKeywords ) ? ProfileStatusCategory.Connection
 			: ProfileStatusCategory.Login;
+	}
 
 	public static string FormatConnectionTarget( IOdooConnectionSummary connection, string? existingUrl = null )
 	{
@@ -150,8 +182,9 @@ public static class ProfileStatusRules
 		string? rawDb )
 	{
 		string host = rawAddress?.Trim() ?? string.Empty;
-		if( host.Length == 0 )
+		if( host.Length == 0 ) {
 			return "No Odoo server configured yet";
+		}
 		string url = existingUrl is { Length: > 0 } u ? u : OdooEndpoint.BuildUrl( host, rawPort, useHttps );
 		string user = rawUser is { Length: > 0 } usr ? usr : "(no user)";
 		string db = rawDb is { Length: > 0 } d ? d : "(no db)";
@@ -160,24 +193,25 @@ public static class ProfileStatusRules
 
 	public static KeyringWarningBanner BuildKeyringWarning( bool isDegraded, string? warningDetail )
 	{
-		if( !isDegraded )
+		if( !isDegraded ) {
 			return new KeyringWarningBanner( false, string.Empty, string.Empty );
+		}
 		string detail = string.IsNullOrWhiteSpace( warningDetail )
 			? DefaultKeyringDegradedWarning
 			: warningDetail.Trim();
 		return new KeyringWarningBanner( true, KeyringDegradedTitle, detail );
 	}
 
-	public static string ResolveCurrentProfileId( OdooConnectionSettings? connection = null )
+	public static string ResolveCurrentProfileId( OdooConnectionSettings connection )
 	{
-		OdooConnectionSettings conn = connection ?? OdooDefaults.Instance.Connection;
+		ArgumentNullException.ThrowIfNull( connection );
 		return ProfileStore.BuildProfileId(
-			conn.OdooAddress,
-			conn.OdooPort,
-			conn.OdooUseHttps,
-			conn.OdooDb,
-			conn.OdooUser,
-			conn.OdooCredentialTarget );
+			connection.OdooAddress,
+			connection.OdooPort,
+			connection.OdooUseHttps,
+			connection.OdooDb,
+			connection.OdooUser,
+			connection.OdooCredentialTarget );
 	}
 
 	public static SavedProfileEntry? FindActiveSavedProfile(
@@ -190,31 +224,31 @@ public static class ProfileStatusRules
 		string? credentialTarget )
 	{
 		ArgumentNullException.ThrowIfNull( profiles );
-		if( profiles.Count == 0 )
+		if( profiles.Count == 0 ) {
 			return null;
+		}
 
 		string targetId = ProfileStore.BuildProfileId( address, port, useHttps, db, username, credentialTarget );
-		for( int i = 0; i < profiles.Count; i++ )
-		{
-			if( string.Equals( profiles[ i ].Id, targetId, StringComparison.OrdinalIgnoreCase ) )
+		for( int i = 0; i < profiles.Count; i++ ) {
+			if( string.Equals( profiles[ i ].Id, targetId, StringComparison.OrdinalIgnoreCase ) ) {
 				return profiles[ i ];
+			}
 		}
 
 		string normHost = ( address ?? string.Empty ).Trim();
 		string normDb = ( db ?? string.Empty ).Trim();
 		string normUser = ( username ?? string.Empty ).Trim();
-		if( normHost.Length == 0 && normDb.Length == 0 )
+		if( normHost.Length == 0 && normDb.Length == 0 ) {
 			return null;
+		}
 
-		for( int i = 0; i < profiles.Count; i++ )
-		{
+		for( int i = 0; i < profiles.Count; i++ ) {
 			SavedProfileEntry candidate = profiles[ i ];
 			if( candidate.OdooUseHttps == useHttps
 				&& string.Equals( candidate.OdooAddress?.Trim() ?? string.Empty, normHost, StringComparison.OrdinalIgnoreCase )
 				&& string.Equals( candidate.OdooDb?.Trim() ?? string.Empty, normDb, StringComparison.OrdinalIgnoreCase )
 				&& ( normUser.Length == 0
-					|| string.Equals( candidate.Username?.Trim() ?? string.Empty, normUser, StringComparison.OrdinalIgnoreCase ) ) )
-			{
+					|| string.Equals( candidate.Username?.Trim() ?? string.Empty, normUser, StringComparison.OrdinalIgnoreCase ) ) ) {
 				return candidate;
 			}
 		}
@@ -233,38 +267,46 @@ public static class ProfileStatusRules
 	}
 
 	public static bool CanSwitchToProfile( SavedProfileEntry? selected, string? activeProfileId, bool canMutateSession )
-		=> canMutateSession
+	{
+		return canMutateSession
 			&& selected is not null
 			&& !string.IsNullOrWhiteSpace( selected.Id )
 			&& !string.Equals( selected.Id, activeProfileId, StringComparison.OrdinalIgnoreCase );
+	}
 
 	public static bool CanSaveCurrentProfile( string? address, string? db, bool canMutateSession )
-		=> canMutateSession && ( !string.IsNullOrWhiteSpace( address ) || !string.IsNullOrWhiteSpace( db ) );
+	{
+		return canMutateSession && ( !string.IsNullOrWhiteSpace( address ) || !string.IsNullOrWhiteSpace( db ) );
+	}
 
 	/// <summary>Updates the active saved profile's PWA path when the user changes their local vault folder.</summary>
-	public static SavedProfileEntry? SyncActiveProfilePwa( string? newPwaPath, ISettingsProvider? settings = null )
+	public static SavedProfileEntry? SyncActiveProfilePwa(
+		string? newPwaPath,
+		OdooConnectionSettings connection,
+		ISettingsProvider? settings = null )
 	{
+		ArgumentNullException.ThrowIfNull( connection );
 		if( !ProfileStore.TryValidatePwaPath( newPwaPath, out string? normalizedPwa, out _ )
-			|| string.IsNullOrEmpty( normalizedPwa ) )
-		{
+			|| string.IsNullOrEmpty( normalizedPwa ) ) {
 			return null;
 		}
 
-		OdooConnectionSettings conn = OdooDefaults.Instance.Connection;
 		IReadOnlyList<SavedProfileEntry> saved = ProfileStore.GetSavedProfiles( settings );
 		SavedProfileEntry? active = FindActiveSavedProfile(
 			saved,
-			conn.OdooAddress,
-			conn.OdooPort,
-			conn.OdooUseHttps,
-			conn.OdooDb,
-			conn.OdooUser,
-			conn.OdooCredentialTarget );
-		if( active is null )
+			connection.OdooAddress,
+			connection.OdooPort,
+			connection.OdooUseHttps,
+			connection.OdooDb,
+			connection.OdooUser,
+			connection.OdooCredentialTarget );
+		if( active is null ) {
 			return null;
+		}
 
-		if( string.Equals( active.PWAPathAbsolute, normalizedPwa, PwaPaths.PathComparison ) )
+		if( string.Equals( active.PWAPathAbsolute, normalizedPwa, PwaPaths.PathComparison ) ) {
 			return active;
+		}
 
 		return ProfileStore.UpsertSavedProfile(
 			active with { PWAPathAbsolute = normalizedPwa, LastUsedUtc = DateTimeOffset.UtcNow },
@@ -279,8 +321,9 @@ public static class ProfileStatusRules
 		out SavedProfileEntry? switched )
 	{
 		ArgumentNullException.ThrowIfNull( session );
-		if( !ProfileStore.TrySwitchToSavedProfile( profileId, out switched, settings ) || switched is null )
+		if( !ProfileStore.TrySwitchToSavedProfile( profileId, out switched, settings ) || switched is null ) {
 			return false;
+		}
 
 		session.ResetSessionState( clearVersionMismatch: true );
 		return true;
@@ -292,31 +335,36 @@ public static class ProfileStatusRules
 		SavedProfileData profile,
 		bool saveToMru,
 		ISettingsProvider? settings,
+		OdooDefaults odooDefaults,
+		HackDefaults hackDefaults,
 		out SavedProfileEntry? savedEntry )
 	{
 		ArgumentNullException.ThrowIfNull( session );
 		ArgumentNullException.ThrowIfNull( profile );
+		ArgumentNullException.ThrowIfNull( odooDefaults );
+		ArgumentNullException.ThrowIfNull( hackDefaults );
 
-		OdooDefaults d = OdooDefaults.Instance;
-		string? beforeUrl = d.OdooUrl;
-		string? beforeDb = d.OdooDb;
-		string? beforeUser = d.OdooUser;
-		string? beforePass = d.OdooPass;
-		string? beforeTarget = d.OdooCredentialTarget;
-		string beforePwa = HackDefaults.Instance.PwaPathAbsolute;
+		string? beforeUrl = odooDefaults.OdooUrl;
+		string? beforeDb = odooDefaults.OdooDb;
+		string? beforeUser = odooDefaults.OdooUser;
+		string? beforePass = odooDefaults.OdooPass;
+		string? beforeTarget = odooDefaults.OdooCredentialTarget;
+		string beforePwa = hackDefaults.PwaPathAbsolute;
 
 		ProfileStore.Apply( profile );
 		session.ResetSessionState( clearVersionMismatch: true );
 		savedEntry = saveToMru ? ProfileStore.SaveCurrentProfile( settings: settings ) : null;
 
-		return !string.Equals( beforePwa, HackDefaults.Instance.PwaPathAbsolute, PwaPaths.PathComparison )
-			|| !string.Equals( beforeUrl, d.OdooUrl, StringComparison.OrdinalIgnoreCase )
-			|| !string.Equals( beforeDb, d.OdooDb, StringComparison.Ordinal )
-			|| !string.Equals( beforeUser, d.OdooUser, StringComparison.Ordinal )
-			|| !string.Equals( beforePass, d.OdooPass, StringComparison.Ordinal )
-			|| !string.Equals( beforeTarget, d.OdooCredentialTarget, StringComparison.Ordinal );
+		return !string.Equals( beforePwa, hackDefaults.PwaPathAbsolute, PwaPaths.PathComparison )
+			|| !string.Equals( beforeUrl, odooDefaults.OdooUrl, StringComparison.OrdinalIgnoreCase )
+			|| !string.Equals( beforeDb, odooDefaults.OdooDb, StringComparison.Ordinal )
+			|| !string.Equals( beforeUser, odooDefaults.OdooUser, StringComparison.Ordinal )
+			|| !string.Equals( beforePass, odooDefaults.OdooPass, StringComparison.Ordinal )
+			|| !string.Equals( beforeTarget, odooDefaults.OdooCredentialTarget, StringComparison.Ordinal );
 	}
 
 	private static bool ContainsAny( string text, string[] keywords )
-		=> keywords.Any( k => text.Contains( k, StringComparison.OrdinalIgnoreCase ) );
+	{
+		return keywords.Any( k => text.Contains( k, StringComparison.OrdinalIgnoreCase ) );
+	}
 }

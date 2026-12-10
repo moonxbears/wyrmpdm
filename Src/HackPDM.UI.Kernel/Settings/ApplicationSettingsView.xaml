@@ -22,7 +22,6 @@
 			Grid.Row="1"
 			Margin="16,0"
 			IsAddTabButtonVisible="False"
-			SelectionChanged="SettingsSections_SelectionChanged"
 			TabWidthMode="SizeToContent" />
 		<Border
 			Grid.Row="1"
@@ -30,6 +29,20 @@
 			VerticalAlignment="Bottom"
 			Background="{ThemeResource OutlineVariantBrush}" />
 
-		<Frame x:Name="SectionFrame" Grid.Row="2" />
+		<Grid Grid.Row="2" RowDefinitions="*,Auto">
+			<Frame x:Name="SectionFrame" Grid.Row="0" />
+			<ScrollViewer
+				x:Name="SectionExtraCardsHost"
+				Grid.Row="1"
+				MaxHeight="320"
+				Visibility="Collapsed">
+				<StackPanel
+					x:Name="SectionExtraCardsPanel"
+					MaxWidth="820"
+					Margin="24,0,24,20"
+					HorizontalAlignment="Left"
+					Spacing="12" />
+			</ScrollViewer>
+		</Grid>
 	</Grid>
 </Page>

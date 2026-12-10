@@ -21,21 +21,23 @@
 					Grid.Column="1"
 					VerticalAlignment="Center"
 					Orientation="Horizontal">
-					<ContentPresenter
-						x:Name="DecoratorToggleSlot"
-						Visibility="Collapsed" />
-					<Button
-						Click="ExpandAll_Click"
-						Style="{StaticResource PaneIconButtonStyle}"
-						ToolTipService.ToolTip="Expand all folders">
-						<FontIcon FontSize="14" Glyph="&#xE70D;" />
-					</Button>
-					<Button
-						Click="CollapseAll_Click"
-						Style="{StaticResource PaneIconButtonStyle}"
-						ToolTipService.ToolTip="Collapse all folders">
-						<FontIcon FontSize="14" Glyph="&#xE70E;" />
-					</Button>
+					<StackPanel
+						x:Name="HeaderActionsPanel"
+						VerticalAlignment="Center"
+						Orientation="Horizontal">
+						<Button
+							Click="ExpandAll_Click"
+							Style="{StaticResource PaneIconButtonStyle}"
+							ToolTipService.ToolTip="Expand all folders">
+							<FontIcon FontSize="14" Glyph="&#xE70D;" />
+						</Button>
+						<Button
+							Click="CollapseAll_Click"
+							Style="{StaticResource PaneIconButtonStyle}"
+							ToolTipService.ToolTip="Collapse all folders">
+							<FontIcon FontSize="14" Glyph="&#xE70E;" />
+						</Button>
+					</StackPanel>
 					<ContentPresenter x:Name="ExtraActionsHost" Visibility="Collapsed" />
 				</StackPanel>
 			</Grid>
@@ -65,9 +67,10 @@
 								Style="{StaticResource HackFolderTreeViewItemStyle}"
 								ToolTipService.ToolTip="{x:Bind TooltipText, Mode=OneWay}">
 								<StackPanel VerticalAlignment="Stretch" Orientation="Horizontal">
-									<ContentPresenter
-										x:Name="LeadingDecoratorHost"
+									<StackPanel
+										x:Name="LeadingAdornersPanel"
 										VerticalAlignment="Stretch"
+										Orientation="Horizontal"
 										Visibility="Collapsed" />
 									<controls:FolderIcon
 										Margin="0,0,6,0"
@@ -96,6 +99,12 @@
 											Style="{StaticResource LabelSmall}"
 											Text="{x:Bind SubfolderCountText, Mode=OneWay}" />
 									</Border>
+									<StackPanel
+										x:Name="TrailingAdornersPanel"
+										VerticalAlignment="Center"
+										Orientation="Horizontal"
+										Spacing="4"
+										Visibility="Collapsed" />
 								</StackPanel>
 							</TreeViewItem>
 						</DataTemplate>

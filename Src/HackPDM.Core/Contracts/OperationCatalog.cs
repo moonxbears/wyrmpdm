@@ -48,6 +48,20 @@ public interface IOperationCatalog
 	bool TryGet( string name, out OperationDescriptor descriptor );
 }
 
+/// <summary>
+/// Extensible operation catalog allowing registration, replacement, and removal of strictly read-only
+/// <see cref="OperationKind.Query"/> descriptors while keeping all built-in <see cref="CoreOperationCatalog"/>
+/// descriptors immutable and non-removable.
+/// </summary>
+public interface IExtensibleOperationCatalog : IOperationCatalog
+{
+	void AddQuery( OperationDescriptor descriptor );
+	void ReplaceQuery( string operationName, OperationDescriptor replacement );
+	bool RemoveQuery( string operationName );
+	IReadOnlyList<OperationDescriptor> GetQueryExtensions();
+	IReadOnlySet<string> GetMutationNames();
+}
+
 /// <summary>Zero-dependency AOT-safe operation catalog describing every canonical read query, plan, and mutation.</summary>
 public sealed class CoreOperationCatalog : IOperationCatalog
 {
@@ -419,4 +433,167 @@ public sealed class CoreOperationCatalog : IOperationCatalog
 
 	public bool TryGet( string name, out OperationDescriptor descriptor )
 		=> ByName.TryGetValue( name, out descriptor! );
+}
+
+/// <summary>
+/// Thread-safe default implementation of <see cref="IExtensibleOperationCatalog"/> composing
+/// immutable <see cref="CoreOperationCatalog"/> entries with read-only <see cref="OperationKind.Query"/> extensions.
+/// </summary>
+public sealed class ExtensibleOperationCatalog : IExtensibleOperationCatalog
+{
+	private readonly Lock _gate = new();
+	private readonly IOperationCatalog _coreCatalog;
+	private readonly FrozenSet<string> _coreNames;
+	private readonly List<OperationDescriptor> _extensions = [];
+	private IReadOnlyList<OperationDescriptor> _all;
+	private FrozenDictionary<string, OperationDescriptor> _byName;
+
+	public ExtensibleOperationCatalog( IOperationCatalog? coreCatalog = null )
+	{
+		this._coreCatalog = coreCatalog ?? CoreOperationCatalog.Instance;
+		OperationDescriptor[] coreDescriptors = [ .. this._coreCatalog.GetAll() ];
+		this._coreNames = coreDescriptors
+			.Select( static d => d.Name )
+			.ToFrozenSet( StringComparer.OrdinalIgnoreCase );
+		this._all = coreDescriptors;
+		this._byName = coreDescriptors.ToFrozenDictionary( static d => d.Name, StringComparer.OrdinalIgnoreCase );
+	}
+
+	public IReadOnlyList<OperationDescriptor> GetAll()
+	{
+		lock( this._gate )
+			return this._all;
+	}
+
+	public bool TryGet( string name, out OperationDescriptor descriptor )
+	{
+		ArgumentException.ThrowIfNullOrWhiteSpace( name );
+		FrozenDictionary<string, OperationDescriptor> map;
+		lock( this._gate )
+			map = this._byName;
+		return map.TryGetValue( name, out descriptor! );
+	}
+
+	public IReadOnlyList<OperationDescriptor> GetQueryExtensions()
+	{
+		lock( this._gate )
+			return [ .. this._extensions ];
+	}
+
+	public IReadOnlySet<string> GetMutationNames()
+	{
+		lock( this._gate ) {
+			return this._all
+				.Where( static d => d.Kind == OperationKind.Mutation )
+				.Select( static d => d.Name )
+				.ToFrozenSet( StringComparer.OrdinalIgnoreCase );
+		}
+	}
+
+	public void AddQuery( OperationDescriptor descriptor )
+	{
+		ValidateReadOnlyQueryDescriptor( descriptor );
+
+		lock( this._gate ) {
+			if( this._coreNames.Contains( descriptor.Name ) ) {
+				throw new InvalidOperationException(
+					$"Cannot shadow built-in Core operation '{descriptor.Name}'." );
+			}
+			if( this._byName.ContainsKey( descriptor.Name ) ) {
+				throw new InvalidOperationException(
+					$"Operation '{descriptor.Name}' is already registered in the catalog." );
+			}
+
+			this._extensions.Add( descriptor );
+			this.RebuildLocked();
+		}
+	}
+
+	public void ReplaceQuery( string operationName, OperationDescriptor replacement )
+	{
+		ArgumentException.ThrowIfNullOrWhiteSpace( operationName );
+		ValidateReadOnlyQueryDescriptor( replacement );
+
+		lock( this._gate ) {
+			if( this._coreNames.Contains( operationName ) || this._coreNames.Contains( replacement.Name ) ) {
+				throw new InvalidOperationException(
+					$"Cannot replace built-in Core operation '{operationName}'." );
+			}
+
+			int idx = this.FindExtensionIndexLocked( operationName );
+			if( idx < 0 ) {
+				throw new InvalidOperationException(
+					$"Query extension '{operationName}' is not registered in the catalog." );
+			}
+
+			if( !string.Equals( operationName, replacement.Name, StringComparison.OrdinalIgnoreCase )
+				&& this._byName.ContainsKey( replacement.Name ) ) {
+				throw new InvalidOperationException(
+					$"Operation '{replacement.Name}' is already registered in the catalog." );
+			}
+
+			this._extensions[ idx ] = replacement;
+			this.RebuildLocked();
+		}
+	}
+
+	public bool RemoveQuery( string operationName )
+	{
+		ArgumentException.ThrowIfNullOrWhiteSpace( operationName );
+
+		lock( this._gate ) {
+			if( this._coreNames.Contains( operationName ) ) {
+				throw new InvalidOperationException(
+					$"Cannot remove built-in Core operation '{operationName}'." );
+			}
+
+			int idx = this.FindExtensionIndexLocked( operationName );
+			if( idx < 0 )
+				return false;
+
+			this._extensions.RemoveAt( idx );
+			this.RebuildLocked();
+			return true;
+		}
+	}
+
+	private int FindExtensionIndexLocked( string operationName )
+	{
+		for( int i = 0; i < this._extensions.Count; i++ ) {
+			if( string.Equals( this._extensions[ i ].Name, operationName, StringComparison.OrdinalIgnoreCase ) )
+				return i;
+		}
+		return -1;
+	}
+
+	private void RebuildLocked()
+	{
+		OperationDescriptor[] combined = [ .. this._coreCatalog.GetAll(), .. this._extensions ];
+		this._all = combined;
+		this._byName = combined.ToFrozenDictionary( static d => d.Name, StringComparer.OrdinalIgnoreCase );
+	}
+
+	private static void ValidateReadOnlyQueryDescriptor( OperationDescriptor descriptor )
+	{
+		ArgumentNullException.ThrowIfNull( descriptor );
+		if( string.IsNullOrWhiteSpace( descriptor.Name ) )
+			throw new ArgumentException( "Operation descriptor name cannot be empty.", nameof( descriptor ) );
+
+		if( descriptor.Kind != OperationKind.Query ) {
+			throw new InvalidOperationException(
+				$"Server-mutation parity violation: extension '{descriptor.Name}' has Kind='{descriptor.Kind}', "
+				+ "but only OperationKind.Query extensions are permitted." );
+		}
+
+		if( !descriptor.Capabilities.HasFlag( PdmOperationCapabilities.ReadOnly ) ) {
+			throw new InvalidOperationException(
+				$"Server-mutation parity violation: extension '{descriptor.Name}' must declare PdmOperationCapabilities.ReadOnly." );
+		}
+
+		if( descriptor.Capabilities.HasFlag( PdmOperationCapabilities.Destructive )
+			|| descriptor.Capabilities.HasFlag( PdmOperationCapabilities.RequiresWorkspaceLock ) ) {
+			throw new InvalidOperationException(
+				$"Server-mutation parity violation: read extension '{descriptor.Name}' cannot declare Destructive or RequiresWorkspaceLock." );
+		}
+	}
 }

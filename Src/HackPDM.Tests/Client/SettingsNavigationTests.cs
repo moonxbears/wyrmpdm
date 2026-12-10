@@ -21,7 +21,8 @@ public sealed class SettingsNavigationTests
 	];
 
 	private static SettingsSectionContribution CreateSection( string id, string key, Type pageType, int order )
-		=> new(
+	{
+		return new SettingsSectionContribution(
 			id,
 			key,
 			key,
@@ -29,19 +30,21 @@ public sealed class SettingsNavigationTests
 			ArgbColor.FromPacked( 0xFF_AABBCC ),
 			ArgbColor.FromPacked( 0xFF_334455 ),
 			pageType,
-			order );
+			new SlotAnchor( Order: order ) );
+	}
 
 	private static NavPageContribution CreateNavPage(
 		NavPageId id,
 		int order,
 		bool requiresActiveSession = false,
 		bool allowOnVersionMismatch = false )
-		=> new(
+	{
+		return new NavPageContribution(
 			$"nav.{id.Value}",
 			id,
 			typeof( object ),
 			id.Value,
-			order,
+			new SlotAnchor( Order: order ),
 			$"{id.Value}RailItem",
 			"\uE713",
 			id.Value,
@@ -53,6 +56,7 @@ public sealed class SettingsNavigationTests
 				ArgbColor.FromPacked( 0xFF_000000 ) ),
 			requiresActiveSession,
 			allowOnVersionMismatch );
+	}
 
 	[Fact]
 	public void OpenSettingsSection_QueuesSectionAndNavigatesToSettings_ConsumedOnce()

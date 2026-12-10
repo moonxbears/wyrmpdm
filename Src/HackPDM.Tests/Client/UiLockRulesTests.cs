@@ -1,3 +1,4 @@
+using HackPDM.Presentation.Commands;
 
 namespace HackPDM.Tests.Client;
 
@@ -8,7 +9,9 @@ public sealed class UiLockRulesTests
 	[InlineData( WindowPresetKeys.HackFileManager, "MainWindow", "HomeView" )]
 	[InlineData( null, "Window", "HomeView" )]
 	public void ClassifyWindow_MainShellUsesPartialLock( string? presetKey, string? windowType, string? contentType )
-		=> Assert.Equal( WindowLockPolicy.PartialMainShell, UiLockRules.ClassifyWindow( presetKey, windowType, contentType ) );
+	{
+		Assert.Equal( WindowLockPolicy.PartialMainShell, UiLockRules.ClassifyWindow( presetKey, windowType, contentType ) );
+	}
 
 	[Theory]
 	[InlineData( WindowPresetKeys.StatusDialogView, "Window", "StatusDialogView" )]
@@ -19,7 +22,9 @@ public sealed class UiLockRulesTests
 	[InlineData( WindowPresetKeys.MessageBox, "Window", null )]
 	[InlineData( null, "Window", "MessageBox" )]
 	public void ClassifyWindow_StatusDialogAndMessageBoxAreExempt( string? presetKey, string? windowType, string? contentType )
-		=> Assert.Equal( WindowLockPolicy.Exempt, UiLockRules.ClassifyWindow( presetKey, windowType, contentType ) );
+	{
+		Assert.Equal( WindowLockPolicy.Exempt, UiLockRules.ClassifyWindow( presetKey, windowType, contentType ) );
+	}
 
 	[Theory]
 	[InlineData( WindowPresetKeys.SearchOdooView, "Window", "SearchOdooView" )]
@@ -29,7 +34,9 @@ public sealed class UiLockRulesTests
 	[InlineData( "SecondaryWindow", "SecondaryWindow", "Grid" )]
 	[InlineData( "TemplateWindow", "Window", null )]
 	public void ClassifyWindow_OtherSecondaryWindowsAreLockedEntirely( string? presetKey, string? windowType, string? contentType )
-		=> Assert.Equal( WindowLockPolicy.LockEntireWindow, UiLockRules.ClassifyWindow( presetKey, windowType, contentType ) );
+	{
+		Assert.Equal( WindowLockPolicy.LockEntireWindow, UiLockRules.ClassifyWindow( presetKey, windowType, contentType ) );
+	}
 
 	[Fact]
 	public void NavRailItems_OnlyStatusRemainsEnabledWhenLocked()
@@ -44,16 +51,35 @@ public sealed class UiLockRulesTests
 	}
 
 	[Fact]
-	public void Shortcuts_OnlyStatusToggleAllowedWhenLocked()
+	public void Shortcuts_OnlyAllowWhileUiLockedShortcutsPermittedWhenLocked()
 	{
-		Assert.True( UiLockRules.IsShortcutAllowed( ShellShortcutKind.ToggleStatus, isUiLocked: true ) );
-		Assert.True( UiLockRules.IsShortcutAllowed( ShellShortcutKind.None, isUiLocked: true ) );
-		Assert.False( UiLockRules.IsShortcutAllowed( ShellShortcutKind.GoBack, isUiLocked: true ) );
-		Assert.False( UiLockRules.IsShortcutAllowed( ShellShortcutKind.ToggleSearch, isUiLocked: true ) );
-		Assert.False( UiLockRules.IsShortcutAllowed( ShellShortcutKind.NavigatePage, isUiLocked: true ) );
+		ShortcutDescriptor toggleStatus = new(
+			"kernel.shortcut.shell.toggleStatus",
+			new KeyChord( "S", KeyModifiers.Alt ),
+			ShortcutScope.Global,
+			"kernel.cmd.shell.toggleStatus",
+			AllowWhileUiLocked: true );
+		ShortcutDescriptor goBack = new(
+			"kernel.shortcut.shell.goBack",
+			new KeyChord( "Left", KeyModifiers.Alt ),
+			ShortcutScope.Global,
+			"kernel.cmd.shell.goBack",
+			AllowWhileUiLocked: false );
+		ShortcutDescriptor toggleSearch = new(
+			"kernel.shortcut.shell.toggleSearch",
+			new KeyChord( "F", KeyModifiers.Control ),
+			ShortcutScope.Global,
+			"kernel.cmd.shell.toggleSearch",
+			AllowWhileUiLocked: false );
 
-		foreach( ShellShortcutKind kind in Enum.GetValues<ShellShortcutKind>() )
-			Assert.True( UiLockRules.IsShortcutAllowed( kind, isUiLocked: false ) );
+		Assert.True( UiLockRules.IsShortcutAllowed( toggleStatus, isUiLocked: true ) );
+		Assert.False( UiLockRules.IsShortcutAllowed( goBack, isUiLocked: true ) );
+		Assert.False( UiLockRules.IsShortcutAllowed( toggleSearch, isUiLocked: true ) );
+
+		ShortcutDescriptor[] all = [ toggleStatus, goBack, toggleSearch ];
+		for( int i = 0; i < all.Length; i++ ) {
+			Assert.True( UiLockRules.IsShortcutAllowed( all[ i ], isUiLocked: false ) );
+		}
 	}
 
 	[Fact]

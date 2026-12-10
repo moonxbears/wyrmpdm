@@ -1,18 +1,50 @@
+using System;
+
 using HackPDM.Infrastructure;
+using HackPDM.Presentation.Contracts;
 using HackPDM.UI.Kernel.Hosting;
 
 using Microsoft.UI.Xaml.Controls;
 
 namespace HackPDM.Settings;
 
-/// <summary>Displays application version, server update policy, and on-demand update checks.</summary>
+/// <summary>Displays branded edition identity, server update policy, on-demand update checks, and extensible About sections.</summary>
 public sealed partial class AboutUpdatesView : Page
 {
-	public AboutUpdatesViewModel ViewModel { get; } = KernelModule.CreateAboutUpdates( HackAppHost.Services );
+	private readonly IEditionServiceProvider _services;
+	private readonly UiSubscriptionScope _lifecycleScope = new();
 
-	public AboutUpdatesView()
+	public AboutUpdatesViewModel ViewModel { get; }
+
+	public AboutUpdatesView( AboutUpdatesViewModel viewModel, IEditionServiceProvider services )
 	{
-		InitializeComponent();
-		OperationLockedViewModelBase.BindLifecycle( this, ViewModel );
+		ArgumentNullException.ThrowIfNull( viewModel );
+		ArgumentNullException.ThrowIfNull( services );
+
+		this.ViewModel = viewModel;
+		this._services = services;
+
+		this.InitializeComponent();
+		OperationLockedViewModelBase.BindLifecycle(
+			this,
+			this.ViewModel,
+			onLoaded: this.OnLoaded,
+			onUnloaded: this.OnUnloaded,
+			disposeOnUnload: true );
+	}
+
+	private void OnLoaded()
+	{
+		this._lifecycleScope.Clear();
+		SettingsCardHost host = SettingsCardHost.Attach(
+			this.AboutExtraSectionsPanel,
+			UiSlotKeys.SettingsAboutSections,
+			this._services );
+		this._lifecycleScope.Add( host );
+	}
+
+	private void OnUnloaded()
+	{
+		this._lifecycleScope.Clear();
 	}
 }

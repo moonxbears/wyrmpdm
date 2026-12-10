@@ -1,86 +1,137 @@
 using System;
-using System.Collections.Frozen;
 using System.Collections.Generic;
-using System.Linq;
-using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
 
 using HackPDM.Core.Application;
 using HackPDM.Core.Configuration;
-using HackPDM.Core.Contracts;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Primitives;
-using HackPDM.Core.Queries;
-using HackPDM.Core.Services;
 using HackPDM.Infrastructure;
+using HackPDM.Presentation.Commands;
 using HackPDM.Presentation.Contracts;
+using HackPDM.Presentation.Events;
 using HackPDM.Presentation.Navigation;
+using HackPDM.Presentation.Pipelines;
+using HackPDM.Presentation.Slots;
 using HackPDM.Presentation.State;
-using HackPDM.Presentation.Windowing;
 using HackPDM.Status;
-using HackPDM.Storage;
+using HackPDM.UI.Contracts;
 
 using Microsoft.UI.Dispatching;
 
 namespace HackPDM.UI.Kernel.Hosting;
 
 /// <summary>
-/// Composition root replacing static AppComposition.
-/// Seals core PDM services behind <see cref="ISealedPdmServices"/> while allowing edition modules
-/// to configure UI services, slots, and window presets.
+/// Composition root sealing Core PDM services behind <see cref="ISealedPdmServices"/> and orchestrating
+/// 4-phase <see cref="IFeatureModule"/> composition, startup, shell readiness, and deterministic shutdown.
 /// </summary>
 public static class HackAppHost
 {
-	private static readonly Lock BuildGate = new();
-	private static EditionHostState? _current;
+	private static readonly Lock s_buildGate = new();
+	private static EditionHostState? s_current;
 
-	public static bool IsBuilt => Volatile.Read( ref _current ) is not null;
+	public static bool IsBuilt => Volatile.Read( ref s_current ) is not null;
 
-	public static IEditionServiceProvider Services
-		=> Volatile.Read( ref _current )?.Provider
-			?? throw new InvalidOperationException( "HackAppHost has not been built yet. Call HackAppHost.Build(...) first." );
+	public static IEditionServiceProvider Services => Volatile.Read( ref s_current )?.Provider
+		?? throw new InvalidOperationException( "HackAppHost has not been built yet. Call HackAppHost.Build(...) first." );
 
 	public static bool TryGetServices( out IEditionServiceProvider? services )
 	{
-		services = Volatile.Read( ref _current )?.Provider;
+		services = Volatile.Read( ref s_current )?.Provider;
 		return services is not null;
 	}
 
-	public static IEditionServiceProvider Build( Action<HackAppHostBuilder> configure )
+	/// <summary>
+	/// Executes Phase 0 (<see cref="IFeatureModule.RegisterSchema"/>), invokes optional
+	/// <paramref name="afterSchemaRegistered"/> (e.g., <c>AppSettingsStore.StartPreload</c>),
+	/// and executes Phase 1 (<see cref="IFeatureModule.Configure"/>) in topological dependency order.
+	/// </summary>
+	public static IEditionServiceProvider Build(
+		Action<HackAppHostBuilder> configure,
+		Action? afterSchemaRegistered = null )
 	{
 		ArgumentNullException.ThrowIfNull( configure );
-		lock( BuildGate ) {
+		lock( s_buildGate ) {
 			HackAppHostBuilder builder = new();
 			builder.AddModule( new KernelModule() );
 			configure( builder );
 
-			EditionHostState state = builder.BuildCore();
-			Volatile.Write( ref _current, state );
-
-			foreach( IFeatureModule module in state.OrderedModules )
-				module.OnHostStarted( state.Provider );
-
+			EditionHostState state = builder.BuildCore( afterSchemaRegistered );
+			Volatile.Write( ref s_current, state );
 			return state.Provider;
 		}
 	}
 
+	/// <summary>Phase 2: runs <see cref="IFeatureModule.StartAsync"/> across all configured modules.</summary>
+	public static Task StartAsync( CancellationToken ct = default )
+	{
+		EditionHostState state = Volatile.Read( ref s_current )
+			?? throw new InvalidOperationException( "HackAppHost has not been built yet." );
+		return state.Plugins.StartAllAsync( ct );
+	}
+
+	/// <summary>Phase 3: runs <see cref="IFeatureModule.OnShellReadyAsync"/> after MainWindow and HomeView mount.</summary>
+	public static Task NotifyShellReadyAsync( CancellationToken ct = default )
+	{
+		EditionHostState state = Volatile.Read( ref s_current )
+			?? throw new InvalidOperationException( "HackAppHost has not been built yet." );
+		return state.Plugins.NotifyShellReadyAsync( ct );
+	}
+
+	/// <summary>Evaluates cancellable <see cref="IAppLifecycleHook.OnBeforeShutdownAsync"/> hooks.</summary>
+	public static Task<bool> RequestShutdownApprovalAsync( CancellationToken ct = default )
+	{
+		if( Volatile.Read( ref s_current ) is not { } state ) {
+			return Task.FromResult( true );
+		}
+		return state.Plugins.RequestShutdownApprovalAsync( ct );
+	}
+
+	/// <summary>Runs deterministic reverse-topological module stop/dispose, singleton disposal, and log/settings flush.</summary>
+	public static Task ShutdownAsync( CancellationToken ct = default )
+	{
+		if( Volatile.Read( ref s_current ) is not { } state ) {
+			return Task.CompletedTask;
+		}
+		return state.Plugins.ShutdownAsync( ct );
+	}
+
+	/// <summary>Best-effort synchronous cleanup invoked from fatal unhandled crash handlers.</summary>
+	internal static void ShutdownOnCrash()
+	{
+		if( Volatile.Read( ref s_current ) is not { } state ) {
+			return;
+		}
+		try {
+			state.Pdm.DisposeLocalFilesIfCreated();
+		} catch {
+		}
+		try {
+			state.Plugins.ShutdownAsync( CancellationToken.None ).Wait( TimeSpan.FromSeconds( 1 ) );
+		} catch {
+		}
+	}
+
 	internal static void InitializeDispatcher( DispatcherQueue queue )
-		=> UiDispatcher.Current = new DispatcherQueueUiDispatcher( queue );
+	{
+		UiDispatcher.Current = new DispatcherQueueUiDispatcher( queue );
+	}
 
 	internal static void InitializeDefaults()
 	{
 		ISettingsProvider settings = Services.Pdm.Settings;
 		_ = new HackDefaults( settings );
 		_ = new OdooDefaults( settings );
-		if( settings.Get<string>( nameof( PdmConstants.TemporaryPath ) ) is { Length: > 0 } tempPath )
+		if( settings.Get<string>( nameof( PdmConstants.TemporaryPath ) ) is { Length: > 0 } tempPath ) {
 			PdmConstants.TemporaryPath = tempPath;
+		}
 	}
 
 	internal static bool TryGetWorkflow( out IPdmWorkflowService? workflow )
 	{
-		if( Volatile.Read( ref _current ) is { } host && host.Pdm.IsWorkflowCreated ) {
+		if( Volatile.Read( ref s_current ) is { } host && host.Pdm.IsWorkflowCreated ) {
 			workflow = host.Pdm.Workflow;
 			return true;
 		}
@@ -89,12 +140,15 @@ public static class HackAppHost
 	}
 
 	public static void DisposeLocalFilesIfCreated()
-		=> Volatile.Read( ref _current )?.Pdm.DisposeLocalFilesIfCreated();
-
-	internal static Task OnVaultPathChangedAsync()
 	{
-		if( !TryGetServices( out IEditionServiceProvider? sp ) || sp is null )
-			return Task.CompletedTask;
+		Volatile.Read( ref s_current )?.Pdm.DisposeLocalFilesIfCreated();
+	}
+
+	internal static async Task OnVaultPathChangedAsync()
+	{
+		if( !TryGetServices( out IEditionServiceProvider? sp ) || sp is null ) {
+			return;
+		}
 
 		UiDispatcher.RunOrPost( () => {
 			EntryIcons.ClearServerCache();
@@ -102,23 +156,48 @@ public static class HackAppHost
 		} );
 		sp.GetRequired<FileManagerState>().Reset();
 		string vault = PwaPaths.Vault;
-		return Task.Run( () => sp.Pdm.LocalFiles.Watch( vault ) );
+		await Task.Run( () => sp.Pdm.LocalFiles.Watch( vault ) ).ConfigureAwait( false );
+
+		IReadOnlyList<ISessionLifecycleHook> sessionHooks = sp.LifecycleHooks.GetSessionHooks();
+		for( int i = 0; i < sessionHooks.Count; i++ ) {
+			try {
+				await sessionHooks[ i ].OnVaultPathChangedAsync( previousPath: null, vault ).ConfigureAwait( false );
+			} catch( Exception ex ) {
+				HackLogger.Warn( nameof( HackAppHost ), $"Session hook '{sessionHooks[ i ].HookId}' failed on vault change: {ex.Message}", ex );
+			}
+		}
 	}
 
 	internal static Task LocateInFileManagerAsync( IReadOnlyList<string> segments, string? fileName )
-		=> LocateInFileManagerAsync( segments, fileName, notifyOnFailure: true );
+	{
+		return LocateInFileManagerAsync( segments, fileName, notifyOnFailure: true );
+	}
 
-	internal static Task LocateInFileManagerAsync(
+	internal static async Task LocateInFileManagerAsync(
 		IReadOnlyList<string> segments,
 		string? fileName,
 		bool notifyOnFailure )
 	{
-		if( !TryGetServices( out IEditionServiceProvider? sp ) || sp is null )
-			return Task.CompletedTask;
-		return UiDispatcher.RunAsync( () => {
-			Task located = sp.GetRequired<FileManagerState>().RequestLocateAsync( segments, fileName, notifyOnFailure );
+		if( !TryGetServices( out IEditionServiceProvider? sp ) || sp is null ) {
+			return;
+		}
+
+		UiEventEnvelope<LocateRequestEventPayload> envelope = await sp.Events.PublishAsync(
+			new LocateRequestEventPayload( segments, fileName, notifyOnFailure ) );
+		if( envelope.IsCancelled ) {
+			return;
+		}
+
+		LocateRequestEventPayload payload = envelope.Payload;
+		await UiDispatcher.RunAsync( async () => {
+			if( sp.GetOptional<IFileManagerViewController>() is { IsViewActive: true } controller ) {
+				await controller.LocateAsync( payload.Segments, payload.FileName, payload.NotifyOnFailure );
+				return;
+			}
+			Task located = sp.GetRequired<FileManagerState>().RequestLocateAsync(
+				payload.Segments, payload.FileName, payload.NotifyOnFailure );
 			sp.GetRequired<INavigationService>().NavigateTo( NavPageId.FileManager );
-			return located;
+			await located;
 		} );
 	}
 }
@@ -130,388 +209,157 @@ public sealed class HackAppHostBuilder
 	public HackAppHostBuilder AddModule( IFeatureModule module )
 	{
 		ArgumentNullException.ThrowIfNull( module );
-		_modules.Add( module );
+		this._modules.Add( module );
 		return this;
 	}
 
-	internal EditionHostState BuildCore()
+	internal EditionHostState BuildCore( Action? afterSchemaRegistered = null )
 	{
-		SealedPdmServices pdm = new();
-		UiSlotRegistry slots = new();
+		IReadOnlyList<IFeatureModule> ordered = PluginModuleOrderResolver.ResolveOrder( this._modules );
+
+		SettingsSchemaRegistry settingsSchemas = new();
 		WindowPresetRegistry windowPresets = new();
-		OverridableUiServices ui = new();
-		EditionServices editionServices = new( pdm, ui, slots, windowPresets );
+		ContributionSlotStore slots = new();
+		CommandRegistry commands = new();
+		ShortcutRegistry shortcuts = new();
+		UiEventBus events = new();
+		EntryColumnRegistry entryColumns = new( slots, slots );
+		EntryFilterPipeline entryFilters = new();
+		FolderFilterPipeline folderFilters = new();
+		EntryRowEnricherPipeline entryEnrichers = new();
+		FileStatusDescriptorRegistry fileStatuses = new();
+		FileOpenHandlerRegistry fileOpenHandlers = new();
+		InspectorTabRegistry inspectorTabs = new( slots, slots );
+		SearchFilterRegistry searchFilters = new();
+		ChangeBucketClassifierRegistry changeClassifiers = new();
+		LifecycleHookRegistry lifecycleHooks = new();
+		AutomationCommandRegistry automationCommands = new();
 
-		List<IFeatureModule> ordered = _modules
-			.Select( static ( m, i ) => ( Module: m, Index: i ) )
-			.OrderBy( static x => x.Module.Order )
-			.ThenBy( static x => x.Index )
-			.Select( static x => x.Module )
-			.ToList();
+		EditionServiceContainer container = new();
+		UiComponentRegistry components = new();
+		PageActivator pages = new( components );
+		PreviewRendererRegistry previewRenderers = new();
+		ResourceRegistry resources = new();
+		AssetRegistry assets = new();
+		FontRegistry fonts = new( registerSystemDefault: true );
 
-		foreach( IFeatureModule module in ordered )
-			module.Configure( editionServices );
+		// Phase 0: Register schemas, AOT JsonTypeInfo resolvers, recoverers, and window presets BEFORE settings preload.
+		// Construct SealedPdmServices AFTER Phase 0 + afterSchemaRegistered so settings preload sees all resolvers.
+		Dictionary<string, PluginRegistrationScope> moduleScopes = new( ordered.Count, StringComparer.OrdinalIgnoreCase );
+		Dictionary<string, Exception> phaseZeroFailures = new( StringComparer.OrdinalIgnoreCase );
+		for( int i = 0; i < ordered.Count; i++ ) {
+			IFeatureModule module = ordered[ i ];
+			PluginRegistrationScope scope = new( module.Manifest.Id );
+			moduleScopes[ module.Manifest.Id ] = scope;
+			try {
+				IWindowPresetRegistry scopedPresets = windowPresets.CreateScopedRegistry( module.Manifest.Id );
+				ScopedSchemaRegistry schemaRegistry = new( settingsSchemas, scopedPresets, scope );
+				module.RegisterSchema( schemaRegistry );
+			} catch( Exception ex ) {
+				HackLogger.Error( nameof( HackAppHostBuilder ), $"Module '{module.Manifest.Id}' RegisterSchema failed: {ex.Message}", ex );
+				scope.RevokeAllAsync().AsTask().GetAwaiter().GetResult();
+				_ = windowPresets.RevokeOwner( module.Manifest.Id );
+				phaseZeroFailures[ module.Manifest.Id ] = ex;
+				if( module.Manifest.IsBuiltIn ) {
+					throw;
+				}
+			}
+		}
 
-		EditionServiceProvider provider = new( pdm, slots, windowPresets, ui.SnapshotFactories(), ui.SnapshotDecorators() );
+		afterSchemaRegistered?.Invoke();
+
+		SealedPdmServices pdm = new( settingsSchemas );
+
+		// Register host-owned UI contract registries and mutable command/shortcut registries in the container.
+		container.RegisterHostSingleton<IUiComponentRegistry>( components );
+		container.RegisterHostSingleton<IPageActivator>( pages );
+		container.RegisterHostSingleton<IPreviewRendererRegistry>( previewRenderers );
+		container.RegisterHostSingleton<IResourceRegistry>( resources );
+		container.RegisterHostSingleton<IAssetRegistry>( assets );
+		container.RegisterHostSingleton<IIconRegistry>( assets );
+		container.RegisterHostSingleton<IFontRegistry>( fonts );
+		container.RegisterHostSingleton<ICommandRegistry>( commands );
+		container.RegisterHostSingleton<IShortcutRegistry>( shortcuts );
+		container.RegisterHostSingleton( slots );
+
+		EntryIcons.AttachAssetRegistry( assets );
+
+		PluginManager plugins = new(
+			ordered,
+			moduleScopes,
+			phaseZeroFailures,
+			pdm,
+			slots,
+			windowPresets,
+			commands,
+			shortcuts,
+			events,
+			entryColumns,
+			entryFilters,
+			folderFilters,
+			entryEnrichers,
+			fileStatuses,
+			fileOpenHandlers,
+			inspectorTabs,
+			searchFilters,
+			changeClassifiers,
+			lifecycleHooks,
+			automationCommands,
+			container,
+			components,
+			pages,
+			previewRenderers,
+			resources,
+			assets,
+			fonts );
+
+		// Phase 1: Configure modules in topological order.
+		plugins.RunConfigure();
+
+		EditionServiceProvider provider = new(
+			pdm,
+			slots,
+			windowPresets,
+			plugins,
+			commands,
+			shortcuts,
+			events,
+			entryColumns,
+			entryFilters,
+			folderFilters,
+			entryEnrichers,
+			fileStatuses,
+			fileOpenHandlers,
+			inspectorTabs,
+			searchFilters,
+			changeClassifiers,
+			lifecycleHooks,
+			automationCommands,
+			container,
+			components,
+			pages,
+			previewRenderers,
+			resources,
+			assets,
+			fonts );
+
 		pdm.AttachProvider( provider );
-		return new EditionHostState( pdm, provider, ordered );
+		pages.AttachProvider( provider, components );
+		plugins.AttachProvider( provider );
+		resources.AttachNotificationTargets(
+			() => provider.GetOptional<ThemeBrushCache>(),
+			() => provider.GetOptional<IThemeController>() );
+
+		return new EditionHostState( pdm, provider, plugins );
 	}
 }
 
 internal sealed class EditionHostState(
 	SealedPdmServices pdm,
 	EditionServiceProvider provider,
-	IReadOnlyList<IFeatureModule> orderedModules )
+	PluginManager plugins )
 {
 	public SealedPdmServices Pdm { get; } = pdm;
 	public EditionServiceProvider Provider { get; } = provider;
-	public IReadOnlyList<IFeatureModule> OrderedModules { get; } = orderedModules;
-}
-
-internal sealed class SealedPdmServices : ISealedPdmServices
-{
-	private readonly Lock _workflowLock = new();
-	private readonly Lock _localFilesLock = new();
-	private readonly PdmEventStream _eventStream = new();
-	private readonly HostOperationReporterProxy _reporterProxy = new();
-	private PdmWorkflowService? _workflow;
-	private LocalFileWatcher? _localFiles;
-	private IEditionServiceProvider? _provider;
-
-	public SealedPdmServices()
-	{
-		OperationLock = new PdmOperationLock();
-		Settings = AppSettingsStore.GetOrOpen();
-		LoginSession = CreateLoginSession( Settings );
-		Session = new DefaultPdmSessionContext( OperationLock, LoginSession );
-		Reads = new PdmReadClient();
-	}
-
-	public LoginSession LoginSession { get; }
-	public IPdmOperationLock OperationLock { get; }
-	public IPdmSessionContext Session { get; }
-	public IPdmEventStream Events => _eventStream;
-	public ISettingsProvider Settings { get; }
-	public IPdmReadClient Reads { get; }
-	public ILocalFileWatcher LocalFiles => GetOrCreate( ref _localFiles, _localFilesLock, CreateLocalFileWatcher );
-	public IPdmWorkflowService Workflow => GetOrCreateWorkflow();
-	public bool IsWorkflowCreated => Volatile.Read( ref _workflow ) is not null;
-
-	internal void AttachProvider( IEditionServiceProvider provider )
-	{
-		_provider = provider;
-		_reporterProxy.Attach( () => provider.GetOptional<StatusWindowReporter>() );
-	}
-
-	private PdmWorkflowService GetOrCreateWorkflow()
-		=> GetOrCreate( ref this._workflow, this._workflowLock, this.CreateWorkflow );
-
-	public void DisposeLocalFilesIfCreated()
-	{
-		LocalFileWatcher? watcher;
-		lock( _localFilesLock ) {
-			watcher = _localFiles;
-			_localFiles = null;
-		}
-		watcher?.Dispose();
-	}
-
-	private PdmWorkflowService CreateWorkflow()
-	{
-		PdmWorkflowService workflow = PdmWorkflowService.Create(
-			this._reporterProxy,
-			this.LocalFiles,
-			this.OperationLock,
-			this.Session,
-			this._eventStream );
-		workflow.ResumableDownloadChanged += () => {
-			if( this._provider is not null )
-				UiDispatcher.RunOrPost( () => this._provider.GetOptional<StatusDialogViewModel>()?.RefreshResumableDownloadState() );
-		};
-		return workflow;
-	}
-
-	private LocalFileWatcher CreateLocalFileWatcher()
-	{
-		LocalFileWatcher watcher = new();
-		watcher.Changed += batch => {
-			if( _provider?.GetOptional<FileManagerState>() is { } state )
-				UiDispatcher.Post( () => state.LocalFilesChanged( batch ) );
-		};
-		watcher.Overflowed += () => {
-			if( _provider?.GetOptional<FileManagerState>() is { } state )
-				UiDispatcher.Post( () => state.LocalFilesChanged( ( IReadOnlyList<LocalFileChange>? )null ) );
-		};
-		return watcher;
-	}
-
-	private static LoginSession CreateLoginSession( ISettingsProvider settings )
-	{
-		LoginSession session = new();
-		if( settings is JsonFileSettingsProvider json ) {
-			foreach( string error in json.Errors )
-				session.LogError( ProfileStatusCategory.Settings, error );
-			json.ErrorOccurred += error => session.LogError( ProfileStatusCategory.Settings, error );
-		}
-		return session;
-	}
-
-	private static T GetOrCreate<T>( ref T? slot, Lock gate, Func<T> factory ) where T : class
-	{
-		if( Volatile.Read( ref slot ) is { } existing )
-			return existing;
-		lock( gate )
-			return slot ??= factory();
-	}
-}
-
-internal sealed class HostOperationReporterProxy : IOperationReporter
-{
-	private Func<IOperationReporter?>? _resolve;
-
-	public void Attach( Func<IOperationReporter?> resolve ) => _resolve = resolve;
-
-	private IOperationReporter? Target => _resolve?.Invoke();
-
-	public OperationPauseController? PauseController => Target?.PauseController;
-	public void Log( StatusMessage status, string message ) => Target?.Log( status, message );
-	public void ShowWindow() => Target?.ShowWindow();
-	public CancellationTokenSource BeginOperation() => Target?.BeginOperation() ?? new CancellationTokenSource();
-	public CancellationTokenSource BeginOperation( bool canPause ) => Target?.BeginOperation( canPause ) ?? new CancellationTokenSource();
-	public void Cancel() => Target?.Cancel();
-	public void SetTotal( int total ) => Target?.SetTotal( total );
-	public void Advance( int processed, int skipped = 0 ) => Target?.Advance( processed, skipped );
-	public void SetProcessed( int processed ) => Target?.SetProcessed( processed );
-	public void RestoreProgress( int total, int processed, int skipped, long downloadedBytes )
-		=> Target?.RestoreProgress( total, processed, skipped, downloadedBytes );
-	public void AddDownloadedBytes( long bytes ) => Target?.AddDownloadedBytes( bytes );
-	public void AddUploadedBytes( long bytes ) => Target?.AddUploadedBytes( bytes );
-	public void BeginDownloadTransfer() => Target?.BeginDownloadTransfer();
-	public void EndDownloadTransfer() => Target?.EndDownloadTransfer();
-	public void BeginUploadTransfer() => Target?.BeginUploadTransfer();
-	public void EndUploadTransfer() => Target?.EndUploadTransfer();
-	public void Complete() => Target?.Complete();
-	public Task NotifyAsync( string message, string caption = "Status" ) => Target?.NotifyAsync( message, caption ) ?? Task.CompletedTask;
-}
-
-internal sealed class EditionServices(
-	ISealedPdmServices pdm,
-	IOverridableUiServices ui,
-	IUiSlotRegistry slots,
-	IWindowPresetRegistry windowPresets ) : IEditionServices
-{
-	public ISealedPdmServices Pdm { get; } = pdm;
-	public IOverridableUiServices Ui { get; } = ui;
-	public IUiSlotRegistry Slots { get; } = slots;
-	public IWindowPresetRegistry WindowPresets { get; } = windowPresets;
-}
-
-internal sealed class OverridableUiServices : IOverridableUiServices
-{
-	internal static readonly FrozenSet<Type> SealedPdmTypes = FrozenSet.ToFrozenSet(
-	[
-		typeof( IPdmWorkflowService ),
-		typeof( IPdmReadClient ),
-		typeof( IOdooReadOnlyGateway ),
-		typeof( IPdmSessionContext ),
-		typeof( IPdmOperationLock ),
-		typeof( IPdmEventStream ),
-		typeof( ILocalFileWatcher ),
-		typeof( ISettingsProvider ),
-	] );
-
-	private readonly Dictionary<Type, Func<IEditionServiceProvider, object>> _factories = [];
-	private readonly Dictionary<Type, List<Func<object, IEditionServiceProvider, object>>> _decorators = [];
-
-	public void Set<TService>( Func<IEditionServiceProvider, TService> factory ) where TService : class
-	{
-		ArgumentNullException.ThrowIfNull( factory );
-		EnsureNotSealed<TService>();
-		_factories[ typeof( TService ) ] = sp => factory( sp );
-	}
-
-	public void TryAdd<TService>( Func<IEditionServiceProvider, TService> factory ) where TService : class
-	{
-		ArgumentNullException.ThrowIfNull( factory );
-		EnsureNotSealed<TService>();
-		_factories.TryAdd( typeof( TService ), sp => factory( sp ) );
-	}
-
-	public void Decorate<TService>( Func<TService, IEditionServiceProvider, TService> decorator ) where TService : class
-	{
-		ArgumentNullException.ThrowIfNull( decorator );
-		EnsureNotSealed<TService>();
-		if( !_decorators.TryGetValue( typeof( TService ), out List<Func<object, IEditionServiceProvider, object>>? list ) ) {
-			list = [];
-			_decorators[ typeof( TService ) ] = list;
-		}
-		list.Add( ( inner, sp ) => decorator( ( TService )inner, sp ) );
-	}
-
-	public void RegisterSectionSerializer<TSection>( string sectionKey, JsonTypeInfo<TSection> typeInfo ) where TSection : class, new()
-	{
-		ArgumentException.ThrowIfNullOrEmpty( sectionKey );
-		ArgumentNullException.ThrowIfNull( typeInfo );
-		if( typeInfo.Options.TypeInfoResolver is { } resolver )
-			JsonFileSettingsProvider.RegisterTypeInfoResolver( resolver );
-	}
-
-	internal Dictionary<Type, Func<IEditionServiceProvider, object>> SnapshotFactories()
-		=> new( _factories );
-
-	internal Dictionary<Type, List<Func<object, IEditionServiceProvider, object>>> SnapshotDecorators()
-		=> _decorators.ToDictionary( static kv => kv.Key, static kv => new List<Func<object, IEditionServiceProvider, object>>( kv.Value ) );
-
-	private static void EnsureNotSealed<TService>()
-	{
-		if( SealedPdmTypes.Contains( typeof( TService ) ) ) {
-			throw new InvalidOperationException(
-				$"Service '{typeof( TService ).Name}' is a sealed PDM contract and cannot be overridden by an edition module." );
-		}
-	}
-}
-
-internal sealed class EditionServiceProvider(
-	ISealedPdmServices pdm,
-	IUiSlotReader slots,
-	IWindowPresetProvider windowPresets,
-	Dictionary<Type, Func<IEditionServiceProvider, object>> factories,
-	Dictionary<Type, List<Func<object, IEditionServiceProvider, object>>> decorators ) : IEditionServiceProvider
-{
-	private readonly Lock _cacheGate = new();
-	private readonly Dictionary<Type, object> _singletons = [];
-
-	public ISealedPdmServices Pdm { get; } = pdm;
-	public IUiSlotReader Slots { get; } = slots;
-	public IWindowPresetProvider WindowPresets { get; } = windowPresets;
-
-	public TService GetRequired<TService>() where TService : class
-		=> GetOptional<TService>()
-			?? throw new InvalidOperationException( $"No UI service registered for '{typeof( TService ).FullName}'." );
-
-	public TService? GetOptional<TService>() where TService : class
-	{
-		Type serviceType = typeof( TService );
-		if( !factories.TryGetValue( serviceType, out Func<IEditionServiceProvider, object>? factory ) )
-			return null;
-
-		lock( _cacheGate ) {
-			if( _singletons.TryGetValue( serviceType, out object? cached ) )
-				return ( TService )cached;
-
-			object instance = factory( this );
-			if( decorators.TryGetValue( serviceType, out List<Func<object, IEditionServiceProvider, object>>? list ) ) {
-				foreach( Func<object, IEditionServiceProvider, object> dec in list )
-					instance = dec( instance, this );
-			}
-			_singletons[ serviceType ] = instance;
-			return ( TService )instance;
-		}
-	}
-}
-
-internal sealed class UiSlotRegistry : IUiSlotRegistry, IUiSlotReader
-{
-	private readonly Lock _gate = new();
-	private readonly Dictionary<string, List<IUiSlotContribution>> _slots = new( StringComparer.Ordinal );
-
-	public void Add<TContribution>( string slotKey, TContribution item ) where TContribution : IUiSlotContribution
-	{
-		ArgumentException.ThrowIfNullOrEmpty( slotKey );
-		ArgumentNullException.ThrowIfNull( item );
-		lock( _gate ) {
-			if( !_slots.TryGetValue( slotKey, out List<IUiSlotContribution>? list ) ) {
-				list = [];
-				_slots[ slotKey ] = list;
-			}
-			list.Add( item );
-		}
-	}
-
-	public void Replace<TContribution>( string slotKey, string contributionId, TContribution replacement )
-		where TContribution : IUiSlotContribution
-	{
-		ArgumentException.ThrowIfNullOrEmpty( slotKey );
-		ArgumentException.ThrowIfNullOrEmpty( contributionId );
-		ArgumentNullException.ThrowIfNull( replacement );
-		lock( _gate ) {
-			if( !_slots.TryGetValue( slotKey, out List<IUiSlotContribution>? list ) ) {
-				list = [];
-				_slots[ slotKey ] = list;
-			}
-			int idx = list.FindIndex( item => string.Equals( item.ContributionId, contributionId, StringComparison.Ordinal ) );
-			if( idx >= 0 )
-				list[ idx ] = replacement;
-			else
-				list.Add( replacement );
-		}
-	}
-
-	public bool Remove( string slotKey, string contributionId )
-	{
-		ArgumentException.ThrowIfNullOrEmpty( slotKey );
-		ArgumentException.ThrowIfNullOrEmpty( contributionId );
-		lock( _gate ) {
-			if( !_slots.TryGetValue( slotKey, out List<IUiSlotContribution>? list ) )
-				return false;
-			return list.RemoveAll( item => string.Equals( item.ContributionId, contributionId, StringComparison.Ordinal ) ) > 0;
-		}
-	}
-
-	public IReadOnlyList<TContribution> Get<TContribution>( string slotKey ) where TContribution : IUiSlotContribution
-	{
-		ArgumentException.ThrowIfNullOrEmpty( slotKey );
-		lock( _gate ) {
-			if( !_slots.TryGetValue( slotKey, out List<IUiSlotContribution>? list ) || list.Count == 0 )
-				return [];
-			return [ .. list.OfType<TContribution>().OrderBy( static x => x.Order ) ];
-		}
-	}
-}
-
-internal sealed class WindowPresetRegistry : IWindowPresetRegistry, IWindowPresetProvider
-{
-	private readonly Lock _gate = new();
-	private readonly Dictionary<string, WindowPresetRegistration> _presets = new( StringComparer.Ordinal );
-
-	public void Register( WindowPresetRegistration preset )
-	{
-		ArgumentNullException.ThrowIfNull( preset );
-		lock( _gate )
-			_presets[ preset.Key ] = preset;
-	}
-
-	public bool TryGetDefault( string key, out WindowPresetRegistration preset )
-	{
-		lock( _gate )
-			return _presets.TryGetValue( key, out preset! );
-	}
-
-	public string ResolveKeyForPage( Type pageType )
-	{
-		ArgumentNullException.ThrowIfNull( pageType );
-		lock( _gate ) {
-			foreach( WindowPresetRegistration reg in _presets.Values ) {
-				if( reg.AssociatedPageType == pageType )
-					return reg.Key;
-			}
-		}
-		return "TemplateWindow";
-	}
-
-	public (int MinWidth, int MinHeight) ResolveMinDimensions( string key, bool isWindows )
-	{
-		if( TryGetDefault( key, out WindowPresetRegistration preset ) ) {
-			int minH = !isWindows && preset.LinuxMinHeight is { } linuxMinH ? linuxMinH : preset.MinHeight;
-			return (preset.MinWidth, minH);
-		}
-		return (480, 320);
-	}
-
-	public IReadOnlyCollection<WindowPresetRegistration> AllDefaults {
-		get {
-			lock( _gate )
-				return [ .. _presets.Values ];
-		}
-	}
+	public PluginManager Plugins { get; } = plugins;
 }

@@ -5,8 +5,11 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
+using HackPDM.Core.Application;
 using HackPDM.Core.Configuration;
+using HackPDM.Core.Contracts;
 using HackPDM.Core.Pdm;
+using HackPDM.Core.Primitives;
 using HackPDM.Core.Services;
 using HackPDM.Infrastructure;
 using HackPDM.Presentation.Contracts;
@@ -36,6 +39,8 @@ public sealed partial class StatusSettingsViewModel : OperationLockedViewModelBa
 		IPdmOperationLock? operationLock = null )
 		: base( operationLock ?? workflow?.OperationLock )
 	{
+		ArgumentNullException.ThrowIfNull( statusLog );
+		ArgumentNullException.ThrowIfNull( dialogs );
 		this._statusLog = statusLog;
 		this._dialogs = dialogs;
 		this._session = session;
@@ -56,130 +61,152 @@ public sealed partial class StatusSettingsViewModel : OperationLockedViewModelBa
 
 	[ObservableProperty] public partial string SavedDownloadStatusText { get; private set; } = string.Empty;
 
-	private bool IsOperationActive => _statusLog.IsInProcess || IsOperationLocked;
-	private bool CanMutate() => !IsOperationActive;
-	private bool CanClearSavedDownload() => HasSavedDownload && !IsOperationActive;
+	private bool IsOperationActive => this._statusLog.IsInProcess || this.IsOperationLocked;
+
+	private bool CanMutate()
+	{
+		return !this.IsOperationActive;
+	}
+
+	private bool CanClearSavedDownload()
+	{
+		return this.HasSavedDownload && !this.IsOperationActive;
+	}
 
 	protected override void OnAttached()
 	{
-		_statusLog.PropertyChanged += OnStatusLogPropertyChanged;
-		NotifyOperationCommands();
-		_ = RefreshSavedDownloadStateAsync();
+		this._statusLog.PropertyChanged += this.OnStatusLogPropertyChanged;
+		this.NotifyOperationCommands();
+		_ = this.RefreshSavedDownloadStateAsync();
 	}
 
-	protected override void OnDetached() => _statusLog.PropertyChanged -= OnStatusLogPropertyChanged;
+	protected override void OnDetached()
+	{
+		this._statusLog.PropertyChanged -= this.OnStatusLogPropertyChanged;
+	}
 
 	protected override void OnOperationLockChanged()
 	{
-		NotifyOperationCommands();
-		if( !IsOperationActive )
-			_ = RefreshSavedDownloadStateAsync();
+		this.NotifyOperationCommands();
+		if( !this.IsOperationActive ) {
+			_ = this.RefreshSavedDownloadStateAsync();
+		}
 	}
 
 	private void NotifyOperationCommands()
 	{
-		ClearSavedDownloadCommand.NotifyCanExecuteChanged();
-		ClearLogsCommand.NotifyCanExecuteChanged();
-		SubmitCommand.NotifyCanExecuteChanged();
+		this.ClearSavedDownloadCommand.NotifyCanExecuteChanged();
+		this.ClearLogsCommand.NotifyCanExecuteChanged();
+		this.SubmitCommand.NotifyCanExecuteChanged();
 	}
 
 	private void OnStatusLogPropertyChanged( object? sender, PropertyChangedEventArgs e )
 	{
-		if( e.PropertyName is not ( null or "" or nameof( StatusDialogViewModel.IsInProcess ) or nameof( StatusDialogViewModel.HasResumableDownload ) ) )
+		if( e.PropertyName is not ( null or "" or nameof( StatusDialogViewModel.IsInProcess ) or nameof( StatusDialogViewModel.HasResumableDownload ) ) ) {
 			return;
+		}
 		UiDispatcher.RunOrPost( () => {
-			if( !LockGate.IsAttached )
+			if( !this.LockGate.IsAttached ) {
 				return;
-			NotifyOperationCommands();
-			if( !_statusLog.IsInProcess )
-				_ = RefreshSavedDownloadStateAsync();
+			}
+			this.NotifyOperationCommands();
+			if( !this._statusLog.IsInProcess ) {
+				_ = this.RefreshSavedDownloadStateAsync();
+			}
 		} );
 	}
 
 	[RelayCommand( CanExecute = nameof( CanMutate ) )]
 	private async Task SubmitAsync()
 	{
-		if( !await EnsureIdleAsync( "Save Status Settings", "Cannot change status settings while an operation is in progress." ) )
-			return;
-		if( !int.TryParse( HistoryLengthText, out int historyLength ) || historyLength < MinHistoryLength || historyLength > MaxHistoryLength ) {
-			_session?.LogError(
-				ProfileStatusCategory.Settings,
-				$"Invalid Status History Length '{HistoryLengthText}': must be between 10 and 1,000,000." );
-			await _dialogs.ShowMessageAsync( "History Length must be a whole number between 10 and 1,000,000." );
+		if( !await this.EnsureIdleAsync( "Save Status Settings", "Cannot change status settings while an operation is in progress." ) ) {
 			return;
 		}
-		bool autoClose = AutoClose;
-		bool persist = PersistDownloadResume;
-		bool saved = await this.RunWithLockAsync( this._dialogs, "Save Status Settings", async () =>
-		{
+		if( !int.TryParse( this.HistoryLengthText, out int historyLength ) || historyLength < MinHistoryLength || historyLength > MaxHistoryLength ) {
+			this._session?.LogError(
+				ProfileStatusCategory.Settings,
+				$"Invalid Status History Length '{this.HistoryLengthText}': must be between 10 and 1,000,000." );
+			await this._dialogs.ShowMessageAsync( "History Length must be a whole number between 10 and 1,000,000." );
+			return;
+		}
+		bool autoClose = this.AutoClose;
+		bool persist = this.PersistDownloadResume;
+		bool saved = await this.RunWithLockAsync( this._dialogs, "Save Status Settings", async () => {
 			this._statusLog.AutoClose = autoClose;
-			await Task.Run( () =>
-			{
+			await Task.Run( () => {
 				this._statusLog.SetHistoryLength( historyLength );
 				HackDefaults.Instance.PersistDownloadResume = persist;
 			} );
-			if( !persist )
+			if( !persist ) {
 				await this.ClearStoredDownloadAsync();
+			}
 		} );
-		if( !saved )
+		if( !saved ) {
 			return;
+		}
 
-		if( !persist )
-			await RefreshDownloadCheckpointAsync();
-		_session?.LogInfo(
+		if( !persist ) {
+			await this.RefreshDownloadCheckpointAsync();
+		}
+		this._session?.LogInfo(
 			ProfileStatusCategory.Settings,
 			$"Saved Status settings (history length: {historyLength}, auto-close: {( autoClose ? "on" : "off" )}, persist download resume: {( persist ? "on" : "off" )})." );
-		await _dialogs.ShowMessageAsync( "Status settings saved" );
+		await this._dialogs.ShowMessageAsync( "Status settings saved" );
 	}
 
 	[RelayCommand( CanExecute = nameof( CanClearSavedDownload ) )]
 	private async Task ClearSavedDownloadAsync()
 	{
-		if( !await EnsureIdleAsync(
+		if( !await this.EnsureIdleAsync(
 			"Clear Saved Download",
 			"Could not clear saved download state while an operation is in progress.",
-			"Cannot clear saved download state while an operation is in progress." ) )
+			"Cannot clear saved download state while an operation is in progress." ) ) {
 			return;
-		if( !await this.RunWithLockAsync( this._dialogs, "Clear Saved Download", this.ClearStoredDownloadAsync ) )
+		}
+		if( !await this.RunWithLockAsync( this._dialogs, "Clear Saved Download", this.ClearStoredDownloadAsync ) ) {
 			return;
-		await RefreshDownloadCheckpointAsync();
-		_session?.LogInfo( ProfileStatusCategory.Settings, "Cleared saved download resume state." );
-		await _dialogs.ShowMessageAsync( "Saved download state cleared" );
+		}
+		await this.RefreshDownloadCheckpointAsync();
+		this._session?.LogInfo( ProfileStatusCategory.Settings, "Cleared saved download resume state." );
+		await this._dialogs.ShowMessageAsync( "Saved download state cleared" );
 	}
 
 	[RelayCommand( CanExecute = nameof( CanMutate ) )]
 	private async Task ClearLogsAsync()
 	{
-		if( !await EnsureIdleAsync(
+		if( !await this.EnsureIdleAsync(
 			"Clear Status Logs",
 			"Could not clear status logs while an operation is in progress.",
-			"Cannot clear logs while an operation is in progress." ) )
+			"Cannot clear logs while an operation is in progress." ) ) {
 			return;
-		_statusLog.ClearLogs();
-		_session?.LogInfo( ProfileStatusCategory.Settings, "Cleared Status Log history." );
-		await _dialogs.ShowMessageAsync( "Status logs cleared" );
+		}
+		this._statusLog.ClearLogs();
+		this._session?.LogInfo( ProfileStatusCategory.Settings, "Cleared Status Log history." );
+		await this._dialogs.ShowMessageAsync( "Status logs cleared" );
 	}
 
 	private async Task<bool> EnsureIdleAsync( string actionName, string logMessage, string? dialogMessage = null )
 	{
-		if( !IsOperationActive )
+		if( !this.IsOperationActive ) {
 			return true;
-		string msg = LockGate.Lock is { IsLocked: true } opLock ? opLock.FormatBusyMessage( actionName ) : ( dialogMessage ?? logMessage );
-		_session?.LogWarning( ProfileStatusCategory.Settings, LockGate.Lock is { IsLocked: true } ? msg : logMessage );
-		await _dialogs.ShowMessageAsync( msg, "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
+		}
+		string msg = this.LockGate.Lock is { IsLocked: true } opLock ? opLock.FormatBusyMessage( actionName ) : ( dialogMessage ?? logMessage );
+		this._session?.LogWarning( ProfileStatusCategory.Settings, this.LockGate.Lock is { IsLocked: true } ? msg : logMessage );
+		await this._dialogs.ShowMessageAsync( msg, "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
 		return false;
 	}
 
 	private Task RefreshDownloadCheckpointAsync()
 	{
-		_statusLog.RefreshResumableDownloadState();
-		return RefreshSavedDownloadStateAsync();
+		this._statusLog.RefreshResumableDownloadState();
+		return this.RefreshSavedDownloadStateAsync();
 	}
 
 	private async Task ClearStoredDownloadAsync()
 	{
-		if( this._workflow is not null )
+		if( this._workflow is not null ) {
 			_ = await this._workflow.ClearResumableDownloadAsync().ConfigureAwait( false );
+		}
 	}
 
 	private async Task RefreshSavedDownloadStateAsync()

@@ -10,7 +10,7 @@ using HackPDM.Infrastructure;
 using HackPDM.Presentation.Configuration;
 using HackPDM.Presentation.Contracts;
 using HackPDM.Presentation.Windowing;
-using HackPDM.UI.Kernel.Contracts;
+using HackPDM.UI.Contracts;
 using HackPDM.UI.Kernel.Hosting;
 
 using Microsoft.UI.Windowing;
@@ -71,12 +71,10 @@ public static partial class WindowHelper
 
 		WindowConfigData? saved = config?.GlobalData.Win.PresetWindowConfig.GetValueOrDefault( name );
 		WindowConfigData? fallback = null;
-		if( presets is not null && presets.TryGetDefault( name, out WindowPresetRegistration reg ) )
-		{
-			fallback = new WindowConfigData
-			{
+		if( presets is not null && presets.TryGetDefault( name, out WindowPresetRegistration reg ) ) {
+			fallback = new WindowConfigData {
 				Title = reg.DefaultTitle,
-				PositionAndSize = ( 0, 0, reg.DefaultWidth, reg.DefaultHeight ),
+				PositionAndSize = (0, 0, reg.DefaultWidth, reg.DefaultHeight),
 				IsMaximized = reg.DefaultMaximized,
 			};
 		}
@@ -103,11 +101,9 @@ public static partial class WindowHelper
 	{
 		if( AppIconPath is null )
 			return;
-		try
-		{
+		try {
 			window.AppWindow?.SetIcon( AppIconPath );
-		}
-		catch { }
+		} catch { }
 	}
 
 	public static T CreateWindow<T>(
@@ -147,13 +143,11 @@ public static partial class WindowHelper
 		WindowPreset preset = InitializeWindowCore(
 			window, presetName ?? PresetKeyFor( page ), withFrame: true, page: null, persistBounds );
 
-		if( !await UiDispatcher.TryYieldSliceAsync( ct ) )
-		{
+		if( !await UiDispatcher.TryYieldSliceAsync( ct ) ) {
 			window.Close();
 			return null;
 		}
-		if( window.Content is Frame frame )
-		{
+		if( window.Content is Frame frame ) {
 			frame.Content = page;
 			if( HackAppHost.TryGetServices( out IEditionServiceProvider? sp ) )
 				sp?.GetOptional<ITypographyController>()?.ApplyToElement( page );
@@ -161,19 +155,17 @@ public static partial class WindowHelper
 		PageWindows.AddOrUpdate( page, window );
 		TrackExternalWindow( window );
 
-		if( !await UiDispatcher.TryYieldSliceAsync( ct ) )
-		{
+		if( !await UiDispatcher.TryYieldSliceAsync( ct ) ) {
 			window.Close();
 			return null;
 		}
 		window.Activate();
-		if( !await UiDispatcher.TryYieldSliceAsync( ct ) )
-		{
+		if( !await UiDispatcher.TryYieldSliceAsync( ct ) ) {
 			window.Close();
 			return null;
 		}
 		FinishActivation( window, preset );
-		return ( page, window );
+		return (page, window);
 	}
 
 	public static Window CreateWindowForExistingPage(
@@ -226,9 +218,8 @@ public static partial class WindowHelper
 		if( window.AppWindow is not { } appWindow )
 			return null;
 
-		WindowStateTracker.BeginProgrammaticChange( window, ( preset.Width, preset.Height ) );
-		if( IsWindowMaximized( appWindow ) )
-		{
+		WindowStateTracker.BeginProgrammaticChange( window, (preset.Width, preset.Height) );
+		if( IsWindowMaximized( appWindow ) ) {
 			if( !forceRestoreIfMaximized )
 				return null;
 			TrySetMaximized( appWindow, maximize: false );
@@ -255,9 +246,8 @@ public static partial class WindowHelper
 	{
 		if( window.AppWindow is not { } appWindow )
 			return;
-		if( preset.IsMaximized )
-		{
-			WindowStateTracker.BeginProgrammaticChange( window, ( preset.Width, preset.Height ) );
+		if( preset.IsMaximized ) {
+			WindowStateTracker.BeginProgrammaticChange( window, (preset.Width, preset.Height) );
 			TrySetMaximized( appWindow, maximize: true );
 			return;
 		}
@@ -281,19 +271,17 @@ public static partial class WindowHelper
 			return false;
 
 		bool sizeChanging = false;
-		if( !string.Equals( WindowStateTracker.GetPresetKey( window ), pagePresetKey, StringComparison.Ordinal ) )
-		{
+		if( !string.Equals( WindowStateTracker.GetPresetKey( window ), pagePresetKey, StringComparison.Ordinal ) ) {
 			WindowStateTracker.RetargetTrackedWindow( window, pagePresetKey );
 			if( HackAppHost.TryGetServices( out IEditionServiceProvider? sp ) )
 				sp?.GetOptional<IUiConfigStore>()?.SaveSafe();
 			pagePreset = Preset( pagePresetKey );
 
 			bool maximizedNow = IsWindowMaximized( appWindow );
-			if( !( maximizedNow && pagePreset.IsMaximized ) )
-			{
-				var before = X11WindowInterop.ClientSize( window, appWindow.Size );
+			if( !( maximizedNow && pagePreset.IsMaximized ) ) {
+				Windows.Graphics.SizeInt32 before = X11WindowInterop.ClientSize( window, appWindow.Size );
 				WindowPreset target = pagePreset with { HasSavedPosition = false };
-				var requested = ApplyPreset( window, target, forceRestoreIfMaximized: true );
+				Windows.Graphics.SizeInt32? requested = ApplyPreset( window, target, forceRestoreIfMaximized: true );
 				FinishActivation( window, target );
 				sizeChanging = maximizedNow || target.IsMaximized
 					|| requested is { } r && ( r.Width != before.Width || r.Height != before.Height );
@@ -313,7 +301,7 @@ public static partial class WindowHelper
 		Windows.Graphics.SizeInt32 px = X11WindowInterop.ClientSize( window, appWindow.Size );
 		return (
 			px.Width > 0 ? WindowPresetRules.PhysicalToDip( px.Width, scale ) : 0,
-			px.Height > 0 ? WindowPresetRules.PhysicalToDip( px.Height, scale ) : 0 );
+			px.Height > 0 ? WindowPresetRules.PhysicalToDip( px.Height, scale ) : 0);
 	}
 
 	private static WindowPreset InitializeWindowCore(
@@ -325,14 +313,11 @@ public static partial class WindowHelper
 	{
 		ApplyAppIcon( window );
 		X11WindowInterop.KeepRenderChildInSync( window );
-		if( withFrame )
-		{
+		if( withFrame ) {
 			Frame frame = page is not null ? new Frame { Content = page } : new Frame();
-			frame.Navigated += static ( _, args ) =>
-			{
+			frame.Navigated += static ( _, args ) => {
 				if( args.Content is FrameworkElement navigated
-					&& HackAppHost.TryGetServices( out IEditionServiceProvider? navSp ) )
-				{
+					&& HackAppHost.TryGetServices( out IEditionServiceProvider? navSp ) ) {
 					navSp?.GetOptional<ITypographyController>()?.ApplyToElement( navigated );
 				}
 			};
@@ -342,13 +327,21 @@ public static partial class WindowHelper
 		if( persistBounds )
 			WindowStateTracker.TrackWindow( window, resolvedKey );
 		ApplyPreset( window, preset );
-		if( HackAppHost.TryGetServices( out IEditionServiceProvider? sp ) && sp is not null )
-		{
-			sp.GetOptional<IThemeController>()?.Attach( window );
+		if( HackAppHost.TryGetServices( out IEditionServiceProvider? sp ) && sp is not null ) {
+			IThemeController? theme = sp.GetOptional<IThemeController>();
 			ITypographyController? typography = sp.GetOptional<ITypographyController>();
+			theme?.Attach( window );
 			typography?.Attach( window );
-			if( page is not null )
+			if( page is not null ) {
 				typography?.ApplyToElement( page );
+			}
+			Windows.Foundation.TypedEventHandler<object, WindowEventArgs>? detachOnClosed = null;
+			detachOnClosed = ( _, _ ) => {
+				window.Closed -= detachOnClosed;
+				theme?.Detach( window );
+				typography?.Detach( window );
+			};
+			window.Closed += detachOnClosed;
 		}
 		UiLockCoordinator.TrackWindow( window, resolvedKey );
 		return preset;
@@ -356,8 +349,7 @@ public static partial class WindowHelper
 
 	private static void FinalizeWindow( Window window, WindowPreset preset, bool activated, Page? page )
 	{
-		if( activated )
-		{
+		if( activated ) {
 			window.Activate();
 			FinishActivation( window, preset );
 		}
@@ -393,16 +385,14 @@ public static partial class WindowHelper
 	private static double GetDpiScale( Window window )
 	{
 #if WINDOWS
-		try
-		{
+		try {
 			IntPtr hwnd = window.IntPtrHandle;
 			uint dpi = hwnd != IntPtr.Zero ? GetDpiForWindow( hwnd ) : 0;
 			if( dpi == 0 )
 				dpi = GetDpiForSystem();
 			if( dpi > 0 )
 				return Math.Clamp( dpi / 96.0, 1.0, 4.0 );
-		}
-		catch { }
+		} catch { }
 #else
 		_ = window;
 #endif
@@ -411,12 +401,9 @@ public static partial class WindowHelper
 
 	private static bool IsWindowMaximized( AppWindow appWindow )
 	{
-		try
-		{
+		try {
 			return appWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized };
-		}
-		catch
-		{
+		} catch {
 			return false;
 		}
 	}
@@ -425,16 +412,13 @@ public static partial class WindowHelper
 	{
 		if( appWindow.Presenter is not OverlappedPresenter presenter || ( maximize && !presenter.IsMaximizable ) )
 			return false;
-		try
-		{
+		try {
 			if( maximize && presenter.State != OverlappedPresenterState.Maximized )
 				presenter.Maximize();
 			else if( !maximize && presenter.State == OverlappedPresenterState.Maximized )
 				presenter.Restore();
 			return true;
-		}
-		catch
-		{
+		} catch {
 			return false;
 		}
 	}
@@ -459,7 +443,7 @@ public static partial class WindowHelper
 			physW, physH, workX, workY, workW, workH );
 		WindowStateTracker.BeginProgrammaticChange( window, (
 			WindowPresetRules.PhysicalToDip( bounds.Width, scale ),
-			WindowPresetRules.PhysicalToDip( bounds.Height, scale ) ) );
+			WindowPresetRules.PhysicalToDip( bounds.Height, scale )) );
 		return bounds;
 	}
 
@@ -471,8 +455,7 @@ public static partial class WindowHelper
 		int physW,
 		int physH )
 	{
-		try
-		{
+		try {
 #if WINDOWS
 			DisplayArea? area = hasSavedPos
 				? DisplayArea.GetFromRect(
@@ -481,15 +464,14 @@ public static partial class WindowHelper
 					DisplayAreaFallback.Primary )
 				: DisplayArea.GetFromWindowId( appWindow.Id, DisplayAreaFallback.Primary );
 			if( area is { WorkArea: { Width: > 0, Height: > 0 } w } )
-				return ( w.X, w.Y, w.Width, w.Height );
+				return (w.X, w.Y, w.Width, w.Height);
 #else
 			_ = ( appWindow, desiredX, desiredY, hasSavedPos, physW, physH );
 			if( X11WindowInterop.TryGetScreenSize( out int screenW, out int screenH ) )
 				return ( 0, 0, screenW, screenH );
 #endif
-		}
-		catch { }
-		return ( 0, 0, 0, 0 );
+		} catch { }
+		return (0, 0, 0, 0);
 	}
 
 	private static void ApplyBounds(
@@ -511,13 +493,10 @@ public static class WindowExtensions
 	{
 		public bool SetWindowType( AppWindowPresenterKind kind )
 		{
-			try
-			{
+			try {
 				window.AppWindow.SetPresenter( kind );
 				return true;
-			}
-			catch
-			{
+			} catch {
 				return false;
 			}
 		}

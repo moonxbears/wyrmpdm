@@ -17,18 +17,15 @@ public struct Vector4<T>( T x, T y, T z, T w )
 	public T w { get; set; } = w;
 	public readonly int Length => 4;
 
-	public T this[ int index ]
-	{
-		readonly get => index switch
-		{
+	public T this[ int index ] {
+		readonly get => index switch {
 			0 => x,
 			1 => y,
 			2 => z,
 			3 => w,
 			_ => throw new IndexOutOfRangeException(),
 		};
-		set => _ = index switch
-		{
+		set => _ = index switch {
 			0 => x = value,
 			1 => y = value,
 			2 => z = value,
@@ -46,18 +43,14 @@ public sealed class Vector4IntJsonConverter : JsonConverter<Vector4<int>>
 {
 	public override Vector4<int> Read( ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options )
 	{
-		if( reader.TokenType == JsonTokenType.String )
-		{
-			if( reader.GetString() is { Length: > 0 } raw )
-			{
+		if( reader.TokenType == JsonTokenType.String ) {
+			if( reader.GetString() is { Length: > 0 } raw ) {
 				ReadOnlySpan<char> span = raw.AsSpan().Trim( "()[] " );
 				Span<int> coords = stackalloc int[ 4 ];
 				int count = 0;
-				foreach( Range part in span.Split( ',' ) )
-				{
+				foreach( Range part in span.Split( ',' ) ) {
 					ReadOnlySpan<char> partSpan = span[ part ].Trim();
-					if( count >= 4 || !int.TryParse( partSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out coords[ count++ ] ) )
-					{
+					if( count >= 4 || !int.TryParse( partSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out coords[ count++ ] ) ) {
 						count = 0;
 						break;
 					}
@@ -68,17 +61,22 @@ public sealed class Vector4IntJsonConverter : JsonConverter<Vector4<int>>
 			return default;
 		}
 
-		if( reader.TokenType == JsonTokenType.StartObject )
-		{
+		if( reader.TokenType == JsonTokenType.StartObject ) {
 			int x = 0, y = 0, z = 0, w = 0;
-			while( TryReadIntProperty( ref reader, out string? prop, out int val ) )
-			{
-				switch( prop?.ToLowerInvariant() )
-				{
-					case "x": x = val; break;
-					case "y": y = val; break;
-					case "z": z = val; break;
-					case "w": w = val; break;
+			while( TryReadIntProperty( ref reader, out string? prop, out int val ) ) {
+				switch( prop?.ToLowerInvariant() ) {
+					case "x":
+					x = val;
+					break;
+					case "y":
+					y = val;
+					break;
+					case "z":
+					z = val;
+					break;
+					case "w":
+					w = val;
+					break;
 				}
 			}
 			return new( x, y, z, w );
@@ -91,8 +89,7 @@ public sealed class Vector4IntJsonConverter : JsonConverter<Vector4<int>>
 	internal static bool TryReadIntProperty( ref Utf8JsonReader reader, out string? name, out int value )
 	{
 		value = 0;
-		while( reader.Read() && reader.TokenType != JsonTokenType.EndObject )
-		{
+		while( reader.Read() && reader.TokenType != JsonTokenType.EndObject ) {
 			if( reader.TokenType != JsonTokenType.PropertyName )
 				continue;
 			name = reader.GetString();
@@ -117,25 +114,29 @@ public sealed class ArgbColorJsonConverter : JsonConverter<ArgbColor>
 {
 	public override ArgbColor Read( ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options )
 	{
-		if( reader.TokenType == JsonTokenType.String )
-		{
+		if( reader.TokenType == JsonTokenType.String ) {
 			string? raw = reader.GetString();
 			return ArgbColor.TryParse( raw, out ArgbColor parsed ) ? parsed
 				: ColorNames.TryParse( raw, out uint argb ) ? ArgbColor.FromPacked( argb ) : default;
 		}
 
-		if( reader.TokenType == JsonTokenType.StartObject )
-		{
+		if( reader.TokenType == JsonTokenType.StartObject ) {
 			byte a = 255, r = 0, g = 0, b = 0;
-			while( Vector4IntJsonConverter.TryReadIntProperty( ref reader, out string? prop, out int rawVal ) )
-			{
+			while( Vector4IntJsonConverter.TryReadIntProperty( ref reader, out string? prop, out int rawVal ) ) {
 				byte val = (uint)rawVal <= byte.MaxValue ? (byte)rawVal : (byte)0;
-				switch( prop )
-				{
-					case "A" or "a": a = val; break;
-					case "R" or "r": r = val; break;
-					case "G" or "g": g = val; break;
-					case "B" or "b": b = val; break;
+				switch( prop ) {
+					case "A" or "a":
+					a = val;
+					break;
+					case "R" or "r":
+					r = val;
+					break;
+					case "G" or "g":
+					g = val;
+					break;
+					case "B" or "b":
+					b = val;
+					break;
 				}
 			}
 			return new( a, r, g, b );
@@ -204,8 +205,7 @@ public static class WindowPresetKeys
 public sealed class GroupByField
 {
 	public string FieldName { get; set => field = value ?? string.Empty; } = string.Empty;
-	public EntrySortDirection SortDirection
-	{
+	public EntrySortDirection SortDirection {
 		get;
 		set => field = EnumPresets.ValidOr( value, EntrySortDirection.Ascending );
 	} = EntrySortDirection.Ascending;
@@ -242,8 +242,7 @@ public sealed class OdooEntryColumns
 	private static GroupByField DefaultGroupBy()
 		=> new() { FieldName = "Status", SortDirection = EntrySortDirection.Ascending };
 
-	private static Dictionary<string, OdooEntryColumnID?> DefaultColumns() => new()
-	{
+	private static Dictionary<string, OdooEntryColumnID?> DefaultColumns() => new() {
 		[ "Name" ] = Column( "Name", 0, "Name", 200, autoSize: true ),
 		[ "Type" ] = Column( "Type", 1, "Type", 74 ),
 		[ "Size" ] = Column( "Size", 2, "Size", 90 ),
@@ -275,12 +274,11 @@ public sealed class ColorSettingsData
 public sealed class WindowConfigData
 {
 	public string Title { get; set => field = value ?? "Window"; } = "Window";
-	public Vector4<int> PositionAndSize { get; set; } = ( 0, 0, 900, 620 );
+	public Vector4<int> PositionAndSize { get; set; } = (0, 0, 900, 620);
 	public bool HasSavedPosition { get; set; }
 	public bool HasSavedSize { get; set; }
 	public bool IsMaximized { get; set; }
-	public WindowKind WindowKind
-	{
+	public WindowKind WindowKind {
 		get;
 		set => field = EnumPresets.ValidOr( value, WindowKind.Overlapped );
 	} = WindowKind.Overlapped;
@@ -288,103 +286,87 @@ public sealed class WindowConfigData
 
 public sealed class WindowSettingsData
 {
-	private static readonly Lock PresetRegistryLock = new();
-	private static readonly List<Action<Dictionary<string, WindowConfigData>>> AdditionalDefaultPresets = [];
-
-	public static void RegisterDefaultPresets( Action<Dictionary<string, WindowConfigData>> contributor )
-	{
-		ArgumentNullException.ThrowIfNull( contributor );
-		lock( PresetRegistryLock )
-			AdditionalDefaultPresets.Add( contributor );
-	}
-
 	[JsonPropertyName( "Windows" )]
-	public Dictionary<string, WindowConfigData> PresetWindowConfig
-	{
+	public Dictionary<string, WindowConfigData> PresetWindowConfig {
 		get;
 		set => field = SanitizePresets( value );
-	} = DefaultPresets();
+	} = CreateBasePresets();
 
 	private static Dictionary<string, WindowConfigData> SanitizePresets( Dictionary<string, WindowConfigData>? value )
 	{
-		Dictionary<string, WindowConfigData> defaults = DefaultPresets();
-		if( value is null )
+		Dictionary<string, WindowConfigData> defaults = CreateBasePresets();
+		if( value is null ) {
 			return defaults;
+		}
 
-		foreach( string key in value.Where( static kv => kv.Value is null ).Select( static kv => kv.Key ).ToArray() )
+		foreach( string key in value.Where( static kv => kv.Value is null ).Select( static kv => kv.Key ).ToArray() ) {
 			value.Remove( key );
-		foreach( var (key, def) in defaults )
-			value.TryAdd( key, def );
+		}
+		foreach( KeyValuePair<string, WindowConfigData> pair in defaults ) {
+			value.TryAdd( pair.Key, pair.Value );
+		}
 
-		foreach( var (key, cfg) in value )
-		{
-			defaults.TryGetValue( key, out WindowConfigData? fallback );
-			if( cfg.PositionAndSize.z <= 0 || cfg.PositionAndSize.w <= 0 )
-			{
+		foreach( KeyValuePair<string, WindowConfigData> pair in value ) {
+			WindowConfigData cfg = pair.Value;
+			defaults.TryGetValue( pair.Key, out WindowConfigData? fallback );
+			if( cfg.PositionAndSize.z <= 0 || cfg.PositionAndSize.w <= 0 ) {
 				int repairedW = cfg.PositionAndSize.z > 0 ? cfg.PositionAndSize.z : ( fallback?.PositionAndSize.z ?? 900 );
 				int repairedH = cfg.PositionAndSize.w > 0 ? cfg.PositionAndSize.w : ( fallback?.PositionAndSize.w ?? 620 );
-				cfg.PositionAndSize = ( cfg.PositionAndSize.x, cfg.PositionAndSize.y, repairedW, repairedH );
+				cfg.PositionAndSize = (cfg.PositionAndSize.x, cfg.PositionAndSize.y, repairedW, repairedH);
 				cfg.HasSavedSize = false;
 				cfg.HasSavedPosition = false;
 				cfg.IsMaximized = false;
-				if( fallback is not null )
+				if( fallback is not null ) {
 					cfg.WindowKind = fallback.WindowKind;
+				}
 			}
-			if( string.IsNullOrWhiteSpace( cfg.Title ) && fallback is not null )
+			if( string.IsNullOrWhiteSpace( cfg.Title ) && fallback is not null ) {
 				cfg.Title = fallback.Title;
+			}
 		}
 		return value;
 	}
 
 	private static WindowConfigData Preset( string title, int width, int height, bool maximized = false )
-		=> new() { Title = title, PositionAndSize = ( 0, 0, width, height ), IsMaximized = maximized };
-
-	private static Dictionary<string, WindowConfigData> DefaultPresets()
 	{
-		Dictionary<string, WindowConfigData> presets = CreateBasePresets();
-		Action<Dictionary<string, WindowConfigData>>[] contributors;
-		lock( PresetRegistryLock )
-			contributors = [ .. AdditionalDefaultPresets ];
-		foreach( Action<Dictionary<string, WindowConfigData>> contributor in contributors )
-			contributor( presets );
-		return presets;
+		return new WindowConfigData { Title = title, PositionAndSize = (0, 0, width, height), IsMaximized = maximized };
 	}
 
-	private static Dictionary<string, WindowConfigData> CreateBasePresets() => new()
+	private static Dictionary<string, WindowConfigData> CreateBasePresets()
 	{
-		[ WindowPresetKeys.MainWindow ] = Preset( "HackPDM", 1280, 820 ),
-		[ WindowPresetKeys.ProfileManager ] = Preset( "Profile Manager", 1000, 600 ),
-		[ WindowPresetKeys.OdooSettings ] = Preset( "Odoo Settings", 660, 560 ),
-		[ WindowPresetKeys.OdooSettingsView ] = Preset( "Odoo Settings", 660, 560 ),
-		[ WindowPresetKeys.HackSettings ] = Preset( "Hack Settings", 620, 340 ),
-		[ WindowPresetKeys.HackSettingsView ] = Preset( "Hack Settings", 620, 340 ),
-		[ WindowPresetKeys.ConfigSettings ] = Preset( "Configuration Settings", 1000, 900 ),
-		[ WindowPresetKeys.HackFileManager ] = Preset( "Hack File Manager", 1480, 880, maximized: true ),
-		[ WindowPresetKeys.NotLoggedIn ] = Preset( "Not Logged In", 900, 560 ),
-		[ WindowPresetKeys.MessageBox ] = Preset( "Info", 520, 280 ),
-		[ WindowPresetKeys.StatusDialogView ] = Preset( "Status", 1180, 700 ),
-		[ WindowPresetKeys.StatusDialogViewMinimal ] = Preset( "Status", 920, 170 ),
-		[ WindowPresetKeys.SearchOdooView ] = Preset( "Search Files", 1160, 760 ),
-		[ WindowPresetKeys.SearchOdooViewMinimal ] = Preset( "Search Files", 980, 320 ),
-		[ WindowPresetKeys.ApplicationSettingsView ] = Preset( "Settings", 1280, 820 ),
-		[ WindowPresetKeys.AppSettings ] = Preset( "Settings", 1280, 820 ),
-	};
+		return new Dictionary<string, WindowConfigData> {
+			[ WindowPresetKeys.MainWindow ] = Preset( "HackPDM", 1280, 820 ),
+			[ WindowPresetKeys.ProfileManager ] = Preset( "Profile Manager", 1000, 600 ),
+			[ WindowPresetKeys.OdooSettings ] = Preset( "Odoo Settings", 660, 560 ),
+			[ WindowPresetKeys.OdooSettingsView ] = Preset( "Odoo Settings", 660, 560 ),
+			[ WindowPresetKeys.HackSettings ] = Preset( "Hack Settings", 620, 340 ),
+			[ WindowPresetKeys.HackSettingsView ] = Preset( "Hack Settings", 620, 340 ),
+			[ WindowPresetKeys.ConfigSettings ] = Preset( "Configuration Settings", 1000, 900 ),
+			[ WindowPresetKeys.HackFileManager ] = Preset( "Hack File Manager", 1480, 880, maximized: true ),
+			[ WindowPresetKeys.NotLoggedIn ] = Preset( "Not Logged In", 900, 560 ),
+			[ WindowPresetKeys.MessageBox ] = Preset( "Info", 520, 280 ),
+			[ WindowPresetKeys.StatusDialogView ] = Preset( "Status", 1180, 700 ),
+			[ WindowPresetKeys.StatusDialogViewMinimal ] = Preset( "Status", 920, 170 ),
+			[ WindowPresetKeys.SearchOdooView ] = Preset( "Search Files", 1160, 760 ),
+			[ WindowPresetKeys.SearchOdooViewMinimal ] = Preset( "Search Files", 980, 320 ),
+			[ WindowPresetKeys.ApplicationSettingsView ] = Preset( "Settings", 1280, 820 ),
+			[ WindowPresetKeys.AppSettings ] = Preset( "Settings", 1280, 820 ),
+		};
+	}
 }
 
 /// <summary>Saved docking and pane sizing configuration for the file manager and shell drawers.</summary>
 public sealed class WorkspaceLayoutSettings : IJsonOnSerializing
 {
 	public bool ShowFoldersPane { get; set; } = true;
-	public FolderDockSide FoldersDock
-	{
+	public FolderDockSide FoldersDock {
 		get;
 		set => field = EnumPresets.ValidOr( value, FolderDockSide.Left );
 	} = FolderDockSide.Left;
 	public double FoldersPaneWidth { get; set; } = 278;
 
 	public bool ShowDetailsPane { get; set; } = true;
-	public DetailsDockPosition DetailsDock
-	{
+	public DetailsDockPosition DetailsDock {
 		get;
 		set => field = EnumPresets.ValidOr( value, DetailsDockPosition.Bottom );
 	} = DetailsDockPosition.Bottom;
@@ -392,27 +374,23 @@ public sealed class WorkspaceLayoutSettings : IJsonOnSerializing
 	public double DetailsRightWidth { get; set; } = 460;
 
 	public bool ShowPreviewPane { get; set; } = true;
-	public PreviewDockPlacement PreviewPlacement
-	{
+	public PreviewDockPlacement PreviewPlacement {
 		get;
 		set => field = EnumPresets.ValidOr( value, PreviewDockPlacement.AfterDetails );
 	} = PreviewDockPlacement.AfterDetails;
 	public double PreviewPaneSize { get; set; } = 264;
 
-	public FolderDockSide SearchDock
-	{
+	public FolderDockSide SearchDock {
 		get;
 		set => field = EnumPresets.ValidOr( value, FolderDockSide.Right );
 	} = FolderDockSide.Right;
 	public double SearchDrawerWidth { get; set; } = 460;
 	public double StatusDrawerHeight { get; set; } = 280;
-	public double StatusTopSplitRatio
-	{
+	public double StatusTopSplitRatio {
 		get;
 		set => field = ClampSplitRatio( value, 0.6 );
 	} = 0.6;
-	public double StatusLeftSplitRatio
-	{
+	public double StatusLeftSplitRatio {
 		get;
 		set => field = ClampSplitRatio( value, 0.5 );
 	} = 0.5;
@@ -434,29 +412,28 @@ public sealed class WorkspaceLayoutSettings : IJsonOnSerializing
 
 	public void ApplyPreset( WorkspaceLayoutPreset preset )
 	{
-		switch( preset )
-		{
+		switch( preset ) {
 			case WorkspaceLayoutPreset.Balanced or WorkspaceLayoutPreset.RightSidebar:
-				ShowFoldersPane = true;
-				FoldersDock = preset == WorkspaceLayoutPreset.RightSidebar ? FolderDockSide.Right : FolderDockSide.Left;
-				FoldersPaneWidth = 278;
-				ShowDetailsPane = true;
-				DetailsDock = DetailsDockPosition.Bottom;
-				DetailsPaneHeight = 250;
-				ShowPreviewPane = true;
-				PreviewPlacement = PreviewDockPlacement.AfterDetails;
-				PreviewPaneSize = 264;
-				break;
+			ShowFoldersPane = true;
+			FoldersDock = preset == WorkspaceLayoutPreset.RightSidebar ? FolderDockSide.Right : FolderDockSide.Left;
+			FoldersPaneWidth = 278;
+			ShowDetailsPane = true;
+			DetailsDock = DetailsDockPosition.Bottom;
+			DetailsPaneHeight = 250;
+			ShowPreviewPane = true;
+			PreviewPlacement = PreviewDockPlacement.AfterDetails;
+			PreviewPaneSize = 264;
+			break;
 			case WorkspaceLayoutPreset.RightInspector:
-				( ShowFoldersPane, FoldersDock, FoldersPaneWidth ) = ( true, FolderDockSide.Left, 256 );
-				( ShowDetailsPane, DetailsDock, DetailsRightWidth ) = ( true, DetailsDockPosition.Right, 460 );
-				( ShowPreviewPane, PreviewPlacement, PreviewPaneSize ) = ( true, PreviewDockPlacement.BeforeDetails, 220 );
-				break;
+			(ShowFoldersPane, FoldersDock, FoldersPaneWidth) = (true, FolderDockSide.Left, 256);
+			(ShowDetailsPane, DetailsDock, DetailsRightWidth) = (true, DetailsDockPosition.Right, 460);
+			(ShowPreviewPane, PreviewPlacement, PreviewPaneSize) = (true, PreviewDockPlacement.BeforeDetails, 220);
+			break;
 			case WorkspaceLayoutPreset.FocusEntries:
-				ShowFoldersPane = false;
-				( ShowDetailsPane, DetailsDock, DetailsPaneHeight ) = ( true, DetailsDockPosition.Bottom, 220 );
-				ShowPreviewPane = false;
-				break;
+			ShowFoldersPane = false;
+			(ShowDetailsPane, DetailsDock, DetailsPaneHeight) = (true, DetailsDockPosition.Bottom, 220);
+			ShowPreviewPane = false;
+			break;
 		}
 	}
 }
@@ -540,12 +517,9 @@ public sealed class AppUiConfig : IJsonOnSerializing
 	{
 		if( ExtensionData is null || !ExtensionData.TryGetValue( key, out JsonElement el ) || el.ValueKind != JsonValueKind.Object )
 			return new T();
-		try
-		{
+		try {
 			return JsonSerializer.Deserialize( el, typeInfo ) ?? new T();
-		}
-		catch( Exception ex ) when( ex is JsonException or NotSupportedException )
-		{
+		} catch( Exception ex ) when( ex is JsonException or NotSupportedException ) {
 			return new T();
 		}
 	}

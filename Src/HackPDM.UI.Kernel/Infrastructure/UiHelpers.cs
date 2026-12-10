@@ -52,33 +52,28 @@ public sealed partial class NavRailItem : Button
 
 	private FontIcon? _icon;
 
-	public string Glyph
-	{
-		get => (string)GetValue( GlyphProperty );
+	public string Glyph {
+		get => ( string )GetValue( GlyphProperty );
 		set => SetValue( GlyphProperty, value );
 	}
 
-	public string Label
-	{
-		get => (string)GetValue( LabelProperty );
+	public string Label {
+		get => ( string )GetValue( LabelProperty );
 		set => SetValue( LabelProperty, value );
 	}
 
-	public bool IsSelected
-	{
-		get => (bool)GetValue( IsSelectedProperty );
+	public bool IsSelected {
+		get => ( bool )GetValue( IsSelectedProperty );
 		set => SetValue( IsSelectedProperty, value );
 	}
 
-	public Brush? IconForeground
-	{
-		get => (Brush?)GetValue( IconForegroundProperty );
+	public Brush? IconForeground {
+		get => ( Brush? )GetValue( IconForegroundProperty );
 		set => SetValue( IconForegroundProperty, value );
 	}
 
-	public Brush? SelectedIconForeground
-	{
-		get => (Brush?)GetValue( SelectedIconForegroundProperty );
+	public Brush? SelectedIconForeground {
+		get => ( Brush? )GetValue( SelectedIconForegroundProperty );
 		set => SetValue( SelectedIconForegroundProperty, value );
 	}
 
@@ -100,15 +95,13 @@ public sealed partial class NavRailItem : Button
 		if( _icon is null )
 			return;
 		Brush? target = IsSelected ? ( SelectedIconForeground ?? IconForeground ) : IconForeground;
-		if( target is not null )
-		{
+		if( target is not null ) {
 			_icon.Foreground = target;
 			return;
 		}
 		if( IsSelected
 			&& Application.Current.Resources.TryGetValue( "OnSecondaryContainerBrush", out object? fallback )
-			&& fallback is Brush brush )
-		{
+			&& fallback is Brush brush ) {
 			_icon.Foreground = brush;
 			return;
 		}
@@ -119,14 +112,6 @@ public sealed partial class NavRailItem : Button
 		=> DependencyProperty.Register( name, typeof( T ), typeof( NavRailItem ), new PropertyMetadata( defaultValue, cb ) );
 }
 
-/// <summary>Common contract implemented by dockable/detachable tool panels (Status Log, Search Vault).</summary>
-public interface IDockablePanel
-{
-	Window? HostWindow { get; set; }
-	void SetHostMode( bool isDocked );
-	void SetMinimalMode( bool minimal );
-}
-
 /// <summary>Zero-LINQ typed selection extractors for WinUI list/table controls.</summary>
 public static class SelectionExtensions
 {
@@ -135,8 +120,7 @@ public static class SelectionExtensions
 		if( items.Count == 0 )
 			return [];
 		List<T> selected = new( items.Count );
-		for( int i = 0; i < items.Count; i++ )
-		{
+		for( int i = 0; i < items.Count; i++ ) {
 			if( items[ i ] is T match )
 				selected.Add( match );
 		}
@@ -145,8 +129,7 @@ public static class SelectionExtensions
 
 	public static T? FirstSelected<T>( this IList<object> items ) where T : class
 	{
-		for( int i = 0; i < items.Count; i++ )
-		{
+		for( int i = 0; i < items.Count; i++ ) {
 			if( items[ i ] is T match )
 				return match;
 		}
@@ -160,7 +143,7 @@ public static class UiColors
 	public static Color ToUiColor( this ArgbColor c ) => Color.FromArgb( c.A, c.R, c.G, c.B );
 
 	public static Color ToUiColor( uint argb )
-		=> Color.FromArgb( (byte)( argb >> 24 ), (byte)( argb >> 16 ), (byte)( argb >> 8 ), (byte)argb );
+		=> Color.FromArgb( ( byte )( argb >> 24 ), ( byte )( argb >> 16 ), ( byte )( argb >> 8 ), ( byte )argb );
 
 	public static ArgbColor ToArgbColor( this Color c ) => new( c.A, c.R, c.G, c.B );
 }
@@ -177,12 +160,9 @@ public static class CtsHelper
 
 	public static CancellationTokenSource? TryLink( CancellationToken token, CancellationTokenSource lifetime )
 	{
-		try
-		{
+		try {
 			return CancellationTokenSource.CreateLinkedTokenSource( token, lifetime.Token );
-		}
-		catch( ObjectDisposedException )
-		{
+		} catch( ObjectDisposedException ) {
 			return null;
 		}
 	}
@@ -213,13 +193,9 @@ public static class CtsHelper
 	{
 		if( cts is null )
 			return;
-		try
-		{
+		try {
 			cts.Cancel();
-		}
-		catch( ObjectDisposedException ) { }
-		finally
-		{
+		} catch( ObjectDisposedException ) { } finally {
 			cts.Dispose();
 		}
 	}
@@ -246,15 +222,12 @@ public static class ClipboardHelper
 {
 	public static bool TrySetText( string text, string logCategory = "Clipboard" )
 	{
-		try
-		{
+		try {
 			DataPackage package = new();
 			package.SetText( text );
 			Clipboard.SetContent( package );
 			return true;
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( logCategory, $"Failed to copy text to clipboard: {ex.Message}", ex );
 			return false;
 		}
@@ -393,8 +366,7 @@ public static class VisualTreeExtensions
 		where T : DependencyObject
 	{
 		DependencyObject? current = start;
-		while( current is not null && !ReferenceEquals( current, stopAt ) )
-		{
+		while( current is not null && !ReferenceEquals( current, stopAt ) ) {
 			if( current is T match )
 				return match;
 			current = VisualTreeHelper.GetParent( current );
@@ -420,7 +392,7 @@ internal static class PopupPositioner
 		double y = anchorTopInViewport >= popupHeight + 14
 			? anchorInHost.Y - popupHeight - gapY
 			: anchorInHost.Y + anchorHeight + gapY;
-		return ( x, y );
+		return (x, y);
 	}
 }
 
@@ -430,12 +402,9 @@ public static class UiGuards
 	public static void RunSuppressed( ref bool flag, Action action )
 	{
 		flag = true;
-		try
-		{
+		try {
 			action();
-		}
-		finally
-		{
+		} finally {
 			flag = false;
 		}
 	}
@@ -452,8 +421,7 @@ public static class PageHelpers
 		Func<bool> isCancelled,
 		Action[] stages )
 	{
-		foreach( Action stage in stages )
-		{
+		foreach( Action stage in stages ) {
 			if( !await UiDispatcher.TryYieldSliceAsync( token ) || isCancelled() )
 				return false;
 			stage();
@@ -469,17 +437,12 @@ public static class PageHelpers
 		Func<CancellationToken, Task> work,
 		DispatcherQueuePriority priority = DispatcherQueuePriority.Low )
 	{
-		try
-		{
+		try {
 			if( !await UiDispatcher.TryYieldAsync( priority, token ) || !host.IsLoaded || token.IsCancellationRequested )
 				return;
 			await work( token );
-		}
-		catch( OperationCanceledException )
-		{
-		}
-		catch( Exception ex )
-		{
+		} catch( OperationCanceledException ) {
+		} catch( Exception ex ) {
 			HackLogger.Warn( logCategory, $"{actionLabel} failed: {ex.Message}", ex );
 		}
 	}
@@ -506,12 +469,9 @@ public static class PageHelpers
 		if( e.Key != VirtualKey.Enter || !command.CanExecute( null ) )
 			return;
 		e.Handled = true;
-		try
-		{
+		try {
 			await command.ExecuteAsync( null );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( logCategory, $"{actionName} failed: {ex.Message}", ex );
 		}
 	}

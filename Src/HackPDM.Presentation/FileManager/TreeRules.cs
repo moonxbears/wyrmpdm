@@ -1,5 +1,10 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Primitives;
+using HackPDM.Presentation.Pipelines;
 
 namespace HackPDM.Presentation.FileManager;
 
@@ -65,45 +70,59 @@ public static class TreeRules
 		DirectoryNode root,
 		string? query,
 		IReadOnlySet<string>? expandedPaths = null,
-		CancellationToken token = default )
+		CancellationToken token = default,
+		IFolderFilterPipeline? folderFilters = null )
 	{
 		ArgumentNullException.ThrowIfNull( root );
 		token.ThrowIfCancellationRequested();
 
 		int totalCount = root.CountRecursive();
 		string term = query?.Trim() ?? string.Empty;
-		if( term.Length == 0 )
+		if( term.Length == 0 && ( folderFilters is null || folderFilters.GetFilters().Count == 0 ) ) {
 			return (BuildPlan( root, expandedPaths, expandAll: false, token ), totalCount, totalCount);
+		}
 
-		DirectoryNode? filtered = root.Filter( term );
-		if( filtered is null )
+		DirectoryNode? filtered = term.Length > 0 ? root.Filter( term ) : root;
+		if( filtered is null ) {
 			return (null, 0, totalCount);
+		}
 
 		token.ThrowIfCancellationRequested();
-		return (BuildPlan( filtered, expandedPaths: null, expandAll: true, token ), filtered.CountRecursive(), totalCount);
+		TreePlanNode? plan = BuildNode(
+			filtered, parentPath: null, depth: 0, siblingIndex: 0, isLastSibling: true,
+			EmptyContinuations, term.Length > 0 ? null : expandedPaths, expandAll: term.Length > 0,
+			token, throwOnCancel: true, folderFilters, term );
+		return plan is null ? (null, 0, totalCount) : (plan, CountPlanNodes( plan ), totalCount);
 	}
 
 	public static (TreePlanNode? Plan, int ShownCount, int TotalCount) TryFilterAndBuildPlan(
 		DirectoryNode root,
 		string? query,
 		IReadOnlySet<string>? expandedPaths = null,
-		CancellationToken token = default )
+		CancellationToken token = default,
+		IFolderFilterPipeline? folderFilters = null )
 	{
 		ArgumentNullException.ThrowIfNull( root );
-		if( token.IsCancellationRequested )
+		if( token.IsCancellationRequested ) {
 			return (null, 0, 0);
+		}
 
 		int totalCount = root.CountRecursive();
 		string term = query?.Trim() ?? string.Empty;
-		if( term.Length == 0 )
+		if( term.Length == 0 && ( folderFilters is null || folderFilters.GetFilters().Count == 0 ) ) {
 			return (TryBuildPlan( root, expandedPaths, expandAll: false, token ), totalCount, totalCount);
+		}
 
-		DirectoryNode? filtered = root.Filter( term );
-		if( filtered is null || token.IsCancellationRequested )
+		DirectoryNode? filtered = term.Length > 0 ? root.Filter( term ) : root;
+		if( filtered is null || token.IsCancellationRequested ) {
 			return (null, 0, totalCount);
+		}
 
-		TreePlanNode? plan = TryBuildPlan( filtered, expandedPaths: null, expandAll: true, token );
-		return plan is null ? (null, 0, totalCount) : (plan, filtered.CountRecursive(), totalCount);
+		TreePlanNode? plan = BuildNode(
+			filtered, parentPath: null, depth: 0, siblingIndex: 0, isLastSibling: true,
+			EmptyContinuations, term.Length > 0 ? null : expandedPaths, expandAll: term.Length > 0,
+			token, throwOnCancel: false, folderFilters, term );
+		return plan is null ? (null, 0, totalCount) : (plan, CountPlanNodes( plan ), totalCount);
 	}
 
 	public static PlannedFolderOrigin ResolveOrigin( DirectoryNode node )
@@ -121,13 +140,10 @@ public static class TreeRules
 
 		TreePlanNode current = root;
 		int startIdx = string.Equals( parts[ 0 ], root.Name, StringComparison.OrdinalIgnoreCase ) ? 1 : 0;
-		for( int i = startIdx; i < parts.Length; i++ )
-		{
+		for( int i = startIdx; i < parts.Length; i++ ) {
 			TreePlanNode? next = null;
-			for( int c = 0; c < current.Children.Count; c++ )
-			{
-				if( string.Equals( current.Children[ c ].Name, parts[ i ], StringComparison.OrdinalIgnoreCase ) )
-				{
+			for( int c = 0; c < current.Children.Count; c++ ) {
+				if( string.Equals( current.Children[ c ].Name, parts[ i ], StringComparison.OrdinalIgnoreCase ) ) {
 					next = current.Children[ c ];
 					break;
 				}
@@ -149,29 +165,39 @@ public static class TreeRules
 		IReadOnlySet<string>? expandedPaths,
 		bool expandAll,
 		CancellationToken token,
-		bool throwOnCancel )
+		bool throwOnCancel,
+		IFolderFilterPipeline? folderFilters = null,
+		string? query = null )
 	{
-		if( token.IsCancellationRequested )
-		{
-			if( throwOnCancel )
+		if( token.IsCancellationRequested ) {
+			if( throwOnCancel ) {
 				token.ThrowIfCancellationRequested();
+			}
 			return null;
 		}
+
 		string fullPath = parentPath is null ? node.Name : $"{parentPath}\\{node.Name}";
-		int childCount = node.Children.Count;
+		List<DirectoryNode> matchingChildren = [];
+		for( int i = 0; i < node.Children.Count; i++ ) {
+			DirectoryNode childNode = node.Children[ i ];
+			if( folderFilters is null || folderFilters.ShouldInclude( childNode, query ) ) {
+				matchingChildren.Add( childNode );
+			}
+		}
+
+		int childCount = matchingChildren.Count;
 		TreePlanNode[] children = childCount > 0 ? new TreePlanNode[ childCount ] : [];
 		bool isExpanded = false;
 
-		if( childCount > 0 )
-		{
+		if( childCount > 0 ) {
 			bool[] childContinuations = depth >= 1 ? [ .. ancestorContinuations, !isLastSibling ] : EmptyContinuations;
-			for( int i = 0; i < childCount; i++ )
-			{
+			for( int i = 0; i < childCount; i++ ) {
 				TreePlanNode? child = BuildNode(
-					node.Children[ i ], fullPath, depth + 1, siblingIndex: i, isLastSibling: i == childCount - 1,
-					childContinuations, expandedPaths, expandAll, token, throwOnCancel );
-				if( child is null )
+					matchingChildren[ i ], fullPath, depth + 1, siblingIndex: i, isLastSibling: i == childCount - 1,
+					childContinuations, expandedPaths, expandAll, token, throwOnCancel, folderFilters, query );
+				if( child is null ) {
 					return null;
+				}
 				children[ i ] = child;
 			}
 			isExpanded = expandAll || expandedPaths?.Contains( fullPath ) == true;
@@ -180,5 +206,14 @@ public static class TreeRules
 		return new TreePlanNode(
 			node.Name, fullPath, node.DirectoryId, ResolveOrigin( node ),
 			depth, siblingIndex, isLastSibling, ancestorContinuations, isExpanded, children );
+	}
+
+	private static int CountPlanNodes( TreePlanNode node )
+	{
+		int count = 1;
+		for( int i = 0; i < node.Children.Count; i++ ) {
+			count += CountPlanNodes( node.Children[ i ] );
+		}
+		return count;
 	}
 }

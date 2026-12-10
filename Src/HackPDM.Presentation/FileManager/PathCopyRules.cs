@@ -9,65 +9,78 @@ using HackPDM.Core.Services;
 
 namespace HackPDM.Presentation.FileManager;
 
-/// <summary>Pure-C# resolution and formatting of relative (breadcrumb/vault) and absolute paths for folders and entries.</summary>
+/// <summary>
+/// Pure-C# resolution and formatting of relative (breadcrumb/vault) and absolute paths for folders and entries.
+/// Accepts explicit <c>vaultRoot</c> and <c>serverRoot</c> parameters with zero ambient static reads or disk I/O.
+/// </summary>
 public static class PathCopyRules
 {
-	private static readonly string[] MixedSeparators = [ PwaPaths.DirectorySeparator, "\\", "/" ];
+	private static readonly string[] s_mixedSeparators = [ PwaPaths.DirectorySeparator, "\\", "/" ];
+	private static readonly char[] s_slashSeparators = [ '\\', '/' ];
 
 	public static string? ResolveFolderRelativePath( string? treePath, IEnumerable<string?>? breadcrumbNames = null )
 	{
-		if( CollectSegments( breadcrumbNames ) is { Count: > 0 } trail )
+		if( CollectSegments( breadcrumbNames ) is { Count: > 0 } trail ) {
 			return string.Join( PwaPaths.NameSeparator, trail );
+		}
 
 		string[] segments = SplitSegments( treePath );
 		return segments.Length > 0 ? string.Join( PwaPaths.NameSeparator, segments ) : null;
 	}
 
-	public static string? ResolveFolderAbsolutePath( string? treePath, IEnumerable<string?>? breadcrumbNames = null )
+	public static string? ResolveFolderAbsolutePath(
+		string? treePath,
+		IEnumerable<string?>? breadcrumbNames = null,
+		string? vaultRoot = null,
+		string? serverRoot = null )
 	{
-		if( string.IsNullOrWhiteSpace( PwaPaths.Vault ) )
+		if( string.IsNullOrWhiteSpace( vaultRoot ) ) {
 			return null;
-
-		if( CollectSegments( breadcrumbNames ) is { Count: > 0 } trail )
-		{
-			string serverPath = trail.Count == 1
-				? PwaPaths.Root
-				: PwaPaths.ToServerName( trail.Skip( 1 ) );
-			return PwaPaths.ToAbsolute( serverPath );
 		}
 
-		return string.IsNullOrWhiteSpace( treePath ) ? null : PwaPaths.ToAbsolute( treePath );
+		if( CollectSegments( breadcrumbNames ) is { Count: > 0 } trail ) {
+			IEnumerable<string> belowRoot = trail.Count == 1 ? [] : trail.Skip( 1 );
+			return CombineInsideVault( vaultRoot, belowRoot );
+		}
+
+		if( string.IsNullOrWhiteSpace( treePath ) ) {
+			return null;
+		}
+
+		string[] segments = StripLeadingRoot( SplitSegments( treePath ), serverRoot );
+		return CombineInsideVault( vaultRoot, segments );
 	}
 
 	public static string? ResolveEntryRelativePath(
 		EntryRow? entry,
 		string? currentFolderTreePath = null,
-		IEnumerable<string?>? breadcrumbNames = null )
+		IEnumerable<string?>? breadcrumbNames = null,
+		string? vaultRoot = null,
+		string? serverRoot = null )
 	{
-		if( entry is null )
+		if( entry is null ) {
 			return null;
+		}
 
+		string effectiveRoot = string.IsNullOrWhiteSpace( serverRoot ) ? PwaPaths.DefaultRoot : serverRoot.Trim();
 		string rootName = FirstNonEmpty( breadcrumbNames )
 			?? FirstSegment( currentFolderTreePath )
-			?? PwaPaths.Root;
+			?? effectiveRoot;
 
-		if( entry.FullName is { Length: > 0 } fullName )
-		{
-			if( entry.ReprType == EntryReprType.Local || Path.IsPathFullyQualified( fullName ) )
-			{
-				if( PwaPaths.LocalSegments( fullName ) is { Length: > 0 } localSegments )
+		if( entry.FullName is { Length: > 0 } fullName ) {
+			if( entry.ReprType == EntryReprType.Local || Path.IsPathFullyQualified( fullName ) ) {
+				if( TryExtractLocalSegments( fullName, vaultRoot ) is { Length: > 0 } localSegments ) {
 					return string.Join( PwaPaths.NameSeparator, localSegments.Prepend( rootName ) );
-			}
-			else
-			{
+				}
+			} else {
 				string[] segments = SplitSegments( fullName );
-				if( segments.Length > 0 )
+				if( segments.Length > 0 ) {
 					return string.Join( PwaPaths.NameSeparator, segments );
+				}
 			}
 		}
 
-		if( entry.Name is { Length: > 0 } name )
-		{
+		if( entry.Name is { Length: > 0 } name ) {
 			string? folder = ResolveFolderRelativePath( currentFolderTreePath, breadcrumbNames );
 			return folder is { Length: > 0 } ? $"{folder}{PwaPaths.NameSeparator}{name}" : name;
 		}
@@ -78,36 +91,38 @@ public static class PathCopyRules
 	public static string? ResolveEntryAbsolutePath(
 		EntryRow? entry,
 		string? currentFolderTreePath = null,
-		IEnumerable<string?>? breadcrumbNames = null )
+		IEnumerable<string?>? breadcrumbNames = null,
+		string? vaultRoot = null,
+		string? serverRoot = null )
 	{
-		if( entry is null )
+		if( entry is null ) {
 			return null;
+		}
 
-		if( entry.FullName is { Length: > 0 } fullName )
-		{
-			if( Path.IsPathFullyQualified( fullName ) )
+		string effectiveRoot = string.IsNullOrWhiteSpace( serverRoot ) ? PwaPaths.DefaultRoot : serverRoot.Trim();
+		if( entry.FullName is { Length: > 0 } fullName ) {
+			if( Path.IsPathFullyQualified( fullName ) ) {
 				return PwaPaths.TryFullPath( fullName );
+			}
 
-			if( entry.ReprType != EntryReprType.Local )
-			{
+			if( entry.ReprType != EntryReprType.Local && !string.IsNullOrWhiteSpace( vaultRoot ) ) {
 				string[] segments = SplitSegments( fullName );
-				if( segments.Length > 0 )
-				{
+				if( segments.Length > 0 ) {
 					string? customRoot = FirstNonEmpty( breadcrumbNames ) ?? FirstSegment( currentFolderTreePath );
-					string serverPath = customRoot is not null
-						&& !string.Equals( customRoot, PwaPaths.Root, StringComparison.OrdinalIgnoreCase )
+					IEnumerable<string> relativeSegments = customRoot is not null
+						&& !string.Equals( customRoot, effectiveRoot, StringComparison.OrdinalIgnoreCase )
 						&& string.Equals( segments[ 0 ], customRoot, StringComparison.OrdinalIgnoreCase )
-						? PwaPaths.ToServerName( segments.Skip( 1 ) )
-						: fullName;
-					if( PwaPaths.ToAbsolute( serverPath ) is { Length: > 0 } resolved )
+						? segments.Skip( 1 )
+						: StripLeadingRoot( segments, effectiveRoot );
+					if( CombineInsideVault( vaultRoot, relativeSegments ) is { Length: > 0 } resolved ) {
 						return resolved;
+					}
 				}
 			}
 		}
 
 		if( LocalFileWriter.IsSingleSafeFileName( entry.Name )
-			&& ResolveFolderAbsolutePath( currentFolderTreePath, breadcrumbNames ) is { Length: > 0 } folderAbs )
-		{
+			&& ResolveFolderAbsolutePath( currentFolderTreePath, breadcrumbNames, vaultRoot, serverRoot ) is { Length: > 0 } folderAbs ) {
 			return Path.Combine( folderAbs, entry.Name );
 		}
 
@@ -118,19 +133,23 @@ public static class PathCopyRules
 		IReadOnlyList<EntryRow> entries,
 		bool absolute,
 		string? currentFolderTreePath = null,
-		IEnumerable<string?>? breadcrumbNames = null )
+		IEnumerable<string?>? breadcrumbNames = null,
+		string? vaultRoot = null,
+		string? serverRoot = null )
 	{
-		if( entries.Count == 0 )
+		ArgumentNullException.ThrowIfNull( entries );
+		if( entries.Count == 0 ) {
 			return null;
+		}
 
 		List<string> paths = new( entries.Count );
-		for( int i = 0; i < entries.Count; i++ )
-		{
+		for( int i = 0; i < entries.Count; i++ ) {
 			string? resolved = absolute
-				? ResolveEntryAbsolutePath( entries[ i ], currentFolderTreePath, breadcrumbNames )
-				: ResolveEntryRelativePath( entries[ i ], currentFolderTreePath, breadcrumbNames );
-			if( !string.IsNullOrWhiteSpace( resolved ) )
+				? ResolveEntryAbsolutePath( entries[ i ], currentFolderTreePath, breadcrumbNames, vaultRoot, serverRoot )
+				: ResolveEntryRelativePath( entries[ i ], currentFolderTreePath, breadcrumbNames, vaultRoot, serverRoot );
+			if( !string.IsNullOrWhiteSpace( resolved ) ) {
 				paths.Add( resolved );
+			}
 		}
 
 		return paths.Count == 0 ? null : string.Join( Environment.NewLine, paths );
@@ -140,45 +159,123 @@ public static class PathCopyRules
 		IReadOnlyList<EntryRow> entries,
 		bool absolute,
 		string? currentFolderTreePath = null,
-		IEnumerable<string?>? breadcrumbNames = null )
+		IEnumerable<string?>? breadcrumbNames = null,
+		string? vaultRoot = null,
+		string? serverRoot = null )
 	{
-		for( int i = 0; i < entries.Count; i++ )
-		{
+		ArgumentNullException.ThrowIfNull( entries );
+		for( int i = 0; i < entries.Count; i++ ) {
 			string? resolved = absolute
-				? ResolveEntryAbsolutePath( entries[ i ], currentFolderTreePath, breadcrumbNames )
-				: ResolveEntryRelativePath( entries[ i ], currentFolderTreePath, breadcrumbNames );
-			if( !string.IsNullOrWhiteSpace( resolved ) )
+				? ResolveEntryAbsolutePath( entries[ i ], currentFolderTreePath, breadcrumbNames, vaultRoot, serverRoot )
+				: ResolveEntryRelativePath( entries[ i ], currentFolderTreePath, breadcrumbNames, vaultRoot, serverRoot );
+			if( !string.IsNullOrWhiteSpace( resolved ) ) {
 				return true;
+			}
 		}
 		return false;
 	}
 
+	private static string? CombineInsideVault( string vaultRoot, IEnumerable<string> relativeSegments )
+	{
+		if( string.IsNullOrWhiteSpace( vaultRoot ) || !Path.IsPathFullyQualified( vaultRoot ) ) {
+			return null;
+		}
+
+		string normalizedRoot = Path.TrimEndingDirectorySeparator( PwaPaths.TryFullPath( vaultRoot ) );
+		List<string> safeSegments = [];
+		foreach( string seg in relativeSegments ) {
+			if( string.IsNullOrWhiteSpace( seg ) ) {
+				continue;
+			}
+			if( seg is "." or ".." || seg.IndexOfAny( s_slashSeparators ) >= 0 || Path.IsPathRooted( seg ) ) {
+				return null;
+			}
+			safeSegments.Add( seg );
+		}
+
+		if( safeSegments.Count == 0 ) {
+			return normalizedRoot;
+		}
+
+		string combined = Path.Combine( [ normalizedRoot, .. safeSegments ] );
+		string normalizedTarget = Path.TrimEndingDirectorySeparator( PwaPaths.TryFullPath( combined ) );
+		string prefix = normalizedRoot.EndsWith( Path.DirectorySeparatorChar )
+			? normalizedRoot
+			: normalizedRoot + Path.DirectorySeparatorChar;
+		return string.Equals( normalizedTarget, normalizedRoot, PwaPaths.PathComparison )
+			|| normalizedTarget.StartsWith( prefix, PwaPaths.PathComparison )
+			? normalizedTarget
+			: null;
+	}
+
+	private static string[]? TryExtractLocalSegments( string localPath, string? vaultRoot )
+	{
+		if( string.IsNullOrWhiteSpace( vaultRoot )
+			|| !Path.IsPathFullyQualified( localPath )
+			|| !Path.IsPathFullyQualified( vaultRoot ) ) {
+			return null;
+		}
+
+		string normalizedRoot = Path.TrimEndingDirectorySeparator( PwaPaths.TryFullPath( vaultRoot ) );
+		string normalizedLocal = Path.TrimEndingDirectorySeparator( PwaPaths.TryFullPath( localPath ) );
+		if( string.Equals( normalizedLocal, normalizedRoot, PwaPaths.PathComparison ) ) {
+			return [];
+		}
+
+		string prefix = normalizedRoot.EndsWith( Path.DirectorySeparatorChar )
+			? normalizedRoot
+			: normalizedRoot + Path.DirectorySeparatorChar;
+		if( !normalizedLocal.StartsWith( prefix, PwaPaths.PathComparison ) ) {
+			return null;
+		}
+
+		string relative = normalizedLocal[ prefix.Length.. ];
+		return relative.Split( s_slashSeparators, StringSplitOptions.RemoveEmptyEntries );
+	}
+
+	private static string[] StripLeadingRoot( string[] segments, string? serverRoot )
+	{
+		if( segments.Length == 0 ) {
+			return segments;
+		}
+		string configured = string.IsNullOrWhiteSpace( serverRoot ) ? PwaPaths.DefaultRoot : serverRoot.Trim();
+		if( string.Equals( segments[ 0 ], configured, StringComparison.OrdinalIgnoreCase )
+			|| string.Equals( segments[ 0 ], PwaPaths.DefaultRoot, StringComparison.OrdinalIgnoreCase ) ) {
+			return segments[ 1.. ];
+		}
+		return segments;
+	}
+
 	private static List<string>? CollectSegments( IEnumerable<string?>? names )
 	{
-		if( names is null )
+		if( names is null ) {
 			return null;
+		}
 		List<string> result = [];
-		foreach( string? name in names )
-		{
-			if( !string.IsNullOrEmpty( name ) )
+		foreach( string? name in names ) {
+			if( !string.IsNullOrEmpty( name ) ) {
 				result.Add( name );
+			}
 		}
 		return result;
 	}
 
 	private static string[] SplitSegments( string? path )
-		=> string.IsNullOrWhiteSpace( path )
+	{
+		return string.IsNullOrWhiteSpace( path )
 			? []
-			: path.Split( MixedSeparators, StringSplitOptions.RemoveEmptyEntries );
+			: path.Split( s_mixedSeparators, StringSplitOptions.RemoveEmptyEntries );
+	}
 
 	private static string? FirstNonEmpty( IEnumerable<string?>? names )
 	{
-		if( names is null )
+		if( names is null ) {
 			return null;
-		foreach( string? name in names )
-		{
-			if( !string.IsNullOrEmpty( name ) )
+		}
+		foreach( string? name in names ) {
+			if( !string.IsNullOrEmpty( name ) ) {
 				return name;
+			}
 		}
 		return null;
 	}

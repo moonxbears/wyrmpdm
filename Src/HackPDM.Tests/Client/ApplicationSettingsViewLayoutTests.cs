@@ -3,7 +3,8 @@ namespace HackPDM.Tests.Client;
 public sealed class ApplicationSettingsViewLayoutTests
 {
 	private static SettingsSectionContribution MakeSection( string id, string key, Type pageType, int order )
-		=> new(
+	{
+		return new SettingsSectionContribution(
 			id,
 			key,
 			key,
@@ -11,7 +12,8 @@ public sealed class ApplicationSettingsViewLayoutTests
 			ArgbColor.FromPacked( 0xFF_66C4C8 ),
 			ArgbColor.FromPacked( 0xFF_157880 ),
 			pageType,
-			order );
+			new SlotAnchor( Order: order ) );
+	}
 
 	[Fact]
 	public void OrderSections_SortsByOrder_FiltersBlankKeys_AndDeduplicatesCaseInsensitively()

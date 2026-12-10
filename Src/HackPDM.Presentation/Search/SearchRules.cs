@@ -7,6 +7,7 @@ using HackPDM.Core.Odoo;
 using HackPDM.Core.Primitives;
 using HackPDM.Core.Queries;
 using HackPDM.Core.Services;
+using HackPDM.Presentation.Pipelines;
 
 namespace HackPDM.Presentation.Search;
 
@@ -87,8 +88,7 @@ public static class SearchRules
 	public static OperatorsRow CreateOperatorRow( Operators op )
 	{
 		string label = FormatOperatorLabel( op );
-		return new OperatorsRow
-		{
+		return new OperatorsRow {
 			Operator = op,
 			Name = label,
 			Text = label,
@@ -103,8 +103,9 @@ public static class SearchRules
 
 	public static IReadOnlyList<OperatorsRow> GetFileNameOperatorRows() => FileNameOperatorRows;
 
-	public static IReadOnlyList<Operators> GetPropertyOperators( string? propType )
-		=> NormalizePropType( propType ) switch
+	public static IReadOnlyList<Operators> GetPropertyOperators( string? propType, ISearchFilterRegistry? contributors = null )
+	{
+		IReadOnlyList<Operators> baseOps = NormalizePropType( propType ) switch
 		{
 			"number" => NumberPropertyOperators,
 			"date" => DatePropertyOperators,
@@ -112,17 +113,52 @@ public static class SearchRules
 			_ => TextPropertyOperators,
 		};
 
-	public static IReadOnlyList<OperatorsRow> GetPropertyOperatorRows( string? propType )
-		=> NormalizePropType( propType ) switch
-		{
-			"number" => NumberPropertyOperatorRows,
-			"date" => DatePropertyOperatorRows,
-			"yesno" => YesNoPropertyOperatorRows,
-			_ => TextPropertyOperatorRows,
-		};
+		if( contributors is null ) {
+			return baseOps;
+		}
 
-	public static bool IsPropertyOperatorAllowed( Operators op, string? propType )
-		=> GetPropertyOperators( propType ).Contains( op );
+		IReadOnlyList<ISearchFilterContributor> list = contributors.GetContributors();
+		if( list.Count == 0 ) {
+			return baseOps;
+		}
+
+		List<Operators> merged = [ .. baseOps ];
+		for( int i = 0; i < list.Count; i++ ) {
+			if( list[ i ].GetAdditionalOperators( propType ) is not { Count: > 0 } extra ) {
+				continue;
+			}
+			for( int j = 0; j < extra.Count; j++ ) {
+				if( !merged.Contains( extra[ j ] ) ) {
+					merged.Add( extra[ j ] );
+				}
+			}
+		}
+		return merged;
+	}
+
+	public static IReadOnlyList<OperatorsRow> GetPropertyOperatorRows( string? propType, ISearchFilterRegistry? contributors = null )
+	{
+		if( contributors is null || contributors.GetContributors().Count == 0 ) {
+			return NormalizePropType( propType ) switch {
+				"number" => NumberPropertyOperatorRows,
+				"date" => DatePropertyOperatorRows,
+				"yesno" => YesNoPropertyOperatorRows,
+				_ => TextPropertyOperatorRows,
+			};
+		}
+
+		IReadOnlyList<Operators> merged = GetPropertyOperators( propType, contributors );
+		OperatorsRow[] rows = new OperatorsRow[ merged.Count ];
+		for( int i = 0; i < merged.Count; i++ ) {
+			rows[ i ] = CreateOperatorRow( merged[ i ] );
+		}
+		return rows;
+	}
+
+	public static bool IsPropertyOperatorAllowed( Operators op, string? propType, ISearchFilterRegistry? contributors = null )
+	{
+		return GetPropertyOperators( propType, contributors ).Contains( op );
+	}
 
 	public static IReadOnlyList<string> SplitListValues( string? rawValue )
 	{
@@ -156,21 +192,35 @@ public static class SearchRules
 		SearchPropertiesRow? property,
 		OperatorsRow? op,
 		string? rawValue,
-		string? propType )
+		string? propType,
+		ISearchFilterRegistry? contributors = null )
 	{
-		if( property is null || op is null )
+		if( property is null || op is null ) {
 			return (false, "Select both a Property and a Comparer before adding a filter.");
+		}
+
+		if( contributors is not null ) {
+			IReadOnlyList<ISearchFilterContributor> list = contributors.GetContributors();
+			for( int i = 0; i < list.Count; i++ ) {
+				if( list[ i ].ValidateFilter( property, op.Operator, rawValue, propType ) is { } customResult ) {
+					return customResult;
+				}
+			}
+		}
 
 		string propName = !string.IsNullOrWhiteSpace( property.Name ) ? property.Name : $"#{property.ID}";
 		string? normalizedType = NormalizePropType( propType );
-		if( !IsPropertyOperatorAllowed( op.Operator, normalizedType ) )
+		if( !IsPropertyOperatorAllowed( op.Operator, normalizedType, contributors ) ) {
 			return (false, $"Comparer '{FormatOperatorLabel( op.Operator )}' is not supported for property '{propName}'.");
+		}
 
-		if( !OperatorRequiresValue( op.Operator ) )
+		if( !OperatorRequiresValue( op.Operator ) ) {
 			return (true, null);
+		}
 
-		if( IsListOperator( op.Operator ) )
+		if( IsListOperator( op.Operator ) ) {
 			return ValidateListValues( propName, op.Operator, rawValue, normalizedType );
+		}
 
 		string trimmed = rawValue?.Trim() ?? string.Empty;
 		return ValidateSingleValue( propName, trimmed, normalizedType );
@@ -185,24 +235,38 @@ public static class SearchRules
 		int maxResults,
 		IReadOnlyList<SearchPropertiesRow> activeProperties,
 		bool allVersions = false,
-		bool presentLocally = false )
-		=> new(
+		bool presentLocally = false,
+		ISearchFilterRegistry? contributors = null )
+	{
+		List<SearchPropertiesRow> props = localOnly ? [] : new List<SearchPropertiesRow>( activeProperties );
+		if( contributors is not null ) {
+			IReadOnlyList<ISearchFilterContributor> list = contributors.GetContributors();
+			if( list.Count > 0 ) {
+				Dictionary<string, object?> extraParams = new( StringComparer.Ordinal );
+				SearchQueryContributionContext ctx = new( fileName, localOnly, props, extraParams );
+				for( int i = 0; i < list.Count; i++ ) {
+					list[ i ].ContributeToQuery( ctx );
+				}
+			}
+		}
+
+		return new EntrySearchQuery(
 			fileName ?? string.Empty,
 			comparerRepr ?? "=",
 			checkedOutMe,
 			deletedRemotely,
 			localOnly,
 			maxResults,
-			localOnly ? Array.Empty<SearchPropertiesRow>() : new List<SearchPropertiesRow>( activeProperties ),
+			localOnly ? Array.Empty<SearchPropertiesRow>() : props,
 			AllVersions: !localOnly && allVersions,
 			PresentLocally: !localOnly && presentLocally );
+	}
 
 	public static string FormatSearchStatusText( Result<List<SearchRow>> result )
 	{
 		if( !result.Ok )
 			return $"Search failed: {result.Error ?? "unknown error"}";
-		return ( result.Value?.Count ?? 0 ) switch
-		{
+		return ( result.Value?.Count ?? 0 ) switch {
 			0 => "No matching files found.",
 			1 => "1 file found",
 			int count => $"{count} files found",
@@ -238,8 +302,7 @@ public static class SearchRules
 		if( items.Count == 0 )
 			return (false, $"Property '{propName}' requires at least one comma-separated value for '{FormatOperatorLabel( op )}'.");
 
-		foreach( string item in items )
-		{
+		foreach( string item in items ) {
 			(bool itemValid, string? itemError) = ValidateSingleValue( propName, item, normalizedType );
 			if( !itemValid )
 				return (false, itemError);
@@ -251,8 +314,7 @@ public static class SearchRules
 		string propName,
 		string trimmed,
 		string? normalizedType )
-		=> normalizedType switch
-		{
+		=> normalizedType switch {
 			"number" when !double.TryParse( trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out double num ) || !double.IsFinite( num )
 				=> (false, $"Property '{propName}' requires a valid number."),
 			"yesno" when !TryParseYesNo( trimmed )

@@ -1,4 +1,10 @@
-using HackPDM.Presentation.Configuration;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+using HackPDM.Presentation.Commands;
+using HackPDM.Presentation.Contracts;
+using HackPDM.Presentation.Pipelines;
 
 namespace HackPDM.Presentation.Windowing;
 
@@ -9,57 +15,51 @@ public enum WindowLockPolicy
 	LockEntireWindow,
 }
 
-public enum ShellShortcutKind
-{
-	None,
-	ToggleStatus,
-	GoBack,
-	ToggleSearch,
-	NavigatePage,
-}
-
-/// <summary>Pure WinUI-free policy rules governing which UI surfaces and shortcuts remain interactive during an operation lock.</summary>
+/// <summary>
+/// Pure WinUI-free policy rules governing which UI surfaces, windows, and shortcuts remain interactive during an operation lock.
+/// Consumes <see cref="IWindowLockPolicyContributor"/> extensions instead of hardcoded exempt names.
+/// </summary>
 public static class UiLockRules
 {
+	private static readonly DefaultKernelWindowLockPolicyContributor s_defaultContributor = new();
+
 	public static WindowLockPolicy ClassifyWindow(
 		string? presetKey,
 		string? windowTypeName,
-		string? contentPageTypeName )
+		string? contentPageTypeName,
+		IEnumerable<IWindowLockPolicyContributor>? contributors = null )
 	{
-		if( string.Equals( windowTypeName, "MainWindow", StringComparison.Ordinal )
-			|| string.Equals( presetKey, WindowPresetKeys.MainWindow, StringComparison.Ordinal )
-			|| string.Equals( contentPageTypeName, "HomeView", StringComparison.Ordinal ) )
-		{
-			return WindowLockPolicy.PartialMainShell;
+		if( contributors is not null ) {
+			foreach( IWindowLockPolicyContributor contributor in contributors.OrderBy( static c => c.Priority ) ) {
+				if( contributor.ClassifyWindow( presetKey, windowTypeName, contentPageTypeName ) is { } custom ) {
+					return custom;
+				}
+			}
 		}
 
-		if( IsExemptPreset( presetKey ) || IsExemptPage( contentPageTypeName ) )
-			return WindowLockPolicy.Exempt;
-
-		return WindowLockPolicy.LockEntireWindow;
+		return s_defaultContributor.ClassifyWindow( presetKey, windowTypeName, contentPageTypeName )
+			?? WindowLockPolicy.LockEntireWindow;
 	}
 
 	public static bool IsNavRailItemEnabled( bool isUiLocked, bool isStatusItem, bool baseEnabled = true )
-		=> isStatusItem ? baseEnabled : !isUiLocked && baseEnabled;
-
-	public static bool IsShortcutAllowed( ShellShortcutKind shortcut, bool isUiLocked ) => shortcut switch
 	{
-		ShellShortcutKind.None or ShellShortcutKind.ToggleStatus => true,
-		_ => !isUiLocked,
-	};
+		return isStatusItem ? baseEnabled : !isUiLocked && baseEnabled;
+	}
+
+	public static bool IsShortcutAllowed( ShortcutDescriptor shortcut, bool isUiLocked )
+	{
+		ArgumentNullException.ThrowIfNull( shortcut );
+		return IsCommandAllowedWhileLocked( shortcut.AllowWhileUiLocked, isUiLocked );
+	}
+
+	public static bool IsCommandAllowedWhileLocked( bool allowWhileUiLocked, bool isUiLocked )
+	{
+		return !isUiLocked || allowWhileUiLocked;
+	}
 
 	public static string FormatLockTooltip( string? activeOperation )
 	{
 		string active = string.IsNullOrWhiteSpace( activeOperation ) ? "An operation" : activeOperation.Trim();
 		return $"{active} is in progress. Use the Status Dialog to monitor or cancel.";
 	}
-
-	private static bool IsExemptPreset( string? presetKey )
-		=> string.Equals( presetKey, WindowPresetKeys.StatusDialogView, StringComparison.Ordinal )
-			|| string.Equals( presetKey, WindowPresetKeys.StatusDialogViewMinimal, StringComparison.Ordinal )
-			|| string.Equals( presetKey, WindowPresetKeys.MessageBox, StringComparison.Ordinal );
-
-	private static bool IsExemptPage( string? contentPageTypeName )
-		=> string.Equals( contentPageTypeName, "StatusDialogView", StringComparison.Ordinal )
-			|| string.Equals( contentPageTypeName, "MessageBox", StringComparison.Ordinal );
 }

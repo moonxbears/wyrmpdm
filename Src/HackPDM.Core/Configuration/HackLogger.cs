@@ -49,8 +49,7 @@ public static partial class LogRedactor
 
 		string result = UrlCredentialsRegex().Replace( input, "://[REDACTED]@" );
 		result = AuthHeaderRegex().Replace( result, "${prefix}[REDACTED]" );
-		result = SecretFieldRegex().Replace( result, static m =>
-		{
+		result = SecretFieldRegex().Replace( result, static m => {
 			string prefix = m.Groups[ "prefix" ].Value;
 			if( m.Groups[ "qval" ].Success )
 				return $"{prefix}\"[REDACTED]\"";
@@ -63,6 +62,23 @@ public static partial class LogRedactor
 				m.Length >= Base64RedactionThreshold ? $"[REDACTED_BASE64:{m.Length}chars]" : m.Value )
 			: result;
 	}
+}
+
+/// <summary>Structured, post-redaction log entry delivered to registered <see cref="IHackLogSink"/> subscribers.</summary>
+public sealed record HackLogEntry(
+	DateTimeOffset TimestampUtc,
+	HackLogLevel Level,
+	string Category,
+	string RedactedMessage,
+	string? RedactedException,
+	string? CorrelationId,
+	string FormattedLine );
+
+/// <summary>Subscriber receiving post-redaction structured log entries from <see cref="HackLogger"/>.</summary>
+public interface IHackLogSink
+{
+	string SinkId { get; }
+	void Write( HackLogEntry entry );
 }
 
 /// <summary>Thread-safe rolling-file logger with secret redaction and crash dumps.</summary>
@@ -85,6 +101,8 @@ public static class HackLogger
 	private const int MaxBatchLines = 64;
 
 	private static readonly object Gate = new();
+	private static readonly Lock s_sinksGate = new();
+	private static IHackLogSink[] s_sinks = [];
 	private static readonly Channel<PendingLogEntry> LogChannel = Channel.CreateUnbounded<PendingLogEntry>(
 		new UnboundedChannelOptions { SingleReader = true, SingleWriter = false, AllowSynchronousContinuations = false } );
 	private static readonly Task WriterTask = StartWriterLoop();
@@ -103,6 +121,53 @@ public static class HackLogger
 	public static string LogDirectory => _logDirectoryOverride ?? Path.Combine( AppDataPaths.Data, "logs" );
 	public static int RecentErrorCount => Volatile.Read( ref _recentErrorCount );
 
+	/// <summary>Registers a post-redaction log sink by unique <see cref="IHackLogSink.SinkId"/>.</summary>
+	public static void AddSink( IHackLogSink sink )
+	{
+		ArgumentNullException.ThrowIfNull( sink );
+		ArgumentException.ThrowIfNullOrWhiteSpace( sink.SinkId );
+
+		lock( s_sinksGate ) {
+			for( int i = 0; i < s_sinks.Length; i++ ) {
+				if( string.Equals( s_sinks[ i ].SinkId, sink.SinkId, StringComparison.Ordinal ) )
+					throw new InvalidOperationException( $"Log sink '{sink.SinkId}' is already registered." );
+			}
+			s_sinks = [ .. s_sinks, sink ];
+		}
+	}
+
+	/// <summary>Removes a previously registered log sink by <paramref name="sinkId"/>.</summary>
+	public static bool RemoveSink( string sinkId )
+	{
+		ArgumentException.ThrowIfNullOrWhiteSpace( sinkId );
+
+		lock( s_sinksGate ) {
+			int idx = -1;
+			for( int i = 0; i < s_sinks.Length; i++ ) {
+				if( string.Equals( s_sinks[ i ].SinkId, sinkId, StringComparison.Ordinal ) ) {
+					idx = i;
+					break;
+				}
+			}
+			if( idx < 0 )
+				return false;
+
+			IHackLogSink[] next = new IHackLogSink[ s_sinks.Length - 1 ];
+			if( idx > 0 )
+				Array.Copy( s_sinks, 0, next, 0, idx );
+			if( idx < s_sinks.Length - 1 )
+				Array.Copy( s_sinks, idx + 1, next, idx, s_sinks.Length - idx - 1 );
+			s_sinks = next;
+			return true;
+		}
+	}
+
+	/// <summary>Returns the current immutable snapshot of registered post-redaction log sinks.</summary>
+	public static IReadOnlyList<IHackLogSink> GetSinks()
+	{
+		return Volatile.Read( ref s_sinks );
+	}
+
 	public static void Configure(
 		string? logDirectory = null,
 		HackLogLevel? minimumLevel = null,
@@ -115,8 +180,7 @@ public static class HackLogger
 
 	public static void ResetToDefaults()
 	{
-		lock( Gate )
-		{
+		lock( Gate ) {
 			ResetConfigLocked( null, DefaultMaxFileBytes, DefaultMaxRetainedFiles, ResolveDefaultLevel() );
 			Volatile.Write( ref _recentErrorCount, 0 );
 		}
@@ -205,19 +269,15 @@ public static class HackLogger
 
 		Critical( source, $"Unhandled exception: {exception?.Message ?? "unknown"}", exception );
 		_ = FlushAsync();
-		lock( Gate )
-		{
-			try
-			{
+		lock( Gate ) {
+			try {
 				string dir = LogDirectory;
 				Directory.CreateDirectory( dir );
 				string path = Path.Combine( dir, $"crash-{now:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid().ToString( "N" )[ ..8 ]}.log" );
 				File.WriteAllText( path, sb.ToString(), Encoding.UTF8 );
 				PruneCrashDumps( dir );
 				return path;
-			}
-			catch
-			{
+			} catch {
 				return null;
 			}
 		}
@@ -258,6 +318,20 @@ public static class HackLogger
 		Exception? ex,
 		string? correlationId )
 	{
+		return FormatLine( timestampUtc, level, category, message, ex, correlationId, out _, out _, out _ );
+	}
+
+	private static string FormatLine(
+		DateTimeOffset timestampUtc,
+		HackLogLevel level,
+		string category,
+		string message,
+		Exception? ex,
+		string? correlationId,
+		out string safeCategory,
+		out string safeMessage,
+		out string? safeException )
+	{
 		string lvl = level switch
 		{
 			HackLogLevel.Trace => "TRC",
@@ -268,14 +342,46 @@ public static class HackLogger
 			HackLogLevel.Critical => "CRT",
 			_ => "LOG",
 		};
-		string safeCategory = string.IsNullOrWhiteSpace( category ) ? "General" : category;
-		string safeMessage = LogRedactor.Redact( message );
+		safeCategory = string.IsNullOrWhiteSpace( category ) ? "General" : category;
+		safeMessage = LogRedactor.Redact( message );
+		safeException = ex is null ? null : LogRedactor.Redact( ex.ToString() );
 		string corr = string.IsNullOrWhiteSpace( correlationId ) ? "-" : correlationId;
 		string header = string.Create( CultureInfo.InvariantCulture,
 			$"[{timestampUtc:yyyy-MM-ddTHH:mm:ss.fffZ}] [{lvl}] [{safeCategory}] [{corr}] {safeMessage}" );
-		return ex is null
+		return safeException is null
 			? header
-			: $"{header}{Environment.NewLine}  {LogRedactor.Redact( ex.ToString() ).Replace( "\n", "\n  " )}";
+			: $"{header}{Environment.NewLine}  {safeException.Replace( "\n", "\n  " )}";
+	}
+
+	private static void DispatchToSinksSafe(
+		DateTimeOffset timestampUtc,
+		HackLogLevel level,
+		string safeCategory,
+		string safeMessage,
+		string? safeException,
+		string? correlationId,
+		string formattedLine )
+	{
+		IHackLogSink[] sinks = Volatile.Read( ref s_sinks );
+		if( sinks.Length == 0 )
+			return;
+
+		HackLogEntry redactedEntry = new(
+			timestampUtc,
+			level,
+			safeCategory,
+			safeMessage,
+			safeException,
+			correlationId,
+			formattedLine );
+
+		for( int i = 0; i < sinks.Length; i++ ) {
+			try {
+				sinks[ i ].Write( redactedEntry );
+			} catch {
+				// Sink failures must never interrupt file logging or other sinks.
+			}
+		}
 	}
 
 	private static Task StartWriterLoop()
@@ -308,12 +414,9 @@ public static class HackLogger
 			AppendPayloadSafe( batchTimestamp, batchEpoch, payload, payloadBytes );
 		}
 
-		while( await reader.WaitToReadAsync().ConfigureAwait( false ) )
-		{
-			while( reader.TryRead( out PendingLogEntry entry ) )
-			{
-				if( entry.FlushBarrier is { } barrier )
-				{
+		while( await reader.WaitToReadAsync().ConfigureAwait( false ) ) {
+			while( reader.TryRead( out PendingLogEntry entry ) ) {
+				if( entry.FlushBarrier is { } barrier ) {
 					FlushBatch();
 					barrier.TrySetResult();
 					continue;
@@ -321,7 +424,10 @@ public static class HackLogger
 				if( entry.Epoch != Volatile.Read( ref _configEpoch ) )
 					continue;
 
-				string line = FormatLine( entry.TimestampUtc, entry.Level, entry.Category, entry.Message, entry.Exception, entry.CorrelationId );
+				string line = FormatLine(
+					entry.TimestampUtc, entry.Level, entry.Category, entry.Message, entry.Exception, entry.CorrelationId,
+					out string safeCategory, out string safeMessage, out string? safeException );
+				DispatchToSinksSafe( entry.TimestampUtc, entry.Level, safeCategory, safeMessage, safeException, entry.CorrelationId, line );
 				int lineBytes = Encoding.UTF8.GetByteCount( line ) + Encoding.UTF8.GetByteCount( Environment.NewLine );
 
 				if( batchLines > 0
@@ -331,8 +437,7 @@ public static class HackLogger
 						|| ( _cachedFileBytes + batchByteCount + lineBytes > Volatile.Read( ref _maxFileBytes ) && batchByteCount > 0 ) ) )
 					FlushBatch();
 
-				if( batchLines == 0 )
-				{
+				if( batchLines == 0 ) {
 					batchTimestamp = entry.TimestampUtc;
 					batchEpoch = entry.Epoch;
 				}
@@ -346,30 +451,25 @@ public static class HackLogger
 
 	private static void AppendPayloadSafe( DateTimeOffset nowUtc, long epoch, string payload, long payloadBytes )
 	{
-		lock( Gate )
-		{
+		lock( Gate ) {
 			if( epoch != Volatile.Read( ref _configEpoch ) )
 				return;
-			try
-			{
+			try {
 				string dir = LogDirectory;
 				bool dirChanged = !string.Equals( _cachedLogDir, dir, StringComparison.Ordinal );
-				if( dirChanged )
-				{
+				if( dirChanged ) {
 					Directory.CreateDirectory( dir );
 					InvalidateFileCache();
 					_cachedLogDir = dir;
 				}
 				bool needsPrune = false;
-				if( !_prunedOnStart )
-				{
+				if( !_prunedOnStart ) {
 					_prunedOnStart = true;
 					needsPrune = true;
 				}
 
 				int dayKey = DayKey( nowUtc );
-				if( _cachedDayKey != dayKey || _cachedBasePath is null )
-				{
+				if( _cachedDayKey != dayKey || _cachedBasePath is null ) {
 					_cachedDayKey = dayKey;
 					_cachedBasePath = Path.Combine( dir, $"hackpdm-{nowUtc:yyyyMMdd}.log" );
 					FileInfo info = new( _cachedBasePath );
@@ -378,8 +478,7 @@ public static class HackLogger
 						needsPrune = true;
 				}
 
-				if( _cachedFileBytes >= _maxFileBytes && TryRotateLogFile( dir, _cachedBasePath ) )
-				{
+				if( _cachedFileBytes >= _maxFileBytes && TryRotateLogFile( dir, _cachedBasePath ) ) {
 					_cachedFileBytes = 0;
 					needsPrune = true;
 				}
@@ -389,9 +488,7 @@ public static class HackLogger
 
 				if( needsPrune )
 					PruneOldLogs( dir );
-			}
-			catch
-			{
+			} catch {
 				InvalidateFileCache();
 			}
 		}
@@ -401,26 +498,19 @@ public static class HackLogger
 	{
 		string stem = Path.GetFileNameWithoutExtension( basePath );
 		int suffix = 1;
-		for( int attempt = 0; attempt < 16; attempt++ )
-		{
+		for( int attempt = 0; attempt < 16; attempt++ ) {
 			string rotated;
-			do
-			{
+			do {
 				rotated = Path.Combine( dir, $"{stem}.{suffix++}.log" );
 			}
 			while( File.Exists( rotated ) );
 
-			try
-			{
+			try {
 				File.Move( basePath, rotated );
 				return true;
-			}
-			catch( IOException ) when( File.Exists( rotated ) )
-			{
+			} catch( IOException ) when( File.Exists( rotated ) ) {
 				// Another writer/process claimed that suffix; try the next one.
-			}
-			catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException )
-			{
+			} catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException ) {
 				return false;
 			}
 		}

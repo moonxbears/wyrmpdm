@@ -10,6 +10,13 @@ public static class PreviewImageValidator
 	{
 		if( bytes is not { Length: > 0 } )
 			return "The selected image file is empty.";
+		return Validate( bytes.AsSpan() );
+	}
+
+	public static string? Validate( ReadOnlySpan<byte> bytes )
+	{
+		if( bytes.IsEmpty )
+			return "The selected image file is empty.";
 		if( bytes.Length > MaxBytes )
 			return $"Preview images must be {MaxBytes / ( 1024 * 1024 )} MiB or smaller.";
 		return HasSupportedImageHeader( bytes )
@@ -18,11 +25,11 @@ public static class PreviewImageValidator
 	}
 
 	public static bool IsPng( ReadOnlySpan<byte> bytes )
-		=> bytes.StartsWith( (ReadOnlySpan<byte>)[ 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A ] );
+		=> bytes.StartsWith( ( ReadOnlySpan<byte> )[ 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A ] );
 
 	public static bool HasSupportedImageHeader( ReadOnlySpan<byte> bytes )
 		=> IsPng( bytes )
-			|| bytes.StartsWith( (ReadOnlySpan<byte>)[ 0xFF, 0xD8, 0xFF ] )
+			|| bytes.StartsWith( ( ReadOnlySpan<byte> )[ 0xFF, 0xD8, 0xFF ] )
 			|| bytes.StartsWith( "GIF87a"u8 )
 			|| bytes.StartsWith( "GIF89a"u8 )
 			|| bytes.StartsWith( "BM"u8 )

@@ -1,17 +1,22 @@
+using System;
+
 using HackPDM.Infrastructure;
-using HackPDM.UI.Kernel.Hosting;
 
 using Microsoft.UI.Xaml.Controls;
 
 namespace HackPDM.Settings;
 
+/// <summary>Status log diagnostics, log verbosity, and retention configuration view.</summary>
 public sealed partial class StatusSettingsView : Page
 {
-	public StatusSettingsViewModel ViewModel { get; } = KernelModule.CreateStatusSettings( HackAppHost.Services );
+	public StatusSettingsViewModel ViewModel { get; }
 
-	public StatusSettingsView()
+	public StatusSettingsView( StatusSettingsViewModel viewModel )
 	{
-		InitializeComponent();
-		OperationLockedViewModelBase.BindLifecycle( this, ViewModel, disposeOnUnload: true );
+		ArgumentNullException.ThrowIfNull( viewModel );
+		this.ViewModel = viewModel;
+
+		this.InitializeComponent();
+		OperationLockedViewModelBase.BindLifecycle( this, this.ViewModel, disposeOnUnload: true );
 	}
 }

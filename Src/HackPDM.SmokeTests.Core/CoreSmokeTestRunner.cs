@@ -671,33 +671,34 @@ internal static class CoreSmokeTestRunner
 
 	private static async Task CaptureStatusAndSearchPanelsAsync( CoreSmokeContext ctx, List<string> saved )
 	{
-		var statusVm = ctx.Services.GetRequired<StatusDialogViewModel>();
+		StatusDialogViewModel statusVm = ctx.Services.GetRequired<StatusDialogViewModel>();
 		statusVm.AutoClose = false;
 		statusVm.ResetProgress( 5 );
-		foreach( var (status, msg) in ((StatusMessage, string)[])[
+		foreach( (StatusMessage status, string msg) in ( (StatusMessage, string)[] )[
 			( StatusMessage.PROCESSING, @"Downloading latest version: Projects\Parts\bracket.txt" ),
 			( StatusMessage.SUCCESS, @"Committed 2 file(s) to Projects\Assembly" ),
 			( StatusMessage.INFO, @"Found 5 entries in Projects\Assembly" ),
 			( StatusMessage.WARNING, @"Kept local changes to Projects\Parts\plate.txt" ),
 			( StatusMessage.ERROR, @"Checksum mismatch downloading Projects\Parts\nut.sldprt" ),
-		] )
+		] ) {
 			statusVm.AddLog( new() { Status = status, Message = msg } );
+		}
 		statusVm.Advance( 3, 1 );
 		statusVm.AddDownloadedBytes( 1_572_864 );
 		statusVm.AddUploadedBytes( 524_288 );
 
-		var panels = (DockablePanelService)ctx.Services.GetRequired<IDockablePanelService>();
-		panels.SetMinimalMode( DockPanelKind.Status, false );
-		panels.SetMinimalMode( DockPanelKind.Search, false );
-		panels.Show( DockPanelKind.Status );
+		DockablePanelService panels = (DockablePanelService)ctx.Services.GetRequired<IDockablePanelService>();
+		panels.SetMinimalMode( DockPanelId.Status, false );
+		panels.SetMinimalMode( DockPanelId.Search, false );
+		panels.Show( DockPanelId.Status );
 		await UiDispatcher.YieldSliceAsync();
-		panels.Show( DockPanelKind.Search );
+		panels.Show( DockPanelId.Search );
 		await WaitUntil(
 			() => panels.CurrentStatusPage is { IsLoaded: true } && panels.CurrentSearchPage is { IsLoaded: true }
 				&& Home is { IsStatusDrawerOpen: true, IsSearchDrawerOpen: true },
 			"Docked StatusDialogView and SearchOdooView shown in HomeView" );
-		var statusPage = panels.CurrentStatusPage!;
-		var searchPage = panels.CurrentSearchPage!;
+		StatusDialogView statusPage = panels.CurrentStatusPage!;
+		SearchOdooView searchPage = panels.CurrentSearchPage!;
 		async Task SearchForAsync( string term )
 		{
 			searchPage.ViewModel.FileName = term;
@@ -715,8 +716,8 @@ internal static class CoreSmokeTestRunner
 		await SearchForAsync( string.Empty );
 		await SnapToAsync( saved, WindowRoot, "shell-docked-extensions", 250 );
 
-		panels.SetMinimalMode( DockPanelKind.Search, true );
-		panels.SetMinimalMode( DockPanelKind.Status, true );
+		panels.SetMinimalMode( DockPanelId.Search, true );
+		panels.SetMinimalMode( DockPanelId.Status, true );
 		await WaitUntil(
 			() => statusPage.IsMinimalMode && searchPage.IsMinimalMode && statusVm.OStatus.Count >= 1
 				&& statusVm.InfoCount >= 1 && statusVm.WarningCount >= 1 && statusVm.ErrorCount >= 1,
@@ -726,30 +727,30 @@ internal static class CoreSmokeTestRunner
 		await SnapToAsync( saved, WindowRoot, "shell-minimal-extensions", 150 );
 
 		statusPage.ClickHoverPopupForTest();
-		panels.ShowFull( DockPanelKind.Search );
+		panels.ShowFull( DockPanelId.Search );
 		await WaitUntil( () => !statusPage.IsMinimalMode && !searchPage.IsMinimalMode,
 			"Full Status and Search restored from minimal mode" );
 
-		await panels.DetachAsync( DockPanelKind.Status );
+		await panels.DetachAsync( DockPanelId.Status );
 		await WaitUntil( () => statusPage.ParentWindow is not null && statusPage.IsLoaded, "StatusDialogView detached" );
 		await SnapToAsync( saved, statusPage, "status-dialog" );
-		panels.SetMinimalMode( DockPanelKind.Status, true );
+		panels.SetMinimalMode( DockPanelId.Status, true );
 		await WaitUntil( () => statusPage.IsMinimalMode, "Detached StatusDialogView switched to minimal mode" );
 		statusPage.OpenHoverPopupForTest( StatusMessage.WARNING );
 		await Task.Delay( 100 );
-		panels.Dock( DockPanelKind.Status );
+		panels.Dock( DockPanelId.Status );
 		await WaitUntil( () => Home is { IsStatusDrawerOpen: true } && statusPage.ParentWindow is null && statusPage.IsLoaded,
 			"StatusDialogView re-docked" );
-		panels.SetMinimalMode( DockPanelKind.Status, false );
-		panels.Close( DockPanelKind.Status );
+		panels.SetMinimalMode( DockPanelId.Status, false );
+		panels.Close( DockPanelId.Status );
 		await WaitUntil( () => Home is { IsStatusDrawerOpen: false }, "StatusDialogView closed" );
 
-		await panels.DetachAsync( DockPanelKind.Search );
+		await panels.DetachAsync( DockPanelId.Search );
 		await WaitUntil( () => panels.CurrentSearchPage is { IsLoaded: true }, "SearchOdooView detached" );
 		await SnapToAsync( saved, searchPage, "search" );
-		panels.Dock( DockPanelKind.Search );
+		panels.Dock( DockPanelId.Search );
 		await WaitUntil( () => Home is { IsSearchDrawerOpen: true } && searchPage.IsLoaded, "SearchOdooView re-docked" );
-		panels.Close( DockPanelKind.Search );
+		panels.Close( DockPanelId.Search );
 		await WaitUntil( () => Home is { IsSearchDrawerOpen: false }, "SearchOdooView closed" );
 	}
 

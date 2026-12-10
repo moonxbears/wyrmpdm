@@ -96,8 +96,7 @@ public static class PdmOperationStream
 		public void Report( PdmProgressEvent ev )
 		{
 			PdmOperationEvent<TOutcome> item = new( Progress: ev );
-			if( ev.Kind == PdmProgressKind.TransferBytes )
-			{
+			if( ev.Kind == PdmProgressKind.TransferBytes ) {
 				writer.TryWrite( item );
 				return;
 			}
@@ -113,8 +112,7 @@ public static class PdmOperationStream
 		public Task FlushAsync()
 		{
 			Task[]? pending;
-			lock( _gate )
-			{
+			lock( _gate ) {
 				if( _overflowWrites is not { Count: > 0 } )
 					return Task.CompletedTask;
 				pending = [ .. _overflowWrites ];
@@ -127,12 +125,9 @@ public static class PdmOperationStream
 			ChannelWriter<PdmOperationEvent<TOutcome>> channelWriter,
 			PdmOperationEvent<TOutcome> item )
 		{
-			try
-			{
+			try {
 				await channelWriter.WriteAsync( item, CancellationToken.None ).ConfigureAwait( false );
-			}
-			catch( ChannelClosedException )
-			{
+			} catch( ChannelClosedException ) {
 			}
 		}
 	}
@@ -147,6 +142,7 @@ public enum PdmDomainEventKind
 	OperationCompleted,
 	SessionStateChanged,
 	ResumableDownloadChanged,
+	Custom,
 }
 
 public sealed record PdmDomainEvent(
@@ -159,8 +155,11 @@ public sealed record PdmDomainEvent(
 	string? CallerId = null,
 	IReadOnlyList<string>? ChangedPaths = null,
 	bool? IsLocked = null,
-	string? Message = null );
+	string? Message = null,
+	string? EventType = null,
+	string? PayloadJson = null );
 
 public sealed record PdmEventFilter(
 	IReadOnlySet<PdmDomainEventKind>? Kinds = null,
-	long? AfterSequence = null );
+	long? AfterSequence = null,
+	string? EventType = null );

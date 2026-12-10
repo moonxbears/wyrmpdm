@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
+using HackPDM.Core.Application;
 using HackPDM.Core.Primitives;
 using HackPDM.Core.SolidWorks.Format;
 
@@ -12,8 +13,63 @@ namespace HackPDM.Core.SolidWorks;
 /// Reads SolidWorks references and custom properties straight from the file, on any OS, without
 /// SolidWorks or its Document Manager. Works on 2014-and-earlier (OLE) and 2015+ (chunked) files.
 /// </summary>
-public sealed partial class SwFileReader : ISwDocumentReader
+public sealed partial class SwFileReader : ISwDocumentReader, IDocumentMetadataParser
 {
+	public const string BuiltInParserId = "kernel.parser.solidworks";
+
+	public string ParserId => BuiltInParserId;
+	public int Priority => 100;
+
+	/// <summary>Returns true when <paramref name="filePath"/> has a supported SolidWorks extension.</summary>
+	public bool CanHandle( string filePath, ReadOnlySpan<byte> headerBytes )
+	{
+		_ = headerBytes;
+		return SwDocumentTypes.IsSolidWorks( filePath );
+	}
+
+	/// <summary>Reads stored dependency paths from a SolidWorks document asynchronously.</summary>
+	public Task<IReadOnlyList<string>> ReadDependenciesAsync( string filePath, CancellationToken ct )
+	{
+		ArgumentException.ThrowIfNullOrWhiteSpace( filePath );
+		ct.ThrowIfCancellationRequested();
+
+		List<string[]>? pairs = this.GetDependencies( filePath, noInterrupt: false );
+		if( pairs is not { Count: > 0 } )
+			return Task.FromResult<IReadOnlyList<string>>( [] );
+
+		string[] deps = new string[ pairs.Count ];
+		for( int i = 0; i < pairs.Count; i++ )
+			deps[ i ] = pairs[ i ][ 1 ];
+		return Task.FromResult<IReadOnlyList<string>>( deps );
+	}
+
+	/// <summary>Reads custom properties from a SolidWorks document as a string-keyed dictionary.</summary>
+	public Task<IReadOnlyDictionary<string, string>> ReadPropertiesAsync( string filePath, CancellationToken ct )
+	{
+		ArgumentException.ThrowIfNullOrWhiteSpace( filePath );
+		ct.ThrowIfCancellationRequested();
+
+		List<Tuple<string, string, string, object>>? raw = this.GetProperties( filePath );
+		Dictionary<string, string> props = new( StringComparer.OrdinalIgnoreCase );
+		if( raw is not { Count: > 0 } )
+			return Task.FromResult<IReadOnlyDictionary<string, string>>( props );
+
+		foreach( Tuple<string, string, string, object> item in raw ) {
+			ct.ThrowIfCancellationRequested();
+			string key = string.IsNullOrEmpty( item.Item1 ) ? item.Item2 : $"{item.Item1}:{item.Item2}";
+			string value = Convert.ToString( item.Item4, CultureInfo.InvariantCulture ) ?? string.Empty;
+			props[ key ] = value;
+		}
+		return Task.FromResult<IReadOnlyDictionary<string, string>>( props );
+	}
+
+	/// <summary>Extracts the embedded PNG preview bytes from a SolidWorks document, if present.</summary>
+	public Task<byte[]?> ExtractPreviewBytesAsync( string filePath, CancellationToken ct )
+	{
+		ArgumentException.ThrowIfNullOrWhiteSpace( filePath );
+		ct.ThrowIfCancellationRequested();
+		return Task.FromResult( this.GetPreviewPng( filePath ) );
+	}
 
 	/// <summary>One custom property read from a SolidWorks file.</summary>
 	/// <param name="Configuration">The configuration name, or "" for a file-level property.</param>

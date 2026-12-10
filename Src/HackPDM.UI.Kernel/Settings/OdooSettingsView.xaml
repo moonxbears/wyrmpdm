@@ -69,10 +69,10 @@
 			Text="{x:Bind ViewModel.OdooUser, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
 
 		<PasswordBox
+			x:Name="TxtOdooPass"
 			Grid.Row="4"
 			Grid.ColumnSpan="2"
 			Header="Password or API key"
-			KeyDown="TxtOdooPass_KeyDown"
 			Password="{x:Bind ViewModel.OdooPass, Mode=TwoWay}"
 			PlaceholderText="Password or Odoo API key"
 			Style="{StaticResource OutlinedPasswordBoxStyle}" />

@@ -1,37 +1,77 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+
 using HackPDM.Core.Primitives;
 using HackPDM.Lite.Defaults;
 using HackPDM.Lite.Features;
 using HackPDM.Presentation.Contracts;
-using HackPDM.UI.Kernel.Contracts;
+using HackPDM.UI.Contracts;
+using HackPDM.UI.Kernel.Hosting;
 
 namespace HackPDM.Lite;
 
-/// <summary>Registers HackPDM Lite defaults: OS theme/typography, native scroll, no-op tree decorator, inline preview, and Lite Appearance settings.</summary>
+/// <summary>
+/// Registers HackPDM Lite defaults: OS Light/Dark theme controller, system typography controller,
+/// Lite Appearance settings section, and opt-in smoke-test bootstrap.
+/// </summary>
 public sealed class LiteDefaultModule : IFeatureModule
 {
-	public string Id => "lite.defaults";
-	public int Order => 100;
+	public const string ModuleId = "lite.defaults";
+
+	private static readonly PluginManifest s_manifest = new(
+		Id: ModuleId,
+		DisplayName: "HackPDM Lite Defaults",
+		Version: new Version( 1, 0, 0 ),
+		TargetApiVersion: new Version( 1, 0, 0 ),
+		Capabilities: PluginCapability.UiSlots | PluginCapability.UiCustomComponents | PluginCapability.ThemeAndResources,
+		Dependencies: [ new PluginDependency( KernelModule.ModuleId ) ],
+		FallbackOrder: 100,
+		IsBuiltIn: true );
+
+	public PluginManifest Manifest => s_manifest;
 
 	public void Configure( IEditionServices services )
 	{
-		services.Ui.Set<IThemeController>( sp => new SystemThemeController( sp.GetRequired<IUiConfigStore>() ) );
-		services.Ui.Set<ITypographyController>( sp => new SystemTypographyController( sp.GetRequired<IUiConfigStore>() ) );
-		services.Ui.Set<IScrollBehavior>( _ => new LiteScrollBehavior() );
-		services.Ui.Set<IFolderTreeDecorator>( _ => new NoOpFolderTreeDecorator() );
-		services.Ui.Set<IPreviewHost>( _ => new InlinePreviewHost() );
+		ArgumentNullException.ThrowIfNull( services );
+
+		services.Ui.Set<IThemeController>( static sp => new SystemThemeController( sp.GetRequired<IUiConfigStore>() ) );
+		services.Ui.Set<ITypographyController>( static sp => new SystemTypographyController( sp.GetRequired<IUiConfigStore>() ) );
 
 		services.Slots.Add( UiSlotKeys.SettingsSections, new SettingsSectionContribution(
-			"settings.appearance.lite",
-			"Appearance",
-			"Appearance",
-			"\uE790",
-			ArgbColor.FromPacked( 0xFF_B59EE8 ),
-			ArgbColor.FromPacked( 0xFF_674DA6 ),
-			typeof( LiteDisplaySettingsView ),
-			Order: 10 ) );
+			ContributionId: "lite.settings.appearance",
+			SectionKey: "Appearance",
+			Header: "Appearance",
+			Glyph: "\uE790",
+			DarkTint: ArgbColor.FromPacked( 0xFF_B59EE8 ),
+			LightTint: ArgbColor.FromPacked( 0xFF_674DA6 ),
+			PageType: typeof( LiteDisplaySettingsView ),
+			Anchor: SlotAnchor.InGroup( "general", 10 ) ) );
 
 #if SMOKE_TESTS
-		services.Ui.Set<ISmokeTestBootstrap>( _ => new HackPDM.SmokeTests.Core.CoreSmokeBootstrap() );
+		services.Ui.Set<ISmokeTestBootstrap>( static _ => new HackPDM.SmokeTests.Core.CoreSmokeBootstrap() );
 #endif
+	}
+
+	public Task StartAsync( IEditionServiceProvider services, CancellationToken ct = default )
+	{
+		ArgumentNullException.ThrowIfNull( services );
+		IPageActivator pages = services.GetRequired<IPageActivator>();
+		pages.RegisterPage(
+			static sp => new LiteDisplaySettingsView(
+				sp.GetOptional<IThemeController>(),
+				sp.GetOptional<ITypographyController>() as SystemTypographyController,
+				sp.GetRequired<IUiConfigStore>() ),
+			allowReplace: true );
+		return Task.CompletedTask;
+	}
+
+	public Task OnShellReadyAsync( IEditionServiceProvider services, CancellationToken ct = default )
+	{
+		ArgumentNullException.ThrowIfNull( services );
+		if( services.GetOptional<ISmokeTestBootstrap>() is { IsEnabled: true } smoke ) {
+			smoke.Start();
+		}
+		return Task.CompletedTask;
 	}
 }

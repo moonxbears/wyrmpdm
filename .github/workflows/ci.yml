@@ -45,7 +45,7 @@ jobs:
           dotnet publish Src/HackPDM.Lite/HackPDM.Lite.csproj -c Release -f net10.0-desktop -p:Platform=x64 -r linux-x64 --self-contained true -o publish/HackPDM-Lite
 
           # Strict first-party allowlist check
-          unexpected_hp="$(find publish/HackPDM-Lite -maxdepth 1 -type f -name 'HackPDM*' -printf '%f\n' | grep -Ev '^HackPDM\.(Lite|Core|Presentation)\.(dll|exe|deps\.json|runtimeconfig\.json|pdb)$|^HackPDM\.Lite$' || true)"
+          unexpected_hp="$(find publish/HackPDM-Lite -maxdepth 1 -type f -name 'HackPDM*' -printf '%f\n' | grep -Ev '^HackPDM\.(Lite|Core|Presentation|UI\.Contracts)\.(dll|exe|deps\.json|runtimeconfig\.json|pdb)$|^HackPDM\.Lite$' || true)"
           if [ -n "$unexpected_hp" ]; then
             echo "::error::Unexpected HackPDM binaries in Lite publish:"
             echo "$unexpected_hp"

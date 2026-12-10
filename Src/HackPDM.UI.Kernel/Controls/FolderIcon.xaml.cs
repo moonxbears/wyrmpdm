@@ -1,6 +1,5 @@
 using HackPDM.Infrastructure;
-using HackPDM.Presentation.Contracts;
-using HackPDM.UI.Kernel.Contracts;
+using HackPDM.Presentation.FileManager;
 using HackPDM.UI.Kernel.Hosting;
 
 using Microsoft.UI.Xaml;
@@ -9,6 +8,7 @@ using Microsoft.UI.Xaml.Media;
 
 namespace HackPDM.Controls;
 
+/// <summary>Vector folder icon adapting to folder origin, open/closed state, and reactive theme invalidation.</summary>
 public sealed partial class FolderIcon : UserControl
 {
 	private const double DefaultIconSize = 18.0;
@@ -16,10 +16,10 @@ public sealed partial class FolderIcon : UserControl
 	private readonly record struct FolderPalette(
 		SolidColorBrush Closed, SolidColorBrush Highlight, SolidColorBrush OpenBack, SolidColorBrush OpenFront, SolidColorBrush Stroke );
 
-	private static readonly FolderPalette FallbackRootPalette = CreateFallbackPalette( 0xFF_8D5BE0, 0xFF_D4BDFF, 0xFF_6436B2, 0xFF_A275ED, 0xFF_401C7A );
-	private static readonly FolderPalette FallbackSyncedPalette = CreateFallbackPalette( 0xFF_F0AD32, 0xFF_FFE294, 0xFF_C78418, 0xFF_F7BE4A, 0xFF_7A4E08 );
-	private static readonly FolderPalette FallbackLocalPalette = CreateFallbackPalette( 0xFF_28BD60, 0xFF_8EF2B2, 0xFF_198A44, 0xFF_3CD474, 0xFF_0D5729 );
-	private static readonly FolderPalette FallbackRemotePalette = CreateFallbackPalette( 0xFF_2998E6, 0xFF_8AD8FF, 0xFF_186CA8, 0xFF_47B3FA, 0xFF_0C436E );
+	private static readonly FolderPalette s_fallbackRootPalette = CreateFallbackPalette( 0xFF_8D5BE0, 0xFF_D4BDFF, 0xFF_6436B2, 0xFF_A275ED, 0xFF_401C7A );
+	private static readonly FolderPalette s_fallbackSyncedPalette = CreateFallbackPalette( 0xFF_F0AD32, 0xFF_FFE294, 0xFF_C78418, 0xFF_F7BE4A, 0xFF_7A4E08 );
+	private static readonly FolderPalette s_fallbackLocalPalette = CreateFallbackPalette( 0xFF_28BD60, 0xFF_8EF2B2, 0xFF_198A44, 0xFF_3CD474, 0xFF_0D5729 );
+	private static readonly FolderPalette s_fallbackRemotePalette = CreateFallbackPalette( 0xFF_2998E6, 0xFF_8AD8FF, 0xFF_186CA8, 0xFF_47B3FA, 0xFF_0C436E );
 
 	public static readonly DependencyProperty OriginProperty = DependencyProperty.Register(
 		nameof( Origin ), typeof( FolderOriginKind ), typeof( FolderIcon ),
@@ -38,7 +38,9 @@ public sealed partial class FolderIcon : UserControl
 		new PropertyMetadata( DefaultIconSize, static ( d, e ) =>
 		{
 			double size = e.NewValue is double v && v > 0 ? v : DefaultIconSize;
-			( (FolderIcon)d ).IconBox.Width = ( (FolderIcon)d ).IconBox.Height = size;
+			FolderIcon icon = (FolderIcon)d;
+			icon.IconBox.Width = size;
+			icon.IconBox.Height = size;
 		} ) );
 
 	public static readonly DependencyProperty IsLocalOriginProperty =
@@ -47,126 +49,129 @@ public sealed partial class FolderIcon : UserControl
 	public static readonly DependencyProperty IsRemoteOriginProperty =
 		PageHelpers.RegisterBoolDp<FolderIcon>( nameof( IsRemoteOrigin ) );
 
-	private (FolderOriginKind Origin, bool IsRoot, bool IsDark)? _appliedState;
-	private bool _themeSubscribed;
+	private readonly UiSubscriptionScope _loadedScope = new();
+	private (FolderOriginKind Origin, bool IsRoot, bool IsDark, long CacheGen)? _appliedState;
 
-	public FolderOriginKind Origin
-	{
-		get => (FolderOriginKind)GetValue( OriginProperty );
-		set => SetValue( OriginProperty, value );
+	public FolderOriginKind Origin {
+		get => ( FolderOriginKind )this.GetValue( OriginProperty );
+		set => this.SetValue( OriginProperty, value );
 	}
 
-	public bool IsOpen
-	{
-		get => (bool)GetValue( IsOpenProperty );
-		set => SetValue( IsOpenProperty, value );
+	public bool IsOpen {
+		get => ( bool )this.GetValue( IsOpenProperty );
+		set => this.SetValue( IsOpenProperty, value );
 	}
 
-	public bool IsRoot
-	{
-		get => (bool)GetValue( IsRootProperty );
-		set => SetValue( IsRootProperty, value );
+	public bool IsRoot {
+		get => ( bool )this.GetValue( IsRootProperty );
+		set => this.SetValue( IsRootProperty, value );
 	}
 
-	public double IconSize
-	{
-		get => (double)GetValue( IconSizeProperty );
-		set => SetValue( IconSizeProperty, value );
+	public double IconSize {
+		get => ( double )this.GetValue( IconSizeProperty );
+		set => this.SetValue( IconSizeProperty, value );
 	}
 
-	public bool IsLocalOrigin
-	{
-		get => (bool)GetValue( IsLocalOriginProperty );
-		private set => SetValue( IsLocalOriginProperty, value );
+	public bool IsLocalOrigin {
+		get => ( bool )this.GetValue( IsLocalOriginProperty );
+		private set => this.SetValue( IsLocalOriginProperty, value );
 	}
 
-	public bool IsRemoteOrigin
-	{
-		get => (bool)GetValue( IsRemoteOriginProperty );
-		private set => SetValue( IsRemoteOriginProperty, value );
+	public bool IsRemoteOrigin {
+		get => ( bool )this.GetValue( IsRemoteOriginProperty );
+		private set => this.SetValue( IsRemoteOriginProperty, value );
 	}
 
 	public FolderIcon()
 	{
-		InitializeComponent();
-		Loaded += ( _, _ ) => SetThemeSubscription( true );
-		Unloaded += ( _, _ ) => SetThemeSubscription( false );
-		ActualThemeChanged += ( _, _ ) => RefreshPalette();
-		ApplyIsOpen( false );
-		ApplyVisualState();
+		this.InitializeComponent();
+		this.Loaded += this.OnLoaded;
+		this.Unloaded += this.OnUnloaded;
+		this.ActualThemeChanged += this.OnActualThemeChanged;
+		this.ApplyIsOpen( false );
+		this.ApplyVisualState();
 	}
 
 	private static FolderPalette CreateFallbackPalette( uint closed, uint highlight, uint openBack, uint openFront, uint stroke )
-		=> new( new( UiColors.ToUiColor( closed ) ), new( UiColors.ToUiColor( highlight ) ),
-			new( UiColors.ToUiColor( openBack ) ), new( UiColors.ToUiColor( openFront ) ),
-			new( UiColors.ToUiColor( stroke ) ) );
-
-	private void SetThemeSubscription( bool subscribe )
 	{
-		if( _themeSubscribed == subscribe || Application.Current is null )
-			return;
-		IThemeController? theme = HackAppHost.TryGetServices( out IEditionServiceProvider? sp )
-			? sp?.GetOptional<IThemeController>()
-			: null;
-		if( theme is null )
-			return;
-		_themeSubscribed = subscribe;
-		if( subscribe )
-		{
-			theme.ThemeChanged += RefreshPalette;
-			RefreshPalette();
+		return new(
+			new( UiColors.ToUiColor( closed ) ),
+			new( UiColors.ToUiColor( highlight ) ),
+			new( UiColors.ToUiColor( openBack ) ),
+			new( UiColors.ToUiColor( openFront ) ),
+			new( UiColors.ToUiColor( stroke ) ) );
+	}
+
+	private void OnLoaded( object sender, RoutedEventArgs e )
+	{
+		this._loadedScope.Clear();
+		if( ThemeBrushCache.ActiveInstance is { } cache ) {
+			_ = this._loadedScope.Add( cache.Subscribe( this.RefreshPalette ) );
 		}
-		else
-		{
-			theme.ThemeChanged -= RefreshPalette;
-		}
+		this.RefreshPalette();
+	}
+
+	private void OnUnloaded( object sender, RoutedEventArgs e )
+	{
+		this._loadedScope.Clear();
+	}
+
+	private void OnActualThemeChanged( FrameworkElement sender, object args )
+	{
+		this.RefreshPalette();
 	}
 
 	private void RefreshPalette()
 	{
-		_appliedState = null;
-		ApplyVisualState();
+		this._appliedState = null;
+		this.ApplyVisualState();
+	}
+
+	private bool ResolveIsDark()
+	{
+		if( ThemeBrushCache.ActiveInstance is { } cache ) {
+			return cache.IsDarkActive;
+		}
+		return KernelThemeBrushes.IsDarkActive( this );
 	}
 
 	private FolderPalette ActivePalette( bool isDark )
 	{
-		if( IsRoot )
-		{
-			return ResolvePalette(
+		if( this.IsRoot ) {
+			return this.ResolvePalette(
 				"HackFolderOriginRootBrush",
 				"HackFolderRootHighlightBrush",
 				"HackFolderRootOpenBackBrush",
 				"HackFolderRootOpenFrontBrush",
 				"HackFolderRootStrokeBrush",
-				FallbackRootPalette,
+				s_fallbackRootPalette,
 				isDark );
 		}
 
-		return Origin switch
-		{
-			FolderOriginKind.RemoteOnly => ResolvePalette(
+		return this.Origin switch {
+			FolderOriginKind.RemoteOnly => this.ResolvePalette(
 				"HackFolderOriginRemoteBrush",
 				"HackFolderRemoteHighlightBrush",
 				"HackFolderRemoteOpenBackBrush",
 				"HackFolderRemoteOpenFrontBrush",
 				"HackFolderRemoteStrokeBrush",
-				FallbackRemotePalette,
+				s_fallbackRemotePalette,
 				isDark ),
-			FolderOriginKind.LocalOnly => ResolvePalette(
+			FolderOriginKind.LocalOnly => this.ResolvePalette(
 				"HackFolderOriginLocalBrush",
 				"HackFolderLocalHighlightBrush",
 				"HackFolderLocalOpenBackBrush",
 				"HackFolderLocalOpenFrontBrush",
 				"HackFolderLocalStrokeBrush",
-				FallbackLocalPalette,
+				s_fallbackLocalPalette,
 				isDark ),
-			_ => ResolvePalette(
+			_ => this.ResolvePalette(
 				"HackFolderOriginSyncedBrush",
 				"HackFolderSyncedHighlightBrush",
 				"HackFolderSyncedOpenBackBrush",
 				"HackFolderSyncedOpenFrontBrush",
 				"HackFolderSyncedStrokeBrush",
-				FallbackSyncedPalette,
+				s_fallbackSyncedPalette,
 				isDark ),
 		};
 	}
@@ -179,58 +184,74 @@ public sealed partial class FolderIcon : UserControl
 		string strokeKey,
 		FolderPalette fallback,
 		bool isDark )
-		=> new(
-			KernelThemeBrushes.TryGetSolid( closedKey, isDark, this ) ?? fallback.Closed,
-			KernelThemeBrushes.TryGetSolid( highlightKey, isDark, this ) ?? fallback.Highlight,
-			KernelThemeBrushes.TryGetSolid( openBackKey, isDark, this ) ?? fallback.OpenBack,
-			KernelThemeBrushes.TryGetSolid( openFrontKey, isDark, this ) ?? fallback.OpenFront,
-			KernelThemeBrushes.TryGetSolid( strokeKey, isDark, this ) ?? fallback.Stroke );
+	{
+		ThemeBrushCache? cache = ThemeBrushCache.ActiveInstance;
+		return new(
+			this.ResolveSolid( cache, closedKey, isDark ) ?? fallback.Closed,
+			this.ResolveSolid( cache, highlightKey, isDark ) ?? fallback.Highlight,
+			this.ResolveSolid( cache, openBackKey, isDark ) ?? fallback.OpenBack,
+			this.ResolveSolid( cache, openFrontKey, isDark ) ?? fallback.OpenFront,
+			this.ResolveSolid( cache, strokeKey, isDark ) ?? fallback.Stroke );
+	}
+
+	private SolidColorBrush? ResolveSolid( ThemeBrushCache? cache, string key, bool isDark )
+	{
+		return cache is not null
+			? cache.TryGetSolid( key, isDark, this )
+			: KernelThemeBrushes.TryGetSolid( key, isDark, this );
+	}
 
 	private void ApplyIsOpen( bool open )
 	{
-		ClosedGroup.Visibility = ( !open ).ToVisibility();
-		if( open )
-			ApplyOpenPalette( ActivePalette( KernelThemeBrushes.IsDarkActive( this ) ) );
+		this.ClosedGroup.Visibility = ( !open ).ToVisibility();
+		if( open ) {
+			this.ApplyOpenPalette( this.ActivePalette( this.ResolveIsDark() ) );
+		}
 	}
 
 	private void OpenGroup_Loaded( object sender, RoutedEventArgs e )
-		=> ApplyOpenPalette( ActivePalette( KernelThemeBrushes.IsDarkActive( this ) ) );
+	{
+		this.ApplyOpenPalette( this.ActivePalette( this.ResolveIsDark() ) );
+	}
 
 	private void ApplyOpenPalette( FolderPalette palette )
 	{
-		if( OpenFolderBack is not null )
-		{
-			OpenFolderBack.Fill = palette.OpenBack;
-			OpenFolderBack.Stroke = palette.Stroke;
+		if( this.OpenFolderBack is not null ) {
+			this.OpenFolderBack.Fill = palette.OpenBack;
+			this.OpenFolderBack.Stroke = palette.Stroke;
 		}
-		if( OpenFolderFront is not null )
-		{
-			OpenFolderFront.Fill = palette.OpenFront;
-			OpenFolderFront.Stroke = palette.Stroke;
+		if( this.OpenFolderFront is not null ) {
+			this.OpenFolderFront.Fill = palette.OpenFront;
+			this.OpenFolderFront.Stroke = palette.Stroke;
 		}
 	}
 
 	private void ApplyVisualState()
 	{
-		FolderOriginKind origin = Origin;
-		bool isRoot = IsRoot;
-		bool isDark = KernelThemeBrushes.IsDarkActive( this );
-		if( _appliedState == ( origin, isRoot, isDark ) )
+		FolderOriginKind origin = this.Origin;
+		bool isRoot = this.IsRoot;
+		bool isDark = this.ResolveIsDark();
+		long cacheGen = ThemeBrushCache.ActiveInstance?.Generation ?? 0;
+		if( this._appliedState == (origin, isRoot, isDark, cacheGen) ) {
 			return;
-		_appliedState = ( origin, isRoot, isDark );
+		}
+		this._appliedState = (origin, isRoot, isDark, cacheGen);
 
 		bool isLocal = origin == FolderOriginKind.LocalOnly;
 		bool isRemote = origin == FolderOriginKind.RemoteOnly;
-		if( IsLocalOrigin != isLocal )
-			IsLocalOrigin = isLocal;
-		if( IsRemoteOrigin != isRemote )
-			IsRemoteOrigin = isRemote;
+		if( this.IsLocalOrigin != isLocal ) {
+			this.IsLocalOrigin = isLocal;
+		}
+		if( this.IsRemoteOrigin != isRemote ) {
+			this.IsRemoteOrigin = isRemote;
+		}
 
-		FolderPalette palette = ActivePalette( isDark );
-		ClosedFolderBody.Fill = palette.Closed;
-		ClosedFolderBody.Stroke = palette.Stroke;
-		ClosedFolderHighlight.Fill = palette.Highlight;
-		if( IsOpen )
-			ApplyOpenPalette( palette );
+		FolderPalette palette = this.ActivePalette( isDark );
+		this.ClosedFolderBody.Fill = palette.Closed;
+		this.ClosedFolderBody.Stroke = palette.Stroke;
+		this.ClosedFolderHighlight.Fill = palette.Highlight;
+		if( this.IsOpen ) {
+			this.ApplyOpenPalette( palette );
+		}
 	}
 }

@@ -33,8 +33,7 @@ public sealed class ProfileFolderSyncTests : IDisposable
 		string tempFolder = _temp.SubDir( "temp-work" );
 		string previousTemp = PdmConstants.TemporaryPath;
 
-		try
-		{
+		try {
 			PdmConstants.TemporaryPath = tempFolder;
 			_ = new HackDefaults( settings );
 			_ = new OdooDefaults( settings );
@@ -59,7 +58,7 @@ public sealed class ProfileFolderSyncTests : IDisposable
 
 			// User updates local PWA folder in HackSettings -> active profile PWA syncs automatically
 			HackDefaults.Instance.SetPwaPathCached( pwaA2 );
-			SavedProfileEntry? synced = ProfileStatusRules.SyncActiveProfilePwa( pwaA2, settings );
+			SavedProfileEntry? synced = ProfileStatusRules.SyncActiveProfilePwa( pwaA2, OdooDefaults.Instance.Connection, settings );
 			Assert.NotNull( synced );
 			Assert.Equal( profileA.Id, synced!.Id );
 			Assert.Equal( pwaA2, synced.PWAPathAbsolute );
@@ -73,9 +72,7 @@ public sealed class ProfileFolderSyncTests : IDisposable
 			Assert.True( ProfileStatusRules.ApplyProfileSwitchAndResetSession( session, profileA.Id, settings, out SavedProfileEntry? switchedA ) );
 			Assert.Equal( pwaA2, switchedA!.PWAPathAbsolute );
 			Assert.Equal( pwaA2, HackDefaults.Instance.PwaPathAbsolute );
-		}
-		finally
-		{
+		} finally {
 			PdmConstants.TemporaryPath = previousTemp;
 		}
 	}
@@ -89,8 +86,7 @@ public sealed class ProfileFolderSyncTests : IDisposable
 		string validPwa = _temp.SubDir( "valid-pwa" );
 		string previousTemp = PdmConstants.TemporaryPath;
 
-		try
-		{
+		try {
 			PdmConstants.TemporaryPath = tempFolder;
 			_ = new HackDefaults( settings );
 			_ = new OdooDefaults( settings );
@@ -99,21 +95,19 @@ public sealed class ProfileFolderSyncTests : IDisposable
 			OdooDefaults.Instance.OdooUser = "alice";
 
 			// No saved profile exists yet -> returns null and does not insert a phantom profile
-			Assert.Null( ProfileStatusRules.SyncActiveProfilePwa( validPwa, settings ) );
+			Assert.Null( ProfileStatusRules.SyncActiveProfilePwa( validPwa, OdooDefaults.Instance.Connection, settings ) );
 			Assert.Empty( ProfileStore.GetSavedProfiles( settings ) );
 
 			// Save a profile, then verify relative/overlapping paths are rejected without mutating it
 			HackDefaults.Instance.SetPwaPathCached( validPwa );
 			SavedProfileEntry saved = ProfileStore.SaveCurrentProfile( settings: settings );
-			Assert.Null( ProfileStatusRules.SyncActiveProfilePwa( "relative/path", settings ) );
-			Assert.Null( ProfileStatusRules.SyncActiveProfilePwa( Path.Combine( tempFolder, "nested" ), settings ) );
+			Assert.Null( ProfileStatusRules.SyncActiveProfilePwa( "relative/path", OdooDefaults.Instance.Connection, settings ) );
+			Assert.Null( ProfileStatusRules.SyncActiveProfilePwa( Path.Combine( tempFolder, "nested" ), OdooDefaults.Instance.Connection, settings ) );
 
 			SavedProfileEntry? reloaded = ProfileStore.FindSavedProfile( saved.Id, settings );
 			Assert.NotNull( reloaded );
 			Assert.Equal( validPwa, reloaded!.PWAPathAbsolute );
-		}
-		finally
-		{
+		} finally {
 			PdmConstants.TemporaryPath = previousTemp;
 		}
 	}
@@ -128,8 +122,7 @@ public sealed class ProfileFolderSyncTests : IDisposable
 		string tempFolder = _temp.SubDir( "temp-dir" );
 		string previousTemp = PdmConstants.TemporaryPath;
 
-		try
-		{
+		try {
 			PdmConstants.TemporaryPath = tempFolder;
 			_ = new HackDefaults( settings );
 			_ = new OdooDefaults( settings );
@@ -187,9 +180,7 @@ public sealed class ProfileFolderSyncTests : IDisposable
 			Assert.Equal( 2, mru.Count );
 			Assert.Equal( older.Id, mru[ 0 ].Id );
 			Assert.Equal( newer.Id, mru[ 1 ].Id );
-		}
-		finally
-		{
+		} finally {
 			PdmConstants.TemporaryPath = previousTemp;
 		}
 	}
@@ -203,8 +194,7 @@ public sealed class ProfileFolderSyncTests : IDisposable
 		string tempFolder = _temp.SubDir( "json-temp" );
 		string previousTemp = PdmConstants.TemporaryPath;
 
-		try
-		{
+		try {
 			PdmConstants.TemporaryPath = tempFolder;
 			_ = new HackDefaults( settings );
 			_ = new OdooDefaults( settings );
@@ -228,7 +218,7 @@ public sealed class ProfileFolderSyncTests : IDisposable
 			};
 
 			bool changed = ProfileStatusRules.ApplyProfileDataAndResetSession(
-				session, loaded, saveToMru: true, settings, out SavedProfileEntry? mruEntry );
+				session, loaded, saveToMru: true, settings, OdooDefaults.Instance, HackDefaults.Instance, out SavedProfileEntry? mruEntry );
 
 			Assert.True( changed );
 			Assert.NotNull( mruEntry );
@@ -241,9 +231,7 @@ public sealed class ProfileFolderSyncTests : IDisposable
 			string diskJson = Encoding.UTF8.GetString( File.ReadAllBytes( settingsPath ) );
 			Assert.Contains( "pdm.corp.example", diskJson, StringComparison.Ordinal );
 			Assert.DoesNotContain( secretPassword, diskJson, StringComparison.Ordinal );
-		}
-		finally
-		{
+		} finally {
 			PdmConstants.TemporaryPath = previousTemp;
 		}
 	}

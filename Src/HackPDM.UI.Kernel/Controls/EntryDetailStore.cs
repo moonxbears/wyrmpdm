@@ -17,11 +17,18 @@ using WinUI.TableView;
 
 namespace HackPDM.Controls;
 
+/// <summary>Descriptor registering open load, sort, and clear handlers for an inspector detail tab.</summary>
+public sealed record DetailTabStoreHandler(
+	string TabId,
+	Func<EntryRow, CancellationToken, Func<bool>?, Task> LoadAsync,
+	Func<string, bool, bool> Sort,
+	Action Clear );
+
 /// <summary>
-/// Shared observable backing store and loader for the five entry detail tables
-/// (History, Where Used, Dependents, Properties, Info).
+/// Open, extensible observable backing store and loader for entry detail inspector tabs
+/// (pre-populated with History, Where Used, Dependents, Properties, and Info handlers).
 /// </summary>
-public sealed class EntryDetailStore( IQueryEntryDetails details )
+public sealed class EntryDetailStore
 {
 	public static readonly string[] TabNames =
 	[
@@ -32,9 +39,17 @@ public sealed class EntryDetailStore( IQueryEntryDetails details )
 		PdmConstants.InfoTab,
 	];
 
-	private readonly IQueryEntryDetails _details = details;
+	private readonly IQueryEntryDetails _details;
+	private readonly Dictionary<string, DetailTabStoreHandler> _handlers = new( StringComparer.Ordinal );
 	private readonly HashSet<string> _loadedTabs = new( StringComparer.Ordinal );
 	private (int? Id, int? LatestId, string? FullName, FileStatus Status)? _loadedEntryKey;
+
+	public EntryDetailStore( IQueryEntryDetails details )
+	{
+		ArgumentNullException.ThrowIfNull( details );
+		this._details = details;
+		this.RegisterBuiltInTabs();
+	}
 
 	public RangeObservableCollection<HistoryRow> History { get; } = [];
 	public RangeObservableCollection<ParentRow> Parents { get; } = [];
@@ -44,123 +59,176 @@ public sealed class EntryDetailStore( IQueryEntryDetails details )
 
 	public bool WhereUsedAllVersions { get; private set; }
 
+	/// <summary>Registers or replaces a tab loader/sorter handler in this detail store.</summary>
+	public void RegisterTab( DetailTabStoreHandler handler )
+	{
+		ArgumentNullException.ThrowIfNull( handler );
+		ArgumentException.ThrowIfNullOrWhiteSpace( handler.TabId );
+		this._handlers[ handler.TabId ] = handler;
+	}
+
+	public bool RemoveTab( string tabId )
+	{
+		if( string.IsNullOrWhiteSpace( tabId ) ) {
+			return false;
+		}
+		this._loadedTabs.Remove( tabId );
+		return this._handlers.Remove( tabId );
+	}
+
 	public bool SetWhereUsedAllVersions( bool allVersions )
 	{
-		if( WhereUsedAllVersions == allVersions )
+		if( this.WhereUsedAllVersions == allVersions ) {
 			return false;
-		WhereUsedAllVersions = allVersions;
-		_loadedTabs.Remove( PdmConstants.ParentTab );
+		}
+		this.WhereUsedAllVersions = allVersions;
+		this._loadedTabs.Remove( PdmConstants.ParentTab );
 		return true;
 	}
 
-	public void InvalidateTab( string tabName ) => _loadedTabs.Remove( tabName );
+	public void InvalidateTab( string tabName )
+	{
+		this._loadedTabs.Remove( tabName );
+	}
 
 	public bool IsTabLoaded( string? tabName, EntryRow entry )
-		=> tabName is not null && _loadedEntryKey == EntryKeyOf( entry ) && _loadedTabs.Contains( tabName );
+	{
+		return tabName is not null && this._loadedEntryKey == EntryKeyOf( entry ) && this._loadedTabs.Contains( tabName );
+	}
 
 	public void Clear()
 	{
-		_loadedEntryKey = null;
-		_loadedTabs.Clear();
-		History.ClearIfNonEmpty();
-		Parents.ClearIfNonEmpty();
-		Children.ClearIfNonEmpty();
-		Properties.ClearIfNonEmpty();
-		Versions.ClearIfNonEmpty();
+		this._loadedEntryKey = null;
+		this._loadedTabs.Clear();
+		foreach( DetailTabStoreHandler handler in this._handlers.Values ) {
+			handler.Clear();
+		}
 	}
 
 	public Task LoadTabAsync( string? tabName, EntryRow entry, CancellationToken token, Func<bool>? canApply = null )
 	{
-		if( IsTabLoaded( tabName, entry ) )
+		if( string.IsNullOrWhiteSpace( tabName ) || this.IsTabLoaded( tabName, entry ) ) {
 			return Task.CompletedTask;
-		(int? Id, int? LatestId, string? FullName, FileStatus Status) key = EntryKeyOf( entry );
-		switch( tabName )
-		{
-			case PdmConstants.HistoryTab:
-				return LoadAsync( tabName, key, History, _details.GetHistoryAsync( entry, token ), token, canApply );
-			case PdmConstants.ParentTab:
-			{
-				bool requestedAllVersions = WhereUsedAllVersions;
-				return LoadAsync(
-					tabName,
-					key,
-					Parents,
-					_details.GetParentsAsync( entry, requestedAllVersions, token ),
-					token,
-					() => WhereUsedAllVersions == requestedAllVersions && ( canApply?.Invoke() ?? true ) );
-			}
-			case PdmConstants.ChildTab:
-				return LoadAsync( tabName, key, Children, _details.GetChildrenAsync( entry, token ), token, canApply );
-			case PdmConstants.PropertiesTab:
-				return LoadAsync( tabName, key, Properties, _details.GetPropertiesAsync( entry, token ), token, canApply );
-			case PdmConstants.InfoTab:
-				return LoadAsync( tabName, key, Versions, _details.GetVersionInfoAsync( entry, token ), token, canApply );
-			default:
-				return Task.CompletedTask;
 		}
+		if( this._handlers.TryGetValue( tabName, out DetailTabStoreHandler? handler ) ) {
+			return handler.LoadAsync( entry, token, canApply );
+		}
+		return Task.CompletedTask;
 	}
 
 	public bool SortTab( string tabName, string sortMemberPath, bool descending )
 	{
-		switch( tabName )
-		{
-			case PdmConstants.HistoryTab:
-				return SortByKey( History, sortMemberPath, descending, static field => field switch
-				{
-					nameof( HistoryRow.Version ) => static r => r.Version,
-					nameof( HistoryRow.ModUser ) => static r => r.ModUser?.name ?? string.Empty,
-					nameof( HistoryRow.ModDate ) => static r => r.ModDate,
-					nameof( HistoryRow.Size ) => static r => r.Size,
-					nameof( HistoryRow.RelDate ) => static r => r.RelDate,
-					_ => null,
-				} );
-			case PdmConstants.ParentTab:
-				return SortByKey( Parents, sortMemberPath, descending, static field => field switch
-				{
-					nameof( ParentRow.Version ) => static r => r.Version,
-					nameof( ParentRow.Name ) => static r => r.Name ?? string.Empty,
-					nameof( ParentRow.BasePath ) => static r => r.BasePath ?? string.Empty,
-					_ => null,
-				} );
-			case PdmConstants.ChildTab:
-				return SortByKey( Children, sortMemberPath, descending, static field => field switch
-				{
-					nameof( ChildrenRow.Version ) => static r => r.Version,
-					nameof( ChildrenRow.Name ) => static r => r.Name ?? string.Empty,
-					nameof( ChildrenRow.BasePath ) => static r => r.BasePath ?? string.Empty,
-					_ => null,
-				} );
-			case PdmConstants.PropertiesTab:
-				return SortByKey( Properties, sortMemberPath, descending, static field => field switch
-				{
-					nameof( PropertiesRow.Version ) => static r => r.Version,
-					nameof( PropertiesRow.Name ) => static r => r.Name ?? string.Empty,
-					nameof( PropertiesRow.Configuration ) => static r => r.Configuration ?? string.Empty,
-					nameof( PropertiesRow.Type ) => static r => r.Type?.ToString() ?? string.Empty,
-					nameof( PropertiesRow.ValueData ) => static r => r.ValueData as IComparable ?? r.ValueData?.ToString(),
-					_ => null,
-				} );
-			case PdmConstants.InfoTab:
-				return SortByKey( Versions, sortMemberPath, descending, static field => field switch
-				{
-					nameof( VersionRow.Id ) => static r => r.Id,
-					nameof( VersionRow.FileSize ) => static r => r.FileSize,
-					nameof( VersionRow.DirectoryId ) => static r => r.DirectoryId,
-					nameof( VersionRow.NodeId ) => static r => r.NodeId,
-					nameof( VersionRow.EntryId ) => static r => r.EntryId,
-					nameof( VersionRow.AttachmentId ) => static r => r.AttachmentId,
-					nameof( VersionRow.ModifyDate ) => static r => r.ModifyDate,
-					nameof( VersionRow.Checksum ) => static r => r.Checksum ?? string.Empty,
-					nameof( VersionRow.OdooCompletePath ) => static r => r.OdooCompletePath ?? string.Empty,
-					_ => null,
-				} );
-			default:
-				return false;
+		if( string.IsNullOrWhiteSpace( tabName ) || !this._handlers.TryGetValue( tabName, out DetailTabStoreHandler? handler ) ) {
+			return false;
 		}
+		return handler.Sort( sortMemberPath, descending );
+	}
+
+	private void RegisterBuiltInTabs()
+	{
+		this.RegisterTab( new DetailTabStoreHandler(
+			PdmConstants.HistoryTab,
+			( entry, token, canApply ) => this.LoadCollectionAsync(
+				PdmConstants.HistoryTab,
+				EntryKeyOf( entry ),
+				this.History,
+				this._details.GetHistoryAsync( entry, token ),
+				token,
+				canApply ),
+			( field, desc ) => SortByKey( this.History, field, desc, static f => f switch {
+				nameof( HistoryRow.Version ) => static r => r.Version,
+				nameof( HistoryRow.ModUser ) => static r => r.ModUser?.name ?? string.Empty,
+				nameof( HistoryRow.ModDate ) => static r => r.ModDate,
+				nameof( HistoryRow.Size ) => static r => r.Size,
+				nameof( HistoryRow.RelDate ) => static r => r.RelDate,
+				_ => null,
+			} ),
+			() => this.History.ClearIfNonEmpty() ) );
+
+		this.RegisterTab( new DetailTabStoreHandler(
+			PdmConstants.ParentTab,
+			( entry, token, canApply ) => {
+				bool requestedAllVersions = this.WhereUsedAllVersions;
+				return this.LoadCollectionAsync(
+					PdmConstants.ParentTab,
+					EntryKeyOf( entry ),
+					this.Parents,
+					this._details.GetParentsAsync( entry, requestedAllVersions, token ),
+					token,
+					() => this.WhereUsedAllVersions == requestedAllVersions && ( canApply?.Invoke() ?? true ) );
+			},
+			( field, desc ) => SortByKey( this.Parents, field, desc, static f => f switch {
+				nameof( ParentRow.Version ) => static r => r.Version,
+				nameof( ParentRow.Name ) => static r => r.Name ?? string.Empty,
+				nameof( ParentRow.BasePath ) => static r => r.BasePath ?? string.Empty,
+				_ => null,
+			} ),
+			() => this.Parents.ClearIfNonEmpty() ) );
+
+		this.RegisterTab( new DetailTabStoreHandler(
+			PdmConstants.ChildTab,
+			( entry, token, canApply ) => this.LoadCollectionAsync(
+				PdmConstants.ChildTab,
+				EntryKeyOf( entry ),
+				this.Children,
+				this._details.GetChildrenAsync( entry, token ),
+				token,
+				canApply ),
+			( field, desc ) => SortByKey( this.Children, field, desc, static f => f switch {
+				nameof( ChildrenRow.Version ) => static r => r.Version,
+				nameof( ChildrenRow.Name ) => static r => r.Name ?? string.Empty,
+				nameof( ChildrenRow.BasePath ) => static r => r.BasePath ?? string.Empty,
+				_ => null,
+			} ),
+			() => this.Children.ClearIfNonEmpty() ) );
+
+		this.RegisterTab( new DetailTabStoreHandler(
+			PdmConstants.PropertiesTab,
+			( entry, token, canApply ) => this.LoadCollectionAsync(
+				PdmConstants.PropertiesTab,
+				EntryKeyOf( entry ),
+				this.Properties,
+				this._details.GetPropertiesAsync( entry, token ),
+				token,
+				canApply ),
+			( field, desc ) => SortByKey( this.Properties, field, desc, static f => f switch {
+				nameof( PropertiesRow.Version ) => static r => r.Version,
+				nameof( PropertiesRow.Name ) => static r => r.Name ?? string.Empty,
+				nameof( PropertiesRow.Configuration ) => static r => r.Configuration ?? string.Empty,
+				nameof( PropertiesRow.Type ) => static r => r.Type?.ToString() ?? string.Empty,
+				nameof( PropertiesRow.ValueData ) => static r => r.ValueData as IComparable ?? r.ValueData?.ToString(),
+				_ => null,
+			} ),
+			() => this.Properties.ClearIfNonEmpty() ) );
+
+		this.RegisterTab( new DetailTabStoreHandler(
+			PdmConstants.InfoTab,
+			( entry, token, canApply ) => this.LoadCollectionAsync(
+				PdmConstants.InfoTab,
+				EntryKeyOf( entry ),
+				this.Versions,
+				this._details.GetVersionInfoAsync( entry, token ),
+				token,
+				canApply ),
+			( field, desc ) => SortByKey( this.Versions, field, desc, static f => f switch {
+				nameof( VersionRow.Id ) => static r => r.Id,
+				nameof( VersionRow.FileSize ) => static r => r.FileSize,
+				nameof( VersionRow.DirectoryId ) => static r => r.DirectoryId,
+				nameof( VersionRow.NodeId ) => static r => r.NodeId,
+				nameof( VersionRow.EntryId ) => static r => r.EntryId,
+				nameof( VersionRow.AttachmentId ) => static r => r.AttachmentId,
+				nameof( VersionRow.ModifyDate ) => static r => r.ModifyDate,
+				nameof( VersionRow.Checksum ) => static r => r.Checksum ?? string.Empty,
+				nameof( VersionRow.OdooCompletePath ) => static r => r.OdooCompletePath ?? string.Empty,
+				_ => null,
+			} ),
+			() => this.Versions.ClearIfNonEmpty() ) );
 	}
 
 	private static (int? Id, int? LatestId, string? FullName, FileStatus Status) EntryKeyOf( EntryRow entry )
-		=> ( entry.Id, entry.LatestId, entry.FullName, entry.Status );
+	{
+		return (entry.Id, entry.LatestId, entry.FullName, entry.Status);
+	}
 
 	private static bool SortByKey<TRow>(
 		RangeObservableCollection<TRow> collection,
@@ -169,10 +237,12 @@ public sealed class EntryDetailStore( IQueryEntryDetails details )
 		Func<string, Func<TRow, IComparable?>?> resolveSelector )
 	{
 		Func<TRow, IComparable?>? keySelector = resolveSelector( sortMemberPath );
-		if( keySelector is null )
+		if( keySelector is null ) {
 			return false;
-		if( collection.Count <= 1 )
+		}
+		if( collection.Count <= 1 ) {
 			return true;
+		}
 		List<TRow> sorted = descending
 			? [ .. collection.OrderByDescending( keySelector, SafeComparableComparer.Instance ) ]
 			: [ .. collection.OrderBy( keySelector, SafeComparableComparer.Instance ) ];
@@ -180,20 +250,24 @@ public sealed class EntryDetailStore( IQueryEntryDetails details )
 		return true;
 	}
 
-	private async Task LoadAsync<TRow>(
-		string tabName, (int? Id, int? LatestId, string? FullName, FileStatus Status) key,
-		RangeObservableCollection<TRow> target, Task<List<TRow>> fetch, CancellationToken token, Func<bool>? canApply )
+	private async Task LoadCollectionAsync<TRow>(
+		string tabName,
+		(int? Id, int? LatestId, string? FullName, FileStatus Status) key,
+		RangeObservableCollection<TRow> target,
+		Task<List<TRow>> fetch,
+		CancellationToken token,
+		Func<bool>? canApply )
 	{
 		List<TRow> rows = await fetch;
-		if( token.IsCancellationRequested || canApply?.Invoke() == false )
+		if( token.IsCancellationRequested || canApply?.Invoke() == false ) {
 			return;
-		target.ReplaceAll( rows );
-		if( _loadedEntryKey != key )
-		{
-			_loadedEntryKey = key;
-			_loadedTabs.Clear();
 		}
-		_loadedTabs.Add( tabName );
+		target.ReplaceAll( rows );
+		if( this._loadedEntryKey != key ) {
+			this._loadedEntryKey = key;
+			this._loadedTabs.Clear();
+		}
+		this._loadedTabs.Add( tabName );
 	}
 }
 
@@ -215,8 +289,7 @@ internal static class TableColumns
 		params ReadOnlySpan<TableColumnSpec> specs )
 	{
 		table.Columns.Clear();
-		foreach( TableColumnSpec spec in specs )
-		{
+		foreach( TableColumnSpec spec in specs ) {
 			TableViewTemplateColumn column = new()
 			{
 				Header = spec.Header,
@@ -224,10 +297,12 @@ internal static class TableColumns
 				CellTemplate = ResolveTemplate( localResources, spec.TemplateKey ),
 				CanSort = spec.CanSort,
 			};
-			if( spec.MinWidth > 0 )
+			if( spec.MinWidth > 0 ) {
 				column.MinWidth = spec.MinWidth;
-			if( spec.SortMemberPath is not null )
+			}
+			if( spec.SortMemberPath is not null ) {
 				column.SortMemberPath = spec.SortMemberPath;
+			}
 			table.Columns.Add( column );
 		}
 	}
@@ -236,12 +311,12 @@ internal static class TableColumns
 	{
 		if( localResources is not null
 			&& localResources.TryGetValue( key, out object? local )
-			&& local is DataTemplate localTemplate )
-		{
+			&& local is DataTemplate localTemplate ) {
 			return localTemplate;
 		}
-		if( Application.Current.Resources.TryGetValue( key, out object? app ) && app is DataTemplate appTemplate )
+		if( Application.Current.Resources.TryGetValue( key, out object? app ) && app is DataTemplate appTemplate ) {
 			return appTemplate;
+		}
 		throw new KeyNotFoundException( $"DataTemplate resource '{key}' was not found." );
 	}
 }

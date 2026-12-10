@@ -1,9 +1,11 @@
+using System;
+
 using HackPDM.Core.Primitives;
 using HackPDM.Presentation.Contracts;
 
 namespace HackPDM.Presentation.Navigation;
 
-/// <summary>Open, strongly-typed page identifier replacing the closed NavigatePageMenu enum in Core.</summary>
+/// <summary>Open, strongly-typed page identifier replacing closed page navigation enums.</summary>
 public readonly record struct NavPageId( string Value )
 {
 	public static readonly NavPageId FileManager = new( "FileManager" );
@@ -11,7 +13,10 @@ public readonly record struct NavPageId( string Value )
 	public static readonly NavPageId Configuration = new( "Configuration" );
 	public static readonly NavPageId Settings = new( "Settings" );
 
-	public override string ToString() => Value ?? string.Empty;
+	public override string ToString()
+	{
+		return this.Value ?? string.Empty;
+	}
 }
 
 public sealed record NavIconColors(
@@ -25,7 +30,7 @@ public sealed record NavPageContribution(
 	NavPageId PageId,
 	Type PageType,
 	string WindowPresetKey,
-	int Order,
+	SlotAnchor Anchor,
 	string RailAutomationName,
 	string Glyph,
 	string Label,
@@ -33,4 +38,8 @@ public sealed record NavPageContribution(
 	NavIconColors Colors,
 	bool RequiresActiveSession = false,
 	bool AllowOnVersionMismatch = false,
-	bool PinToBottom = false ) : IUiSlotContribution;
+	bool PinToBottom = false,
+	string? PageFactoryKey = null ) : IUiSlotContribution
+{
+	public int Order => this.Anchor.Order;
+}

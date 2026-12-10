@@ -1,15 +1,14 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+
 using HackPDM.Core.Contracts;
 using HackPDM.Core.Primitives;
 using HackPDM.Presentation.Configuration;
 using HackPDM.Presentation.Navigation;
 
 namespace HackPDM.Presentation.Contracts;
-
-public enum DockPanelKind
-{
-	Status,
-	Search,
-}
 
 public enum ScrollProfile
 {
@@ -37,10 +36,15 @@ public interface IDialogService
 		string optionLabel,
 		bool defaultOptionChecked = false,
 		MessageBoxIcon icon = MessageBoxIcon.Question )
-		=> ConfirmWithOptionFallbackAsync( message, caption, defaultOptionChecked, icon );
+	{
+		return this.ConfirmWithOptionFallbackAsync( message, caption, defaultOptionChecked, icon );
+	}
 
 	Task ShowErrorAsync( PdmError error )
-		=> ShowMessageAsync( error.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error );
+	{
+		ArgumentNullException.ThrowIfNull( error );
+		return this.ShowMessageAsync( error.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error );
+	}
 
 	private async Task<ConfirmWithOptionResult> ConfirmWithOptionFallbackAsync(
 		string message,
@@ -48,21 +52,22 @@ public interface IDialogService
 		bool defaultOptionChecked,
 		MessageBoxIcon icon )
 	{
-		bool confirmed = await ConfirmAsync( message, caption, icon ).ConfigureAwait( false );
+		bool confirmed = await this.ConfirmAsync( message, caption, icon ).ConfigureAwait( false );
 		return new ConfirmWithOptionResult( confirmed, confirmed && defaultOptionChecked );
 	}
 }
 
+/// <summary>Controls docking, detaching, and minimal mode for open <see cref="DockPanelId"/> panels.</summary>
 public interface IDockablePanelService
 {
-	void Show( DockPanelKind kind );
-	void Toggle( DockPanelKind kind );
-	void Close( DockPanelKind kind );
-	void Detach( DockPanelKind kind );
-	Task DetachAsync( DockPanelKind kind, CancellationToken ct = default );
-	void Dock( DockPanelKind kind );
-	void SetMinimalMode( DockPanelKind kind, bool minimal );
-	void ShowFull( DockPanelKind kind );
+	void Show( DockPanelId panelId );
+	void Toggle( DockPanelId panelId );
+	void Close( DockPanelId panelId );
+	void Detach( DockPanelId panelId );
+	Task DetachAsync( DockPanelId panelId, CancellationToken ct = default );
+	void Dock( DockPanelId panelId );
+	void SetMinimalMode( DockPanelId panelId, bool minimal );
+	void ShowFull( DockPanelId panelId );
 }
 
 public interface IFilePickerService
@@ -148,10 +153,27 @@ public interface ITypographyState
 	double ComputeTreeRowHeight();
 }
 
-/// <summary>Shared no-op <see cref="IDisposable"/> handle for default UI behaviors.</summary>
+/// <summary>Shared no-op and idempotent callback <see cref="IDisposable"/> handle for UI behaviors and subscriptions.</summary>
 public sealed class DisposeAction : IDisposable
 {
-	public static readonly DisposeAction NoOp = new();
-	private DisposeAction() { }
-	public void Dispose() { }
+	public static readonly DisposeAction NoOp = new( null );
+
+	private Action? _onDispose;
+
+	private DisposeAction( Action? onDispose )
+	{
+		this._onDispose = onDispose;
+	}
+
+	public static IDisposable Create( Action onDispose )
+	{
+		ArgumentNullException.ThrowIfNull( onDispose );
+		return new DisposeAction( onDispose );
+	}
+
+	public void Dispose()
+	{
+		Action? action = Interlocked.Exchange( ref this._onDispose, null );
+		action?.Invoke();
+	}
 }

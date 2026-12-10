@@ -72,6 +72,7 @@
   <ItemGroup>
     <ProjectReference Include="..\HackPDM.Core\HackPDM.Core.csproj" />
     <ProjectReference Include="..\HackPDM.Presentation\HackPDM.Presentation.csproj" />
+    <ProjectReference Include="..\HackPDM.UI.Contracts\HackPDM.UI.Contracts.csproj" />
   </ItemGroup>
 
   <ItemGroup Condition="$(TargetFramework.Contains('windows'))">

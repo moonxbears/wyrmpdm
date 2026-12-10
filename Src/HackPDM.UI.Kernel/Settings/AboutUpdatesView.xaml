@@ -18,7 +18,7 @@
 				<TextBlock
 					Foreground="{ThemeResource OnSurfaceVariantBrush}"
 					Style="{StaticResource BodyMedium}"
-					Text="Version details, software updates, and diagnostics."
+					Text="{x:Bind ViewModel.Tagline}"
 					TextWrapping="Wrap" />
 			</StackPanel>
 
@@ -37,11 +37,11 @@
 							Glyph="&#xE8B7;" />
 					</Border>
 					<StackPanel Grid.Column="1" Spacing="4">
-						<TextBlock Style="{StaticResource TitleMedium}" Text="HackPDM" />
+						<TextBlock Style="{StaticResource TitleMedium}" Text="{x:Bind ViewModel.ProductDisplayName}" />
 						<TextBlock
 							Foreground="{ThemeResource OnSurfaceVariantBrush}"
 							Style="{StaticResource BodyMedium}"
-							Text="Open-source, local-first product data management (PDM) desktop client for CAD &amp; Odoo."
+							Text="{x:Bind ViewModel.Description}"
 							TextWrapping="Wrap" />
 						<StackPanel
 							Margin="0,6,0,0"
@@ -55,7 +55,7 @@
 						</StackPanel>
 						<TextBlock
 							Style="{StaticResource HackCaptionStyle}"
-							Text="License: GNU GPL-3.0  •  Repository: github.com/moonxbears/wyrmpdm" />
+							Text="{x:Bind ViewModel.LicenseAndRepositoryText}" />
 					</StackPanel>
 				</Grid>
 			</Border>
@@ -119,6 +119,12 @@
 					</StackPanel>
 				</StackPanel>
 			</Border>
+
+			<!--  Extensible edition/plugin About cards (settings.about.sections)  -->
+			<StackPanel
+				x:Name="AboutExtraSectionsPanel"
+				Spacing="16"
+				Visibility="Collapsed" />
 		</StackPanel>
 	</ScrollViewer>
 </Page>

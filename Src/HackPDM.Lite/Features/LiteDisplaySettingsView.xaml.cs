@@ -1,7 +1,8 @@
+using System;
+
 using HackPDM.Lite.Defaults;
 using HackPDM.Presentation.Contracts;
-using HackPDM.UI.Kernel.Contracts;
-using HackPDM.UI.Kernel.Hosting;
+using HackPDM.UI.Contracts;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -16,37 +17,41 @@ public sealed partial class LiteDisplaySettingsView : Page
 	private readonly IUiConfigStore _configStore;
 	private bool _syncing;
 
-	public LiteDisplaySettingsView()
+	public LiteDisplaySettingsView(
+		IThemeController? theme,
+		SystemTypographyController? typography,
+		IUiConfigStore configStore )
 	{
-		InitializeComponent();
-		IEditionServiceProvider sp = HackAppHost.Services;
-		_theme = sp.GetOptional<IThemeController>();
-		_typography = sp.GetOptional<ITypographyController>() as SystemTypographyController;
-		_configStore = sp.GetRequired<IUiConfigStore>();
+		ArgumentNullException.ThrowIfNull( configStore );
+		this.InitializeComponent();
+		this._theme = theme;
+		this._typography = typography;
+		this._configStore = configStore;
 
-		_syncing = true;
-		HighContrastToggle.IsOn = _configStore.GlobalData.Display.HighContrastText;
-		RowSpacingToggle.IsOn = _configStore.GlobalData.Display.ComfortableRowSpacing;
-		_syncing = false;
+		this._syncing = true;
+		this.HighContrastToggle.IsOn = this._configStore.GlobalData.Display.HighContrastText;
+		this.RowSpacingToggle.IsOn = this._configStore.GlobalData.Display.ComfortableRowSpacing;
+		this._syncing = false;
 	}
 
 	private void HighContrastToggle_Toggled( object sender, RoutedEventArgs e )
 	{
-		if( _syncing )
+		if( this._syncing ) {
 			return;
-		_theme?.SetHighContrastText( HighContrastToggle.IsOn );
+		}
+		this._theme?.SetHighContrastText( this.HighContrastToggle.IsOn );
 	}
 
 	private void RowSpacingToggle_Toggled( object sender, RoutedEventArgs e )
 	{
-		if( _syncing )
+		if( this._syncing ) {
 			return;
-		if( _typography is not null )
-			_typography.SetComfortableRowSpacing( RowSpacingToggle.IsOn );
-		else
-		{
-			_configStore.GlobalData.Display.ComfortableRowSpacing = RowSpacingToggle.IsOn;
-			_configStore.SaveSafe();
+		}
+		if( this._typography is not null ) {
+			this._typography.SetComfortableRowSpacing( this.RowSpacingToggle.IsOn );
+		} else {
+			this._configStore.GlobalData.Display.ComfortableRowSpacing = this.RowSpacingToggle.IsOn;
+			this._configStore.SaveSafe();
 		}
 	}
 }

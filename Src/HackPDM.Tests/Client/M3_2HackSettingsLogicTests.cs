@@ -45,6 +45,11 @@ public sealed class M3_2HackSettingsLogicTests : IDisposable
 		Assert.Equal( !OperatingSystem.IsWindows(), HackSettingsRules.HasVaultPathChanged( baseDir, _temp.Combine( "myvault" ) ) );
 	}
 
+	private static readonly PathLinkProbe s_osLinkProbe = new(
+		static path => Directory.Exists( path ) || File.Exists( path ),
+		static path => Directory.ResolveLinkTarget( path, returnFinalTarget: true )?.FullName
+			?? File.ResolveLinkTarget( path, returnFinalTarget: true )?.FullName );
+
 	[Fact]
 	public void ArePathsOverlapping_DetectsSymlinkPointingToVaultWhenSupported()
 	{
@@ -52,8 +57,8 @@ public sealed class M3_2HackSettingsLogicTests : IDisposable
 		string linkTemp = _temp.Combine( "link_temp" );
 		if( !SymlinkVaultScope.TryLinkDirectory( linkTemp, realVault ) )
 			return;
-		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, linkTemp ) );
-		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, Path.Combine( linkTemp, "sub" ) ) );
+		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, linkTemp, s_osLinkProbe ) );
+		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, Path.Combine( linkTemp, "sub" ), s_osLinkProbe ) );
 	}
 
 	[Fact]
@@ -68,8 +73,8 @@ public sealed class M3_2HackSettingsLogicTests : IDisposable
 			return;
 
 		string linkedVault = Path.Combine( linkParent, "vault" );
-		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, linkedVault ) );
-		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, Path.Combine( linkedVault, "sub2" ) ) );
-		Assert.True( HackSettingsRules.ArePathsOverlapping( linkedVault, realVault ) );
+		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, linkedVault, s_osLinkProbe ) );
+		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, Path.Combine( linkedVault, "sub2" ), s_osLinkProbe ) );
+		Assert.True( HackSettingsRules.ArePathsOverlapping( linkedVault, realVault, s_osLinkProbe ) );
 	}
 }

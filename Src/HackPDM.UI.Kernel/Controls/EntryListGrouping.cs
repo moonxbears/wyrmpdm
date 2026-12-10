@@ -3,11 +3,10 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 
-using HackPDM.Core.Services;
-using HackPDM.FileManager;
-using HackPDM.Infrastructure;
-
 using CommunityToolkit.Mvvm.ComponentModel;
+
+using HackPDM.Core.Services;
+using HackPDM.Presentation.FileManager;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -64,14 +63,12 @@ internal static class EntryListGrouping
 		if( sourceChanged )
 			grid.ItemsSource = rows;
 #if WINDOWS
-		if( groupKey is null )
-		{
+		if( groupKey is null ) {
 			if( grid.GroupDescriptions.Count > 0 )
 				grid.GroupDescriptions.Clear();
 			return;
 		}
-		if( grid.GroupDescriptions is [ SelectorGroupDescription current ] && ReferenceEquals( current.Selector, groupKey ) )
-		{
+		if( grid.GroupDescriptions is [ SelectorGroupDescription current ] && ReferenceEquals( current.Selector, groupKey ) ) {
 			// TableView's CollectionView already re-groups automatically on ItemsSource Reset/collection updates;
 			// skip redundant RefreshGrouping() teardown/rebuilds unless the ItemsSource itself changed.
 			if( sourceChanged )
@@ -94,12 +91,10 @@ internal static class EntryListGrouping
 		List<(object? Key, string DisplayKey, List<EntryRow> Items)> buckets = [];
 		Dictionary<string, int> byDisplay = new( StringComparer.Ordinal );
 
-		foreach( EntryRow row in rows )
-		{
+		foreach( EntryRow row in rows ) {
 			object? raw = groupKey( row );
 			string display = FormatGroupKey( raw );
-			if( !byDisplay.TryGetValue( display, out int index ) )
-			{
+			if( !byDisplay.TryGetValue( display, out int index ) ) {
 				index = buckets.Count;
 				byDisplay[ display ] = index;
 				buckets.Add( (raw, display, []) );
@@ -110,8 +105,7 @@ internal static class EntryListGrouping
 		buckets.Sort( static ( a, b ) => SafeComparableComparer.Instance.Compare( a.Key, b.Key ) );
 
 		List<EntryGroupHeader> result = new( buckets.Count );
-		foreach( var (key, display, items) in buckets )
-		{
+		foreach( var (key, display, items) in buckets ) {
 			bool collapsed = collapsedKeys?.Contains( display ) == true
 				|| ( expandedKeys?.Contains( display ) != true && defaultCollapsed );
 			result.Add( new EntryGroupHeader( key, display, items, isExpanded: !collapsed ) );
@@ -122,15 +116,13 @@ internal static class EntryListGrouping
 	public static List<object> FlattenVisible( IReadOnlyList<EntryGroupHeader> groups )
 	{
 		int total = groups.Count;
-		for( int i = 0; i < groups.Count; i++ )
-		{
+		for( int i = 0; i < groups.Count; i++ ) {
 			if( groups[ i ].IsExpanded )
 				total += groups[ i ].Items.Count;
 		}
 
 		List<object> flat = new( total );
-		for( int i = 0; i < groups.Count; i++ )
-		{
+		for( int i = 0; i < groups.Count; i++ ) {
 			EntryGroupHeader group = groups[ i ];
 			flat.Add( group );
 			if( group.IsExpanded )
@@ -143,8 +135,7 @@ internal static class EntryListGrouping
 	public static HashSet<EntryRow> CollectAlternateRows( IReadOnlyList<EntryGroupHeader> groups )
 	{
 		HashSet<EntryRow> alternate = new( ReferenceEqualityComparer.Instance );
-		for( int g = 0; g < groups.Count; g++ )
-		{
+		for( int g = 0; g < groups.Count; g++ ) {
 			IReadOnlyList<EntryRow> items = groups[ g ].Items;
 			for( int i = 1; i < items.Count; i += 2 )
 				alternate.Add( items[ i ] );
@@ -152,8 +143,7 @@ internal static class EntryListGrouping
 		return alternate;
 	}
 
-	public static string FormatGroupKey( object? value ) => value switch
-	{
+	public static string FormatGroupKey( object? value ) => value switch {
 		null => EmptyGroupLabel,
 		string s when string.IsNullOrWhiteSpace( s ) => EmptyGroupLabel,
 		DateTime dt when dt.Year <= 1 => EmptyGroupLabel,

@@ -74,7 +74,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          unexpected_hp="$(ls -1 publish/HackPDM-Lite | grep '^HackPDM' | grep -Ev '^HackPDM\.(Lite|Core|Presentation)\.(dll|exe|deps\.json|runtimeconfig\.json|pdb)$|^HackPDM\.Lite$' || true)"
+          unexpected_hp="$(ls -1 publish/HackPDM-Lite | grep '^HackPDM' | grep -Ev '^HackPDM\.(Lite|Core|Presentation|UI\.Contracts)\.(dll|exe|deps\.json|runtimeconfig\.json|pdb)$|^HackPDM\.Lite$' || true)"
           if [ -n "$unexpected_hp" ]; then
             echo "::error::Unexpected HackPDM binaries in Lite publish:"
             echo "$unexpected_hp"

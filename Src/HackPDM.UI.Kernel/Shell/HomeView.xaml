@@ -39,32 +39,37 @@
 		</Style>
 	</Page.Resources>
 
-	<Grid ColumnDefinitions="80,*" KeyDown="HomeView_KeyDown">
-		<!--  Navigation rail (items populated from UiSlotKeys.NavRailPages)  -->
+	<Grid x:Name="ShellRootGrid" ColumnDefinitions="80,*">
+		<!--  Reactive navigation rail (topActions, pages, drawers, bottom)  -->
 		<Grid x:Name="NavRail" Padding="0,8,0,12" RowDefinitions="Auto,*,Auto">
-			<Button
-				x:Name="RailBackButton"
+			<StackPanel
+				x:Name="NavRailTopPanel"
+				Grid.Row="0"
 				Margin="0,0,0,8"
 				HorizontalAlignment="Center"
-				Click="RailBack_Click"
-				IsEnabled="False"
-				Style="{StaticResource PaneIconButtonStyle}"
-				ToolTipService.ToolTip="Back (Alt+Left)">
-				<FontIcon FontSize="16" Glyph="&#xE72B;" />
-			</Button>
+				Spacing="4" />
 			<StackPanel x:Name="NavRailItemsPanel" Grid.Row="1" Spacing="8" />
 			<StackPanel x:Name="NavRailBottomPanel" Grid.Row="2" Spacing="8" />
 		</Grid>
 
 		<Grid Grid.Column="1">
 			<Grid.RowDefinitions>
+				<RowDefinition Height="Auto" />
 				<RowDefinition Height="*" />
 				<RowDefinition Height="Auto" />
 				<RowDefinition x:Name="StatusDrawerRow" Height="0" />
 			</Grid.RowDefinitions>
 
-			<!--  Primary Workspace Frame + Optional Side Search Drawer  -->
-			<Grid Grid.Row="0">
+			<!--  Reactive shell banners (shell.banners)  -->
+			<StackPanel
+				x:Name="ShellBannersPanel"
+				Grid.Row="0"
+				Margin="12,8,12,0"
+				Spacing="6"
+				Visibility="Collapsed" />
+
+			<!--  Primary Workspace Frame + Optional Side Dock Drawer  -->
+			<Grid Grid.Row="1">
 				<ContentControl
 					x:Name="MainUiLockHost"
 					IsTabStop="False"
@@ -96,7 +101,7 @@
 												x:Name="SearchDrawerIcon"
 												Glyph="&#xE721;"
 												Style="{StaticResource ShellDrawerIconStyle}" />
-											<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Search Vault" />
+											<TextBlock x:Name="SearchDrawerTitle" Style="{StaticResource HackPaneTitleStyle}" Text="Search Vault" />
 										</StackPanel>
 										<StackPanel
 											x:Name="SearchHeaderActions"
@@ -130,16 +135,16 @@
 
 			<controls:PaneSplitter
 				x:Name="StatusSplitter"
-				Grid.Row="1"
+				Grid.Row="2"
 				DragCompleted="ShellSplitter_DragCompleted"
 				DragDelta="StatusSplitter_DragDelta"
 				Orientation="Horizontal"
 				Visibility="Collapsed" />
 
-			<!--  Docked Bottom Status Log Extension  -->
+			<!--  Docked Bottom Drawer Extension  -->
 			<Border
 				x:Name="DockedStatusDrawer"
-				Grid.Row="2"
+				Grid.Row="3"
 				BorderThickness="0,1,0,0"
 				Style="{StaticResource ShellDrawerStyle}">
 				<Grid RowDefinitions="Auto,*">
@@ -154,7 +159,7 @@
 									x:Name="StatusDrawerIcon"
 									Glyph="&#xE9D9;"
 									Style="{StaticResource ShellDrawerIconStyle}" />
-								<TextBlock Style="{StaticResource HackPaneTitleStyle}" Text="Status Log" />
+								<TextBlock x:Name="StatusDrawerTitle" Style="{StaticResource HackPaneTitleStyle}" Text="Status Log" />
 							</StackPanel>
 							<StackPanel
 								x:Name="StatusHeaderActions"

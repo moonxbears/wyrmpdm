@@ -1,17 +1,22 @@
+using System;
+
 using HackPDM.Infrastructure;
-using HackPDM.UI.Kernel.Hosting;
 
 using Microsoft.UI.Xaml.Controls;
 
 namespace HackPDM.Settings;
 
+/// <summary>Local vault and temporary workspace folder configuration view.</summary>
 public sealed partial class HackSettingsView : Page
 {
-	public HackSettingsViewModel ViewModel { get; } = KernelModule.CreateHackSettings( HackAppHost.Services );
+	public HackSettingsViewModel ViewModel { get; }
 
-	public HackSettingsView()
+	public HackSettingsView( HackSettingsViewModel viewModel )
 	{
-		InitializeComponent();
-		OperationLockedViewModelBase.BindLifecycle( this, ViewModel );
+		ArgumentNullException.ThrowIfNull( viewModel );
+		this.ViewModel = viewModel;
+
+		this.InitializeComponent();
+		OperationLockedViewModelBase.BindLifecycle( this, this.ViewModel, disposeOnUnload: true );
 	}
 }

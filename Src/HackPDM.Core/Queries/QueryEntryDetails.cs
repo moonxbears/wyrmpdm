@@ -1,3 +1,4 @@
+using HackPDM.Core.Application;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
@@ -21,8 +22,9 @@ public interface IQueryEntryDetails
 	ValueTask<byte[]?> GetLocalPreviewImageAsync( string? filePath, CancellationToken token = default );
 }
 
-public sealed class QueryEntryDetails() : IQueryEntryDetails
+public sealed class QueryEntryDetails( IDocumentParserRegistry? parserRegistry = null ) : IQueryEntryDetails
 {
+	private readonly IDocumentParserRegistry _parsers = parserRegistry ?? DocumentParserRegistry.Default;
 	private static readonly string[] HistoryIncludedFields =
 	[
 		nameof( HpVersion.file_modify_stamp ),
@@ -76,8 +78,9 @@ public sealed class QueryEntryDetails() : IQueryEntryDetails
 	{
 		bool shouldScanLocal = entry.Id is null || entry.Status is FileStatus.Lo or FileStatus.Cm;
 		if( shouldScanLocal && entry.ResolveLocalPath() is { Length: > 0 } localPath
-			&& SwDocumentTypes.IsSolidWorks( localPath ) && File.Exists( localPath ) ) {
-			return await Task.Run( () => ReadLocalChildren( localPath, token ), token ).ConfigureAwait( false );
+			&& File.Exists( localPath )
+			&& this._parsers.Resolve( localPath ) is not null ) {
+			return await Task.Run( () => ReadLocalChildren( localPath, token, this._parsers ), token ).ConfigureAwait( false );
 		}
 
 		return entry.Id is null
@@ -88,20 +91,33 @@ public sealed class QueryEntryDetails() : IQueryEntryDetails
 				static r => r.Version );
 	}
 
-	internal static List<ChildrenRow> ReadLocalChildren( string localFilePath, CancellationToken token = default )
+	internal static List<ChildrenRow> ReadLocalChildren(
+		string localFilePath,
+		CancellationToken token = default,
+		IDocumentParserRegistry? parserRegistry = null )
 	{
 		token.ThrowIfCancellationRequested();
-		if( string.IsNullOrWhiteSpace( localFilePath ) || !SwDocumentTypes.IsSolidWorks( localFilePath ) || !File.Exists( localFilePath ) )
+		IDocumentParserRegistry parsers = parserRegistry ?? DocumentParserRegistry.Default;
+		if( string.IsNullOrWhiteSpace( localFilePath ) || !File.Exists( localFilePath ) )
+			return [];
+		IDocumentMetadataParser? parser = parsers.Resolve( localFilePath );
+		if( parser is null )
 			return [];
 
 		List<SwDependencies.Reference> references;
 		try {
+			IReadOnlyList<string> storedRefs = parser.ReadDependenciesAsync( localFilePath, token ).GetAwaiter().GetResult();
 			SwReferenceResolver resolver = new( PwaPaths.Vault );
-			references = SwDependencies.Of( localFilePath, resolver, token );
+			references = new List<SwDependencies.Reference>( storedRefs.Count );
+			for( int i = 0; i < storedRefs.Count; i++ ) {
+				token.ThrowIfCancellationRequested();
+				string stored = storedRefs[ i ];
+				references.Add( new SwDependencies.Reference( stored, resolver.ResolveDetailed( stored, localFilePath, token ) ) );
+			}
 		} catch( OperationCanceledException ) {
 			throw;
 		} catch( Exception ex ) {
-			HackLogger.Warn( "EntryDetails", $"Could not read local SolidWorks references for '{localFilePath}': {ex.Message}", ex );
+			HackLogger.Warn( "EntryDetails", $"Could not read local document references for '{localFilePath}': {ex.Message}", ex );
 			return [];
 		}
 
@@ -181,9 +197,14 @@ public sealed class QueryEntryDetails() : IQueryEntryDetails
 
 	public async ValueTask<byte[]?> GetLocalPreviewImageAsync( string? filePath, CancellationToken token = default )
 	{
-		if( token.IsCancellationRequested || filePath is null || !SwDocumentTypes.IsSolidWorks( filePath ) || SolidWorksUtil.DocMgr is not { } reader )
+		if( token.IsCancellationRequested || string.IsNullOrWhiteSpace( filePath ) )
 			return null;
-		return await Task.Run( () => token.IsCancellationRequested ? null : reader.GetPreviewPng( filePath ) ).ConfigureAwait( false );
+		IDocumentMetadataParser? parser = this._parsers.Resolve( filePath );
+		if( parser is null )
+			return null;
+		return await Task.Run(
+			async () => token.IsCancellationRequested ? null : await parser.ExtractPreviewBytesAsync( filePath, token ).ConfigureAwait( false ),
+			token ).ConfigureAwait( false );
 	}
 
 	private static async Task<Dictionary<int, DateTime>> LoadReleaseDatesByVersionAsync(
