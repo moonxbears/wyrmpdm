@@ -1,4 +1,3 @@
-using HackPDM.Core.Application;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Pdm;
@@ -24,7 +23,6 @@ public interface IQueryEntryDetails
 
 public sealed class QueryEntryDetails() : IQueryEntryDetails
 {
-	public QueryEntryDetails( IPdmOperationLock? operationLock ) : this() { _ = operationLock; }
 	private static readonly string[] HistoryIncludedFields =
 	[
 		nameof( HpVersion.file_modify_stamp ),
@@ -78,8 +76,7 @@ public sealed class QueryEntryDetails() : IQueryEntryDetails
 	{
 		bool shouldScanLocal = entry.Id is null || entry.Status is FileStatus.Lo or FileStatus.Cm;
 		if( shouldScanLocal && entry.ResolveLocalPath() is { Length: > 0 } localPath
-			&& SwDocumentTypes.IsSolidWorks( localPath ) && File.Exists( localPath ) )
-		{
+			&& SwDocumentTypes.IsSolidWorks( localPath ) && File.Exists( localPath ) ) {
 			return await Task.Run( () => ReadLocalChildren( localPath, token ), token ).ConfigureAwait( false );
 		}
 
@@ -98,17 +95,12 @@ public sealed class QueryEntryDetails() : IQueryEntryDetails
 			return [];
 
 		List<SwDependencies.Reference> references;
-		try
-		{
+		try {
 			SwReferenceResolver resolver = new( PwaPaths.Vault );
 			references = SwDependencies.Of( localFilePath, resolver, token );
-		}
-		catch( OperationCanceledException )
-		{
+		} catch( OperationCanceledException ) {
 			throw;
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( "EntryDetails", $"Could not read local SolidWorks references for '{localFilePath}': {ex.Message}", ex );
 			return [];
 		}
@@ -118,8 +110,7 @@ public sealed class QueryEntryDetails() : IQueryEntryDetails
 
 		HashSet<string> seen = new( StringComparer.OrdinalIgnoreCase );
 		List<ChildrenRow> rows = new( references.Count );
-		foreach( SwDependencies.Reference reference in references )
-		{
+		foreach( SwDependencies.Reference reference in references ) {
 			token.ThrowIfCancellationRequested();
 			string key = !string.IsNullOrEmpty( reference.Local ) ? reference.Local : reference.Stored;
 			if( string.IsNullOrWhiteSpace( key ) || !seen.Add( key ) )
@@ -127,8 +118,7 @@ public sealed class QueryEntryDetails() : IQueryEntryDetails
 
 			string name = Path.GetFileName( key );
 			string basePath = FormatLocalReferenceBasePath( reference );
-			rows.Add( new ChildrenRow
-			{
+			rows.Add( new ChildrenRow {
 				Version = 0,
 				Name = string.IsNullOrEmpty( name ) ? key : name,
 				BasePath = basePath,
@@ -141,8 +131,7 @@ public sealed class QueryEntryDetails() : IQueryEntryDetails
 
 	private static string FormatLocalReferenceBasePath( SwDependencies.Reference reference )
 	{
-		if( reference.Local is { Length: > 0 } local )
-		{
+		if( reference.Local is { Length: > 0 } local ) {
 			string? dir = Path.GetDirectoryName( local );
 			if( string.IsNullOrEmpty( dir ) )
 				return "";
@@ -213,12 +202,10 @@ public sealed class QueryEntryDetails() : IQueryEntryDetails
 		if( !res.Ok || res.Value is not { Count: > 0 } rows )
 			return dates;
 
-		foreach( OdooRow row in rows )
-		{
+		foreach( OdooRow row in rows ) {
 			int? vid = row.RefId( "release_version_id" );
 			DateTime? stamp = OdooValues.ReadDateTime( row.GetValueOrDefault( "release_stamp" ) );
-			if( vid is int versionId and > 0 && stamp is DateTime dt && dt != default )
-			{
+			if( vid is int versionId and > 0 && stamp is DateTime dt && dt != default ) {
 				if( !dates.TryGetValue( versionId, out DateTime existing ) || dt > existing )
 					dates[ versionId ] = dt;
 			}
@@ -232,8 +219,7 @@ public sealed class QueryEntryDetails() : IQueryEntryDetails
 			return versions;
 		HashSet<int> seenIds = new( versions.Length );
 		List<HpVersion> unique = new( versions.Length );
-		foreach( HpVersion version in versions )
-		{
+		foreach( HpVersion version in versions ) {
 			int vid = version.id ?? 0;
 			if( vid <= 0 || seenIds.Add( vid ) )
 				unique.Add( version );
@@ -242,8 +228,7 @@ public sealed class QueryEntryDetails() : IQueryEntryDetails
 	}
 
 	private static async Task<HpVersion[]> LoadRelatedVersionsAsync( EntryRow entry, string relation, CancellationToken token )
-		=> ( entry switch
-		{
+		=> ( entry switch {
 			{ LatestId: not ( null or 0 ) } => await HpVersion.GetRelatedRecordByIdsAsync<HpVersion>(
 				[ entry.LatestId.Value ], relation, includedFields: RelationIncludedFields,
 				insertFields: RelationInsertFields, token: token ).ConfigureAwait( false ),

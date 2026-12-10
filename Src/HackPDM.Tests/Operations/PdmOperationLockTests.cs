@@ -8,7 +8,7 @@ public sealed class PdmOperationLockTests
 		PdmOperationLock opLock = new();
 		int changes = 0;
 		opLock.StateChanged += () => Interlocked.Increment( ref changes );
-		return ( opLock, () => Volatile.Read( ref changes ) );
+		return (opLock, () => Volatile.Read( ref changes ));
 	}
 
 	private static async Task AssertGatedRpcHoldsLockAsync<TResult>(
@@ -25,16 +25,13 @@ public sealed class PdmOperationLockTests
 		PdmWorkflowService workflow = host.Workflow( opLock: opLock );
 
 		Task<TResult> primaryTask = Task.Run( () => runPrimary( opLock, workflow, host ) );
-		try
-		{
+		try {
 			gate.WaitStarted( $"{expectedOpName} did not reach RPC" );
 			Assert.True( opLock.IsLocked );
 			Assert.Equal( expectedOpName, opLock.ActiveOperation );
 
 			await whileLocked( opLock, workflow, host );
-		}
-		finally
-		{
+		} finally {
 			gate.Release();
 		}
 
@@ -47,14 +44,13 @@ public sealed class PdmOperationLockTests
 	private static Task AssertGatedRpcHoldsLockAsync<TResult>(
 		Func<RpcGate, OdooMock> buildMock, string expectedOpName,
 		Func<PdmOperationLock, Task<TResult>> runPrimary,
-		Func<PdmWorkflowService, Func<Task>[]> getBlockedOps,
+		Func<PdmWorkflowService, Func<Task<PdmErrorCode?>>[]> getBlockedOps,
 		Action<TResult>? assertResult = null )
 		=> AssertGatedRpcHoldsLockAsync(
 			buildMock, expectedOpName, ( opLock, _, _ ) => runPrimary( opLock ),
-			async ( _, wf, _ ) =>
-			{
-				foreach( Func<Task> blocked in getBlockedOps( wf ) )
-					await Assert.ThrowsAsync<PdmOperationInProgressException>( blocked );
+			async ( _, wf, _ ) => {
+				foreach( Func<Task<PdmErrorCode?>> blocked in getBlockedOps( wf ) )
+					Assert.Equal( PdmErrorCode.OperationInProgress, await blocked() );
 			},
 			assertResult: assertResult is null ? null : ( res, _ ) => assertResult( res ) );
 
@@ -73,8 +69,7 @@ public sealed class PdmOperationLockTests
 		Assert.Equal( "Get Latest", opLock.ActiveOperation );
 		Assert.Equal( 1, changes() );
 
-		await TestKit.RunIndependentAsync( () =>
-		{
+		await TestKit.RunIndependentAsync( () => {
 			Assert.True( opLock.IsLocked );
 			Assert.False( opLock.IsHeldByCurrentFlow );
 			Assert.Null( opLock.TryAcquire( "Commit" ) );
@@ -99,8 +94,7 @@ public sealed class PdmOperationLockTests
 		Assert.Null( opLock.ActiveOperation );
 		Assert.Equal( 2, changes() );
 
-		await TestKit.RunIndependentAsync( () =>
-		{
+		await TestKit.RunIndependentAsync( () => {
 			using IDisposable? next = opLock.TryAcquire( "Commit" );
 			Assert.NotNull( next );
 			Assert.True( opLock.IsLocked );
@@ -136,14 +130,12 @@ public sealed class PdmOperationLockTests
 	public async Task PdmOperationLock_ReentrancyOnSameAsyncFlow_StaysLockedUntilOutermostDispose()
 	{
 		var (opLock, changes) = TrackedLock();
-		using( IDisposable outer = opLock.AcquireOrThrow( "Checkout" ) )
-		{
+		using( IDisposable outer = opLock.AcquireOrThrow( "Checkout" ) ) {
 			Assert.Equal( 1, changes() );
 			await Task.Yield();
 			Assert.True( opLock.IsHeldByCurrentFlow );
 
-			using( IDisposable inner = opLock.AcquireOrThrow( "Get Latest" ) )
-			{
+			using( IDisposable inner = opLock.AcquireOrThrow( "Get Latest" ) ) {
 				Assert.Equal( 1, changes() );
 				Assert.Equal( "Checkout", opLock.ActiveOperation );
 				opLock.ThrowIfLockedByOther( "Open File" );
@@ -165,11 +157,9 @@ public sealed class PdmOperationLockTests
 		Task<bool>? sneakyAcquire = null;
 		int secondSubscriberCalls = 0;
 
-		opLock.StateChanged += () =>
-		{
+		opLock.StateChanged += () => {
 			if( opLock.IsLocked && sneakyAcquire is null )
-				sneakyAcquire = Task.Run( () =>
-				{
+				sneakyAcquire = Task.Run( () => {
 					using IDisposable? s = opLock.TryAcquire( "Sneaky" );
 					return s is not null;
 				} );
@@ -177,8 +167,7 @@ public sealed class PdmOperationLockTests
 		};
 		opLock.StateChanged += () => Interlocked.Increment( ref secondSubscriberCalls );
 
-		using( IDisposable lease = opLock.AcquireOrThrow( "Commit" ) )
-		{
+		using( IDisposable lease = opLock.AcquireOrThrow( "Commit" ) ) {
 			Assert.NotNull( sneakyAcquire );
 			Assert.False( await sneakyAcquire! );
 			Assert.Equal( 1, secondSubscriberCalls );
@@ -231,39 +220,46 @@ public sealed class PdmOperationLockTests
 		byte[] payload = "part-data-v1"u8.ToArray();
 		EntryRow remoteEntry = new()
 		{
-			Id = 101, LatestId = 201, Name = "part.txt", FullName = @"root\part.txt",
-			ReprType = EntryReprType.Both, Status = FileStatus.Ok,
+			Id = 101,
+			LatestId = 201,
+			Name = "part.txt",
+			FullName = @"root\part.txt",
+			ReprType = EntryReprType.Both,
+			Status = FileStatus.Ok,
 		};
 		HpVersion sampleVersion = new() { id = 201, name = "part.txt", windows_complete_name = @"root\part.txt" };
 
 		await AssertGatedRpcHoldsLockAsync(
 			gate => OdooMock.Create().WithVersionRead( 201, "part.txt", payload, gate, entryId: 101, withRootDir: true ),
 			"Get Latest",
-			async ( _, wf, _ ) =>
-			{
-				await wf.GetLatestAsync( [ 101 ] );
-				return true;
+			async ( _, wf, _ ) => {
+				PdmResult<DownloadOutcomeDto> res = await wf.ExecuteGetLatestAsync( new ExecuteGetLatestCommand( EntryIds: [ 101 ] ) );
+				return res.IsSuccess;
 			},
-			async ( opLock, workflow, host ) =>
-			{
+			async ( opLock, workflow, host ) => {
 				EntryFileService entryFiles = new( opLock );
-				QueryEntryDetails entryDetails = new( opLock );
+				QueryEntryDetails entryDetails = new();
 				string localFile = host.WriteVaultText( "local.txt", "local" );
-				HackFile commitCandidate = HackFile.GetFromPath( localFile )!;
 
-				foreach( Func<Task> action in (Func<Task>[])[
-					() => workflow.GetLatestAsync( [ 101 ] ),
-					() => workflow.GetLatestAsync( [] ),
-					() => workflow.CommitAsync( [ commitCandidate ] ),
-					() => workflow.CommitAsync( [] ),
-					() => workflow.CheckoutAsync( [ 101 ] ),
-					() => workflow.CheckoutLatestAsync( [ 101 ] ),
-					() => workflow.UnCheckoutAsync( [ 101 ] ),
-					() => workflow.LogicalDeleteAsync( [ 101 ] ),
-					() => workflow.PermanentDeleteAsync( [ 101 ] ),
-					() => workflow.RestoreDeletedInDirectoryAsync( 1 ),
-					() => workflow.DownloadVersionsAsync( [ 201 ] ),
-					() => workflow.ResumeDownloadAsync(),
+				foreach( Func<Task<PdmErrorCode?>> blocked in ( Func<Task<PdmErrorCode?>>[] )[
+					async () => ( await workflow.ExecuteGetLatestAsync( new ExecuteGetLatestCommand( EntryIds: [ 101 ] ) ) ).Error?.Code,
+					async () => ( await workflow.ExecuteGetLatestAsync( new ExecuteGetLatestCommand( EntryIds: [] ) ) ).Error?.Code,
+					async () => ( await workflow.ExecuteCommitAsync( new ExecuteCommitCommand( LocalPaths: [ localFile ] ) ) ).Error?.Code,
+					async () => ( await workflow.ExecuteCommitAsync( new ExecuteCommitCommand( LocalPaths: [] ) ) ).Error?.Code,
+					async () => ( await workflow.ExecuteCheckoutAsync( new ExecuteCheckoutCommand( EntryIds: [ 101 ], DownloadLatestFirst: false ) ) ).Error?.Code,
+					async () => ( await workflow.ExecuteCheckoutAsync( new ExecuteCheckoutCommand( EntryIds: [ 101 ], DownloadLatestFirst: true ) ) ).Error?.Code,
+					async () => ( await workflow.ExecuteUnCheckoutAsync( new ExecuteUnCheckoutCommand( [ 101 ] ) ) ).Error?.Code,
+					async () => ( await workflow.ExecuteLogicalDeleteAsync( new ExecuteLogicalDeleteCommand( [ 101 ] ) ) ).Error?.Code,
+					async () => ( await workflow.ExecutePermanentDeleteAsync( new ExecutePermanentDeleteCommand( [ 101 ], ConfirmPermanentDeletion: true ) ) ).Error?.Code,
+					async () => ( await workflow.ExecuteRestoreDeletedAsync( new ExecuteRestoreCommand( DirectoryId: 1 ) ) ).Error?.Code,
+					async () => ( await workflow.ExecuteDownloadVersionsAsync( new ExecuteDownloadVersionsCommand( [ 201 ], DownloadTargetKind.WorkingFolder ) ) ).Error?.Code,
+					async () => ( await workflow.ExecuteResumeDownloadAsync() ).Error?.Code,
+					async () => ( await workflow.ClearResumableDownloadAsync() ).Error?.Code,
+					async () => ( await workflow.UploadPreviewImageAsync( new UploadPreviewImageCommand( 201, ImageBytes: [ 0x89, 0x50, 0x4E, 0x47 ] ) ) ).Error?.Code,
+				] )
+					Assert.Equal( PdmErrorCode.OperationInProgress, await blocked() );
+
+				foreach( Func<Task> action in ( Func<Task>[] )[
 					() => entryFiles.OpenEntriesAsync( [ remoteEntry ], EntryOpenMode.Open ),
 					() => entryFiles.OpenEntriesAsync( [ remoteEntry ], EntryOpenMode.LatestLocal ),
 					() => entryFiles.OpenEntriesAsync( [ remoteEntry ], EntryOpenMode.LatestRemote ),
@@ -273,13 +269,7 @@ public sealed class PdmOperationLockTests
 				] )
 					await Assert.ThrowsAsync<PdmOperationInProgressException>( action );
 
-				PdmResult<PreviewUploadOutcomeDto> previewBlocked = await workflow.UploadPreviewImageAsync(
-					new UploadPreviewImageCommand( 201, ImageBytes: [ 0x89, 0x50, 0x4E, 0x47 ] ) );
-				Assert.False( previewBlocked.IsSuccess );
-				Assert.Equal( PdmErrorCode.OperationInProgress, previewBlocked.Error?.Code );
-
-				foreach( Action action in (Action[])[
-					() => workflow.ClearResumableDownload(),
+				foreach( Action action in ( Action[] )[
 					() => entryFiles.OpenContainingFolders( [ remoteEntry ] ),
 					() => entryFiles.OpenFolder( host.Vault ),
 					() => entryFiles.OpenFile( localFile ),
@@ -309,13 +299,15 @@ public sealed class PdmOperationLockTests
 			.OnRows( HpEntry.ModelName, "search_read",
 				OdooRows.Entry( 301, "box.txt", 401, @"root\box.txt", checkoutUser: false ) )
 			.On( HpVersion.ModelName, "checkout_entry", true )
-			.Host();
+			.Host().WithNode();
 
 		PdmOperationLock opLock = new();
 		List<bool> transitions = [];
 		opLock.StateChanged += () => transitions.Add( opLock.IsLocked );
 
-		await host.Workflow( opLock: opLock ).CheckoutLatestAsync( [ 301 ] );
+		PdmResult<CheckoutOutcomeDto> res = await host.Workflow( opLock: opLock ).ExecuteCheckoutAsync(
+			new ExecuteCheckoutCommand( EntryIds: [ 301 ], DownloadLatestFirst: true, IncludeDependencies: false ) );
+		Assert.True( res.IsSuccess, res.Error?.Message );
 		Assert.Equal( [ true, false ], transitions );
 		Assert.False( opLock.IsLocked );
 	}
@@ -340,17 +332,19 @@ public sealed class PdmOperationLockTests
 		PdmOperationLock opLock = new();
 		PdmWorkflowService workflow = host.Workflow( reporter, opLock );
 
-		Task commitTask = Task.Run( () => workflow.CommitAsync( [ HackFile.GetFromPath( filePath )! ] ) );
+		Task<PdmResult<CommitOutcomeDto>> commitTask = Task.Run( () => workflow.ExecuteCommitAsync(
+			new ExecuteCommitCommand( LocalPaths: [ filePath ] ) ) );
 		Assert.True( commitCreated.Wait( TestKit.Timeout ) );
 		await TestKit.WaitUntilAsync( () => reporter.PauseController?.State == OperationPauseState.Paused );
 
 		Assert.Equal( OperationPauseState.Paused, reporter.PauseController?.State );
 		Assert.True( opLock.IsLocked );
 		Assert.Equal( "Commit", opLock.ActiveOperation );
-		await Assert.ThrowsAsync<PdmOperationInProgressException>( () => workflow.LogicalDeleteAsync( [ 1 ] ) );
+		PdmResult<DeleteOutcomeDto> blockedDelete = await workflow.ExecuteLogicalDeleteAsync( new ExecuteLogicalDeleteCommand( [ 1 ] ) );
+		Assert.Equal( PdmErrorCode.OperationInProgress, blockedDelete.Error?.Code );
 
 		reporter.Cancel();
-		await commitTask.Wait5s();
+		_ = await commitTask.Wait5s();
 		Assert.False( opLock.IsLocked );
 		Assert.Null( opLock.ActiveOperation );
 	}
@@ -362,12 +356,11 @@ public sealed class PdmOperationLockTests
 		PdmOperationLock opLock = new();
 		PdmWorkflowService workflow = host.Workflow( opLock: opLock );
 
-		foreach( Func<Task> op in (Func<Task>[])[
-			() => workflow.UnCheckoutAsync( [ 10 ] ),
-			() => workflow.LogicalDeleteAsync( [ 10 ] ),
-			() => workflow.PermanentDeleteAsync( [ 10 ] ),
-		] )
-		{
+		foreach( Func<Task> op in ( Func<Task>[] )[
+			() => workflow.ExecuteUnCheckoutAsync( new ExecuteUnCheckoutCommand( [ 10 ] ) ),
+			() => workflow.ExecuteLogicalDeleteAsync( new ExecuteLogicalDeleteCommand( [ 10 ] ) ),
+			() => workflow.ExecutePermanentDeleteAsync( new ExecutePermanentDeleteCommand( [ 10 ], ConfirmPermanentDeletion: true ) ),
+		] ) {
 			await op();
 			Assert.False( opLock.IsLocked );
 		}
@@ -382,7 +375,11 @@ public sealed class PdmOperationLockTests
 			gate => OdooMock.Create().WithVersionRead( 501, "ver.txt", payload, gate ),
 			"Download Version",
 			opLock => new EntryFileService( opLock ).DownloadVersionAsync( version, toTemp: false ),
-			wf => [ () => wf.LogicalDeleteAsync( [ 1 ] ), () => wf.GetLatestAsync( [ 1 ] ) ],
+			wf =>
+			[
+				async () => ( await wf.ExecuteLogicalDeleteAsync( new ExecuteLogicalDeleteCommand( [ 1 ] ) ) ).Error?.Code,
+				async () => ( await wf.ExecuteGetLatestAsync( new ExecuteGetLatestCommand( EntryIds: [ 1 ] ) ) ).Error?.Code,
+			],
 			path => Assert.False( string.IsNullOrEmpty( path ) ) );
 	}
 
@@ -393,9 +390,12 @@ public sealed class PdmOperationLockTests
 			"Upload Preview Image",
 			opLock => new PdmWorkflowService( new RecordingReporter(), operationLock: opLock )
 				.UploadPreviewImageAsync( new UploadPreviewImageCommand( 601, ImageBytes: TestKit.MinimalPng ) ),
-			wf => [ () => wf.GetLatestAsync( [ 1 ] ), () => wf.CheckoutAsync( [ 1 ] ) ],
-			res =>
-			{
+			wf =>
+			[
+				async () => ( await wf.ExecuteGetLatestAsync( new ExecuteGetLatestCommand( EntryIds: [ 1 ] ) ) ).Error?.Code,
+				async () => ( await wf.ExecuteCheckoutAsync( new ExecuteCheckoutCommand( EntryIds: [ 1 ], DownloadLatestFirst: false ) ) ).Error?.Code,
+			],
+			res => {
 				Assert.True( res.IsSuccess );
 				Assert.True( res.Value!.Uploaded );
 			} );
@@ -416,25 +416,24 @@ public sealed class PdmOperationLockTests
 	}
 
 	[Fact]
-	public void ClearResumableDownload_AcquiresAndReleasesLock_AndSupportsReentrancy()
+	public async Task ClearResumableDownload_AcquiresAndReleasesLock_AndSupportsReentrancy()
 	{
 		using ScopedOdooEnvironment env = new( "http://127.0.0.1:1" );
 		PdmOperationLock opLock = new();
 		List<(bool Locked, string? Op)> transitions = [];
-		opLock.StateChanged += () => transitions.Add( ( opLock.IsLocked, opLock.ActiveOperation ) );
+		opLock.StateChanged += () => transitions.Add( (opLock.IsLocked, opLock.ActiveOperation) );
 
 		PdmWorkflowService workflow = env.Workflow( opLock: opLock );
-		workflow.ClearResumableDownload();
-		Assert.Equal( [ ( true, "Clear Saved Download" ), ( false, null ) ], transitions );
+		Assert.True( ( await workflow.ClearResumableDownloadAsync() ).IsSuccess );
+		Assert.Equal( [ (true, "Clear Saved Download"), (false, null) ], transitions );
 		Assert.False( opLock.IsLocked );
 
 		transitions.Clear();
-		using( IDisposable outer = opLock.AcquireOrThrow( "Clear Saved Download" ) )
-		{
-			workflow.ClearResumableDownload();
+		using( IDisposable outer = opLock.AcquireOrThrow( "Clear Saved Download" ) ) {
+			Assert.True( ( await workflow.ClearResumableDownloadAsync() ).IsSuccess );
 			Assert.True( opLock.IsLocked );
 		}
-		Assert.Equal( [ ( true, "Clear Saved Download" ), ( false, null ) ], transitions );
+		Assert.Equal( [ (true, "Clear Saved Download"), (false, null) ], transitions );
 		Assert.False( opLock.IsLocked );
 	}
 

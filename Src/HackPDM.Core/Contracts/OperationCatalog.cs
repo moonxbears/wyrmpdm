@@ -370,6 +370,20 @@ public sealed class CoreOperationCatalog : IOperationCatalog
 			],
 			typeof( ExecuteDownloadVersionsCommand ), typeof( DownloadOutcomeDto ) ),
 
+		new( "pdm.execute_resume_download", "transfer", "Resume Interrupted Download",
+			"Resumes a saved interrupted download.",
+			OperationKind.Mutation,
+			PdmOperationCapabilities.RequiresAuth | PdmOperationCapabilities.RequiresWorkspaceLock | PdmOperationCapabilities.SupportsProgress | PdmOperationCapabilities.SupportsPause | PdmOperationCapabilities.OpenWorld,
+			[],
+			null, typeof( DownloadOutcomeDto ) ),
+
+		new( "pdm.clear_resumable_download", "transfer", "Clear Resumable Download",
+			"Clears stored download resume state.",
+			OperationKind.Mutation,
+			PdmOperationCapabilities.Idempotent | PdmOperationCapabilities.RequiresWorkspaceLock,
+			[],
+			null, typeof( PdmResult ) ),
+
 		new( "pdm.upload_preview", "entries", "Upload Preview Image",
 			"Uploads a preview thumbnail image for an existing version.",
 			OperationKind.Mutation,

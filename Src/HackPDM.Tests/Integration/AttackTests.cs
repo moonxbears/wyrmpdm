@@ -31,8 +31,7 @@ public sealed class AttackTests( ITestOutputHelper output ) : LiveVaultTests( "a
 	public async Task DisposeAsync()
 	{
 		output.WriteLine( _reporter.Dump() );
-		if( OdooTestServer.IsConfigured )
-		{
+		if( OdooTestServer.IsConfigured ) {
 			await AsAdminAsync();
 			await DeleteFolderEntriesAsync();
 		}
@@ -53,21 +52,21 @@ public sealed class AttackTests( ITestOutputHelper output ) : LiveVaultTests( "a
 
 	private async Task<int> SharedFileAsync( string name, string contents )
 	{
-		await AsAliceAsync();
-		await _service.CommitAsync( [ Hack( WriteVaultFile( AliceVault, name, contents ) ) ] );
-		int id = await RequireEntryIdAsync( name );
-		await AsBobAsync();
-		await _service.GetLatestAsync( [ id ] );
-		Assert.Equal( contents, File.ReadAllText( LocalPath( BobVault, name ) ) );
+		await this.AsAliceAsync();
+		_ = await this.ExecuteCommitPathsAsync( [ this.WriteVaultFile( this.AliceVault, name, contents ) ] );
+		int id = await this.RequireEntryIdAsync( name );
+		await this.AsBobAsync();
+		_ = await this.ExecuteGetLatestIdsAsync( [ id ] );
+		Assert.Equal( contents, File.ReadAllText( this.LocalPath( this.BobVault, name ) ) );
 		return id;
 	}
 
 	private async Task<int> AliceUpdatesToV2Async( string name )
 	{
-		int id = await SharedFileAsync( name, "v1\n" );
-		await AsAliceAsync();
-		await _service.CheckoutAsync( [ id ] );
-		await _service.CommitAsync( [ Hack( WriteVaultFile( AliceVault, name, "v2\n" ) ) ] );
+		int id = await this.SharedFileAsync( name, "v1\n" );
+		await this.AsAliceAsync();
+		_ = await this.ExecuteCheckoutIdsAsync( [ id ] );
+		_ = await this.ExecuteCommitPathsAsync( [ this.WriteVaultFile( this.AliceVault, name, "v2\n" ) ] );
 		return id;
 	}
 
@@ -89,23 +88,23 @@ public sealed class AttackTests( ITestOutputHelper output ) : LiveVaultTests( "a
 	public async Task Bob_CannotTake_Release_Delete_OrCommit_AFileAliceHasCheckedOut()
 	{
 		int id = await SharedFileAsync( "held.txt", "alice v1\n" );
-		await AsAliceAsync();
-		await _service.CheckoutAsync( [ id ] );
-		Assert.Equal( _aliceId, await HolderAsync( "held.txt" ) );
+		await this.AsAliceAsync();
+		_ = await this.ExecuteCheckoutIdsAsync( [ id ] );
+		Assert.Equal( this._aliceId, await this.HolderAsync( "held.txt" ) );
 
-		await AsBobAsync();
-		_reporter.Clear();
-		await _service.CheckoutAsync( [ id ] );
-		Assert.Contains( _reporter.Errors, e => e.Contains( "Cannot check out held.txt: it is checked out to" ) );
-		await _service.UnCheckoutAsync( [ id ] );
-		Assert.Contains( _reporter.Errors, e => e.Contains( "Cannot undo the check out of held.txt" ) );
-		await _service.LogicalDeleteAsync( [ id ] );
-		Assert.Contains( _reporter.Errors, e => e.Contains( "Could not mark held.txt deleted" ) );
-		Assert.Equal( _aliceId, await HolderAsync( "held.txt" ) );
-		Assert.Equal( false, ( await RequireEntryAsync( "held.txt" ) )[ "deleted" ] );
+		await this.AsBobAsync();
+		this._reporter.Clear();
+		_ = await this.ExecuteCheckoutIdsAsync( [ id ] );
+		Assert.Contains( this._reporter.Errors, e => e.Contains( "Cannot check out held.txt: it is checked out to" ) );
+		_ = await this.ExecuteUnCheckoutIdsAsync( [ id ] );
+		Assert.Contains( this._reporter.Errors, e => e.Contains( "Cannot undo the check out of held.txt" ) );
+		_ = await this.ExecuteLogicalDeleteIdsAsync( [ id ] );
+		Assert.Contains( this._reporter.Errors, e => e.Contains( "Could not mark held.txt deleted" ) );
+		Assert.Equal( this._aliceId, await this.HolderAsync( "held.txt" ) );
+		Assert.Equal( false, ( await this.RequireEntryAsync( "held.txt" ) )[ "deleted" ] );
 
-		string bobs = WriteVaultFile( BobVault, "held.txt", "bob's change\n" );
-		await _service.CommitAsync( [ Hack( bobs ) ] );
+		string bobs = this.WriteVaultFile( this.BobVault, "held.txt", "bob's change\n" );
+		_ = await this.ExecuteCommitPathsAsync( [ bobs ] );
 		Assert.Contains( _reporter.Errors, e => e.Contains( "not checked out to current user" ) );
 		await AssertCommitAroundRefusedAsync( bobs, existing: true, "checked out to another user", "held.txt" );
 		Assert.Equal( _aliceId, await HolderAsync( "held.txt" ) );
@@ -118,8 +117,8 @@ public sealed class AttackTests( ITestOutputHelper output ) : LiveVaultTests( "a
 		await AsBobAsync();
 		string bobs = WriteVaultFile( BobVault, "free.txt", "bob's unreviewed change\n" );
 
-		_reporter.Clear();
-		await _service.CommitAsync( [ Hack( bobs ) ] );
+		this._reporter.Clear();
+		_ = await this.ExecuteCommitPathsAsync( [ bobs ] );
 		Assert.Contains( _reporter.Errors, e => e.Contains( "not checked out to current user" ) );
 		await AssertCommitAroundRefusedAsync(
 			bobs, existing: true, "not checked out", "free.txt",
@@ -139,36 +138,36 @@ public sealed class AttackTests( ITestOutputHelper output ) : LiveVaultTests( "a
 	public async Task GetLatest_KeepsUncommittedChanges_ToACheckedOutFile()
 	{
 		int id = await SharedFileAsync( "work.txt", "v1\n" );
-		await AsAliceAsync();
-		await _service.CheckoutAsync( [ id ] );
-		string mine = WriteVaultFile( AliceVault, "work.txt", "two hours of work\n" );
-		await _service.GetLatestAsync( [ id ] );
+		await this.AsAliceAsync();
+		_ = await this.ExecuteCheckoutIdsAsync( [ id ] );
+		string mine = this.WriteVaultFile( this.AliceVault, "work.txt", "two hours of work\n" );
+		_ = await this.ExecuteGetLatestIdsAsync( [ id ] );
 		Assert.Equal( "two hours of work\n", File.ReadAllText( mine ) );
 	}
 
 	[OdooFact]
 	public async Task GetLatest_KeepsLocalChanges_ToAFileThatIsNotCheckedOut()
 	{
-		int id = await SharedFileAsync( "draft.txt", "v1\n" );
-		await AsBobAsync();
-		string bobs = WriteVaultFile( BobVault, "draft.txt", "bob edited without checking out\n" );
-		await _service.GetLatestAsync( [ id ] );
+		int id = await this.SharedFileAsync( "draft.txt", "v1\n" );
+		await this.AsBobAsync();
+		string bobs = this.WriteVaultFile( this.BobVault, "draft.txt", "bob edited without checking out\n" );
+		_ = await this.ExecuteGetLatestIdsAsync( [ id ] );
 		Assert.Equal( "bob edited without checking out\n", File.ReadAllText( bobs ) );
-		Assert.Contains( _reporter.Lines, l => l.Contains( "draft.txt" ) && l.Contains( "local changes" ) );
+		Assert.Contains( this._reporter.Lines, l => l.Contains( "draft.txt" ) && l.Contains( "local changes" ) );
 	}
 
 	[OdooFact]
 	public async Task GetLatest_UpdatesAnOlderUnchangedCopy()
 	{
-		int id = await AliceUpdatesToV2Async( "older.txt" );
-		Assert.Equal( 2, await VersionCountAsync( "older.txt" ) );
+		int id = await this.AliceUpdatesToV2Async( "older.txt" );
+		Assert.Equal( 2, await this.VersionCountAsync( "older.txt" ) );
 
-		await AsBobAsync();
-		string bobs = LocalPath( BobVault, "older.txt" );
+		await this.AsBobAsync();
+		string bobs = this.LocalPath( this.BobVault, "older.txt" );
 		Assert.True( new FileInfo( bobs ).IsReadOnly );
-		_reporter.Clear();
-		await _service.GetLatestAsync( [ id ] );
-		AssertNoErrors();
+		this._reporter.Clear();
+		_ = await this.ExecuteGetLatestIdsAsync( [ id ] );
+		this.AssertNoErrors();
 		Assert.Equal( "v2\n", File.ReadAllText( bobs ) );
 		Assert.True( new FileInfo( bobs ).IsReadOnly );
 	}
@@ -176,11 +175,11 @@ public sealed class AttackTests( ITestOutputHelper output ) : LiveVaultTests( "a
 	[OdooFact]
 	public async Task Checkout_ThenGetLatest_OfAStaleCopy_UpdatesIt()
 	{
-		int id = await AliceUpdatesToV2Async( "stale.txt" );
-		await AsBobAsync();
-		await _service.CheckoutAsync( [ id ] );
-		await _service.GetLatestAsync( [ id ] );
-		Assert.Equal( "v2\n", File.ReadAllText( LocalPath( BobVault, "stale.txt" ) ) );
+		int id = await this.AliceUpdatesToV2Async( "stale.txt" );
+		await this.AsBobAsync();
+		_ = await this.ExecuteCheckoutIdsAsync( [ id ] );
+		_ = await this.ExecuteGetLatestIdsAsync( [ id ] );
+		Assert.Equal( "v2\n", File.ReadAllText( this.LocalPath( this.BobVault, "stale.txt" ) ) );
 	}
 
 	[OdooTheory]
@@ -196,8 +195,8 @@ public sealed class AttackTests( ITestOutputHelper output ) : LiveVaultTests( "a
 		string good = WriteVaultFile( BobVault, "good.txt", "fine\n" );
 		string bad = WriteVaultFile( BobVault, name, "bad name\n" );
 
-		_reporter.Clear();
-		await _service.CommitAsync( [ Hack( good ), Hack( bad ) ] );
+		this._reporter.Clear();
+		_ = await this.ExecuteCommitPathsAsync( [ good, bad ] );
 		Assert.Null( await EntryAsync( name ) );
 		if( _reporter.Lines.Any( l => l.StartsWith( "SKIP" ) && l.Contains( name ) ) )
 			return;
@@ -215,8 +214,8 @@ public sealed class AttackTests( ITestOutputHelper output ) : LiveVaultTests( "a
 		string upper = WriteVaultFile( BobVault, "Case.txt", "upper\n" );
 		string lower = WriteVaultFile( BobVault, "case.txt", "lower\n" );
 
-		_reporter.Clear();
-		await _service.CommitAsync( [ Hack( upper ), Hack( lower ) ] );
+		this._reporter.Clear();
+		_ = await this.ExecuteCommitPathsAsync( [ upper, lower ] );
 		Assert.Contains( _reporter.Lines, l => l.StartsWith( "ERROR" ) );
 		Assert.Null( await EntryAsync( "Case.txt" ) );
 		Assert.Null( await EntryAsync( "case.txt" ) );
@@ -225,31 +224,30 @@ public sealed class AttackTests( ITestOutputHelper output ) : LiveVaultTests( "a
 	[OdooFact]
 	public async Task Commit_OfAFileDeletedAfterItWasPicked_FailsCleanly()
 	{
-		await AsBobAsync();
-		string gone = WriteVaultFile( BobVault, "vanishing.txt", "here a moment\n" );
-		HackFile picked = Hack( gone );
+		await this.AsBobAsync();
+		string gone = this.WriteVaultFile( this.BobVault, "vanishing.txt", "here a moment\n" );
 		File.Delete( gone );
 
-		_reporter.Clear();
-		await _service.CommitAsync( [ picked ] );
-		Assert.Null( await EntryAsync( "vanishing.txt" ) );
-		Assert.Contains( _reporter.Errors, e => e.Contains( "no longer there" ) );
+		this._reporter.Clear();
+		PdmResult<CommitOutcomeDto> res = await this.ExecuteCommitPathsAsync( [ gone ] );
+		Assert.Null( await this.EntryAsync( "vanishing.txt" ) );
+		Assert.Equal( 0, res.Value?.CommittedCount ?? 0 );
 	}
 
 	[OdooFact]
 	public async Task PermanentDelete_ByAUser_IsRefused_AndLeavesTheFileWhole()
 	{
-		int id = await SharedFileAsync( "keep.txt", "keep me\n" );
-		await AsBobAsync();
-		_reporter.Clear();
-		Assert.False( await _service.PermanentDeleteAsync( [ id ] ) );
+		int id = await this.SharedFileAsync( "keep.txt", "keep me\n" );
+		await this.AsBobAsync();
+		this._reporter.Clear();
+		Assert.False( ( await this.ExecutePermanentDeleteIdsAsync( [ id ] ) ).IsSuccess );
 
-		await AsAdminAsync();
-		Assert.Equal( 1, await VersionCountAsync( "keep.txt" ) );
+		await this.AsAdminAsync();
+		Assert.Equal( 1, await this.VersionCountAsync( "keep.txt" ) );
 
-		string again = _temp.Combine( "check" );
+		string again = this._temp.Combine( "check" );
 		HackDefaults.Instance.PwaPathAbsolute = again;
-		await _service.GetLatestAsync( [ id ] );
-		Assert.Equal( "keep me\n", File.ReadAllText( LocalPath( again, "keep.txt" ) ) );
+		_ = await this.ExecuteGetLatestIdsAsync( [ id ] );
+		Assert.Equal( "keep me\n", File.ReadAllText( this.LocalPath( again, "keep.txt" ) ) );
 	}
 }

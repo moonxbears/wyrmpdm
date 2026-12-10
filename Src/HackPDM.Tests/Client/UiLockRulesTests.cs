@@ -24,9 +24,9 @@ public sealed class UiLockRulesTests
 	[Theory]
 	[InlineData( WindowPresetKeys.SearchOdooView, "Window", "SearchOdooView" )]
 	[InlineData( WindowPresetKeys.SearchOdooViewMinimal, "Window", "SearchOdooView" )]
-	[InlineData( "OdooFileTypeManagerView", "Window", "OdooFileTypeManagerView" )]
+	[InlineData( "CustomToolView", "Window", "CustomToolView" )]
 	[InlineData( WindowPresetKeys.AppSettings, "Window", "ApplicationSettingsView" )]
-	[InlineData( "PipWindow", "PipWindow", "Grid" )]
+	[InlineData( "SecondaryWindow", "SecondaryWindow", "Grid" )]
 	[InlineData( "TemplateWindow", "Window", null )]
 	public void ClassifyWindow_OtherSecondaryWindowsAreLockedEntirely( string? presetKey, string? windowType, string? contentType )
 		=> Assert.Equal( WindowLockPolicy.LockEntireWindow, UiLockRules.ClassifyWindow( presetKey, windowType, contentType ) );

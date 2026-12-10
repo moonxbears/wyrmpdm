@@ -29,21 +29,18 @@ public static class ContentTransfer
 	public static int TimeoutMs( long bytes, int attempt = 1 )
 	{
 		double ms = 30_000 + bytes * 4.0 / 3.0 / MinThroughputBytesPerSecond * 1000;
-		return (int)Math.Clamp( ms * Math.Max( 1, attempt ), MinTimeoutMs, MaxTimeoutMs );
+		return ( int )Math.Clamp( ms * Math.Max( 1, attempt ), MinTimeoutMs, MaxTimeoutMs );
 	}
 
 	internal static async Task<Result<int>> UploadFileAsync(
 		string path, CancellationToken token = default, Action<long>? onBytes = null,
 		string? precomputedSha1 = null, OperationPauseController? pause = null )
 	{
-		try
-		{
+		try {
 			FileStream stream = new( path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true );
 			await using( stream.ConfigureAwait( false ) )
 				return await UploadAsync( stream, token, onBytes, precomputedSha1, pause ).ConfigureAwait( false );
-		}
-		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
-		{
+		} catch( Exception e ) when( e is IOException or UnauthorizedAccessException ) {
 			return Result<int>.Fail( $"could not read {path}: {e.Message}" );
 		}
 	}
@@ -70,8 +67,7 @@ public static class ContentTransfer
 		int chunk = begun.Value?.Int( "chunk_size" ) is int serverChunk and > 0
 			? Math.Min( ChunkBytes, serverChunk ) : ChunkBytes;
 
-		for( int round = 1; round <= 2; round++ )
-		{
+		for( int round = 1; round <= 2; round++ ) {
 			if( await SendChunksAsync( id, stream, size, chunk, token, onBytes, pause ).ConfigureAwait( false )
 				is { Ok: false } sent )
 				return Result<int>.Fail( sent.Error );
@@ -92,12 +88,10 @@ public static class ContentTransfer
 	{
 		using IncrementalHash sha1 = IncrementalHash.CreateHash( HashAlgorithmName.SHA1 );
 		byte[]?[] scratch = [ null ];
-		try
-		{
+		try {
 			long offset = 0;
 			int failures = 0;
-			while( offset < size )
-			{
+			while( offset < size ) {
 				int chunkLimit = controller is null
 					? ChunkBytes
 					: controller.GetChunkBytes( ChunkBytes < DefaultChunkBytes ? ChunkBytes : null );
@@ -110,8 +104,7 @@ public static class ContentTransfer
 						TimeoutMs( wanted, failures + 1 ), token, retryTransient: false ),
 					token ).ConfigureAwait( false );
 				TimeSpan rpcElapsed = Stopwatch.GetElapsedTime( rpcStart );
-				if( !reply.Ok )
-				{
+				if( !reply.Ok ) {
 					if( ++failures >= MaxAttempts )
 						return Result<string>.Fail( $"download failed at byte {offset} of {size}: {reply.Error}" );
 					int delayMs = RetryDelayBaseMs > 0 ? ( failures == 1 ? RetryDelayBaseMs : RetryDelayBaseMs * 3 ) : 0;
@@ -134,9 +127,7 @@ public static class ContentTransfer
 				onBytes?.Invoke( written );
 			}
 			return Result<string>.Success( Convert.ToHexStringLower( sha1.GetHashAndReset() ) );
-		}
-		finally
-		{
+		} finally {
 			if( scratch[ 0 ] is { } buf )
 				ArrayPool<byte>.Shared.Return( buf );
 		}
@@ -159,20 +150,15 @@ public static class ContentTransfer
 	{
 		string temp = Path.Combine( Path.GetTempPath(), $"hackpdm-{Guid.NewGuid():N}.part" );
 		Result<string> got;
-		try
-		{
+		try {
 			FileStream file = new( temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true );
 			await using( file.ConfigureAwait( false ) )
 				got = await DownloadAsync(
 					version.id ?? 0, version.file_size ?? 0, file, token, onBytes, controller, pause )
 					.ConfigureAwait( false );
-		}
-		catch( Exception e ) when( e is IOException or UnauthorizedAccessException )
-		{
+		} catch( Exception e ) when( e is IOException or UnauthorizedAccessException ) {
 			got = Result<string>.Fail( $"could not write a temporary file: {e.Message}" );
-		}
-		catch
-		{
+		} catch {
 			AtomicFileStore.TryDelete( temp );
 			throw;
 		}
@@ -187,18 +173,14 @@ public static class ContentTransfer
 	internal static bool TryDecodeBase64Bytes( JsonElement element, out byte[]? bytes, out string? error )
 	{
 		byte[]? scratch = null;
-		try
-		{
-			if( !TryDecodeBase64Json( element, ref scratch, out byte[]? raw, out int length, out error ) )
-			{
+		try {
+			if( !TryDecodeBase64Json( element, ref scratch, out byte[]? raw, out int length, out error ) ) {
 				bytes = null;
 				return false;
 			}
 			bytes = raw is not null && ReferenceEquals( raw, scratch ) ? raw[ ..length ] : raw;
 			return true;
-		}
-		finally
-		{
+		} finally {
 			if( scratch is not null )
 				ArrayPool<byte>.Shared.Return( scratch );
 		}
@@ -212,33 +194,28 @@ public static class ContentTransfer
 		error = null;
 		if( element.ValueKind is JsonValueKind.Null or JsonValueKind.False )
 			return true;
-		if( element.ValueKind != JsonValueKind.String )
-		{
+		if( element.ValueKind != JsonValueKind.String ) {
 			error = NotBase64Error;
 			return false;
 		}
-		if( element.TryGetBytesFromBase64( out byte[]? direct ) )
-		{
+		if( element.TryGetBytesFromBase64( out byte[]? direct ) ) {
 			bytes = direct;
 			length = direct.Length;
 			return true;
 		}
 
 		string b64 = element.GetString() ?? "";
-		if( b64.Length == 0 )
-		{
+		if( b64.Length == 0 ) {
 			bytes = [];
 			return true;
 		}
 		int maxDecoded = ( ( b64.Length * 3 ) >> 2 ) + 4;
-		if( scratch is null || scratch.Length < maxDecoded )
-		{
+		if( scratch is null || scratch.Length < maxDecoded ) {
 			if( scratch is not null )
 				ArrayPool<byte>.Shared.Return( scratch );
 			scratch = ArrayPool<byte>.Shared.Rent( Math.Max( maxDecoded, 4096 ) );
 		}
-		if( !Convert.TryFromBase64String( b64, scratch, out length ) )
-		{
+		if( !Convert.TryFromBase64String( b64, scratch, out length ) ) {
 			error = NotBase64Error;
 			return false;
 		}
@@ -250,10 +227,10 @@ public static class ContentTransfer
 		JsonElement root, ref byte[]? scratch )
 	{
 		if( root.ValueKind != JsonValueKind.Object || !root.TryGetProperty( "data", out JsonElement dataElem ) )
-			return Result<(byte[]?, int, string?)>.Success( ( null, 0, null ) );
+			return Result<(byte[]?, int, string?)>.Success( (null, 0, null) );
 		return TryDecodeBase64Json( dataElem, ref scratch, out byte[]? bytes, out int written, out string? error )
-			? Result<(byte[]?, int, string?)>.Success( ( bytes, written, null ) )
-			: Result<(byte[]?, int, string?)>.Success( ( null, 0, error ) );
+			? Result<(byte[]?, int, string?)>.Success( (bytes, written, null) )
+			: Result<(byte[]?, int, string?)>.Success( (null, 0, error) );
 	}
 
 	private static async Task<Result<bool>> SendChunksAsync(
@@ -262,13 +239,11 @@ public static class ContentTransfer
 	{
 		int bufferSize = (int)Math.Min( chunk, Math.Max( size, 1 ) );
 		byte[] buffer = ArrayPool<byte>.Shared.Rent( bufferSize );
-		try
-		{
+		try {
 			long offset = 0;
 			int failures = 0;
 			string? lastError = null;
-			while( offset < size )
-			{
+			while( offset < size ) {
 				await OperationPauseController.WaitIfPausedAsync( pause, token ).ConfigureAwait( false );
 				token.ThrowIfCancellationRequested();
 				if( failures >= MaxAttempts )
@@ -282,15 +257,13 @@ public static class ContentTransfer
 				if( read < wanted )
 					return Result<bool>.Fail( "the file got shorter while it was being sent" );
 
-				Result<int> reply = await OdooRpc.ExecuteAsync<int>(
+				Result<long> reply = await OdooRpc.ExecuteAsync<long>(
 					UploadModel, "upload_chunk", [ id, offset, new ReadOnlyMemory<byte>( buffer, 0, read ) ],
 					TimeoutMs( read, failures + 1 ), token, retryTransient: false ).ConfigureAwait( false );
-				if( !reply.Ok )
-				{
+				if( !reply.Ok ) {
 					failures++;
 					lastError = reply.Error;
-					if( failures < MaxAttempts )
-					{
+					if( failures < MaxAttempts ) {
 						int delayMs = RetryDelayBaseMs > 0 ? ( failures == 1 ? RetryDelayBaseMs : RetryDelayBaseMs * 3 ) : 0;
 						if( delayMs > 0 )
 							await Task.Delay( delayMs, token ).ConfigureAwait( false );
@@ -299,8 +272,7 @@ public static class ContentTransfer
 				}
 				if( reply.Value > offset )
 					failures = 0;
-				else
-				{
+				else {
 					failures++;
 					lastError = $"the server is at byte {reply.Value}";
 				}
@@ -310,9 +282,7 @@ public static class ContentTransfer
 				offset = next;
 			}
 			return Result<bool>.Success( true );
-		}
-		finally
-		{
+		} finally {
 			ArrayPool<byte>.Shared.Return( buffer );
 		}
 	}

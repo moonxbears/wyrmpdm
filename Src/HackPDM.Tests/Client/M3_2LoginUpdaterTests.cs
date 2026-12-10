@@ -14,8 +14,7 @@ public sealed class M3_2LoginUpdaterTests
 		BasicStatusMessage? firstEvictedTarget = null;
 		StatusMessage[] cycle = [ StatusMessage.ERROR, StatusMessage.WARNING, StatusMessage.INFO ];
 
-		for( int i = 0; i < 250; i++ )
-		{
+		for( int i = 0; i < 250; i++ ) {
 			BasicStatusMessage entry = new()
 				{ Status = cycle[ i % 3 ], Category = ProfileStatusCategory.Login, Message = $"msg-{i}" };
 			firstEvictedTarget ??= entry;
@@ -84,15 +83,12 @@ public sealed class M3_2LoginUpdaterTests
 			Version.Parse( currentVersion ), requirement, latestVersion,
 			downloadUrl, rawSha256, isMandatory, out string? reason );
 
-		if( expectedVersion is not null )
-		{
+		if( expectedVersion is not null ) {
 			Assert.Null( reason );
 			Assert.NotNull( info );
 			Assert.Equal( isMandatory, info.IsMandatory );
 			Assert.Equal( expectedVersion, info.Version );
-		}
-		else
-		{
+		} else {
 			Assert.Null( info );
 			if( expectReason )
 				Assert.NotNull( reason );
@@ -152,9 +148,8 @@ public sealed class M3_2LoginUpdaterTests
 
 		UpdateInfo? liteInfo = UpdateRules.ResolveServerUpdateInfo(
 			new Version( 1, 1, 0 ), requiredRequirement: null,
-			latestVersion: null, downloadUrl: null, rawSha256: null,
 			clientReleasesJson: manifestJson, isMandatory: false, out string? liteReason,
-			edition: "lite", runtimeIdentifier: "linux-x64", allowLegacyScalarFallback: false, isWindows: false );
+			edition: "lite", runtimeIdentifier: "linux-x64" );
 
 		Assert.Null( liteReason );
 		Assert.NotNull( liteInfo );
@@ -163,9 +158,8 @@ public sealed class M3_2LoginUpdaterTests
 
 		UpdateInfo? fullInfo = UpdateRules.ResolveServerUpdateInfo(
 			new Version( 1, 1, 0 ), ">=1.0.0",
-			latestVersion: null, downloadUrl: null, rawSha256: null,
 			clientReleasesJson: manifestJson, isMandatory: true, out string? fullReason,
-			edition: "full", runtimeIdentifier: "win-x64", allowLegacyScalarFallback: false, isWindows: true );
+			edition: "full", runtimeIdentifier: "win-x64" );
 
 		Assert.Null( fullReason );
 		Assert.NotNull( fullInfo );
@@ -175,7 +169,7 @@ public sealed class M3_2LoginUpdaterTests
 	}
 
 	[Fact]
-	public void ResolveServerUpdateInfo_DoesNotFallBackToLegacyScalars_WhenManifestAlreadyShowsEditionUpToDate()
+	public void ResolveServerUpdateInfo_ReturnsNull_WhenManifestMissingOrEditionAlreadyUpToDate()
 	{
 		const string manifestJson = $$"""
 			{
@@ -201,19 +195,26 @@ public sealed class M3_2LoginUpdaterTests
 		UpdateInfo? info = UpdateRules.ResolveServerUpdateInfo(
 			new Version( 1, 2, 0 ),
 			requiredRequirement: ">=1.0.0",
-			latestVersion: "1.3.0",
-			downloadUrl: "https://example.com/HackPDM-Lite-1.3.0-win-x64-setup.exe",
-			rawSha256: ValidSha,
 			clientReleasesJson: manifestJson,
 			isMandatory: false,
 			out string? rejectionReason,
 			edition: "full",
-			runtimeIdentifier: "win-x64",
-			allowLegacyScalarFallback: true,
-			isWindows: true );
+			runtimeIdentifier: "win-x64" );
 
 		Assert.Null( rejectionReason );
 		Assert.Null( info );
+
+		UpdateInfo? missingManifest = UpdateRules.ResolveServerUpdateInfo(
+			new Version( 1, 0, 0 ),
+			requiredRequirement: ">=1.0.0",
+			clientReleasesJson: null,
+			isMandatory: true,
+			out string? missingReason,
+			edition: "lite",
+			runtimeIdentifier: "win-x64" );
+
+		Assert.Null( missingReason );
+		Assert.Null( missingManifest );
 	}
 
 	[Theory]
@@ -357,9 +358,8 @@ public sealed class M3_2LoginUpdaterTests
 
 		UpdateInfo? info = UpdateRules.ResolveServerUpdateInfo(
 			new Version( 1, 1, 0 ), requiredRequirement: null,
-			latestVersion: null, downloadUrl: null, rawSha256: null,
 			clientReleasesJson: manifestJson, isMandatory: false, out string? rejectionReason,
-			edition: "lite", runtimeIdentifier: "linux-x64", allowLegacyScalarFallback: false, isWindows: false );
+			edition: "lite", runtimeIdentifier: "linux-x64" );
 
 		Assert.Null( rejectionReason );
 		Assert.NotNull( info );

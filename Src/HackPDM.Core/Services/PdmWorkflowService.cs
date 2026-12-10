@@ -11,89 +11,93 @@ using HackPDM.Core.Primitives;
 
 namespace HackPDM.Core.Services;
 
-public sealed record VersionDownloadPlan( HpVersion Version, bool IsLatest, IReadOnlyList<int> VersionIds );
-
-public sealed record CheckoutPlan(
-	IReadOnlyList<int> SelectedEntryIds,
-	IReadOnlyList<int> DependencyEntryIds,
-	IReadOnlyList<string> ModifiedLocalPaths );
-
 /// <summary>
-/// Canonical sealed implementation of <see cref="HackPDM.Core.Application.IPdmWorkflowService"/>
-/// plus legacy workflow helpers retained during Phase-1 test migration.
+/// Canonical sealed implementation of <see cref="HackPDM.Core.Application.IPdmWorkflowService"/>.
 /// </summary>
-public sealed class PdmWorkflowService(
-	IOperationReporter? reporter = null,
-	ILocalFileWatcher? localFiles = null,
-	OpDownloadResume? resumeStore = null,
-	IPdmOperationLock? operationLock = null,
-	IPdmSessionContext? sessionContext = null,
-	PdmEventStream? eventStream = null ) : IPdmWorkflowService
+public sealed class PdmWorkflowService : IPdmWorkflowService
 {
-	private readonly IOperationReporter _reporter = reporter ?? NullOperationReporter.Instance;
-	private readonly OpDownloadResume _resumeStore = resumeStore ?? OpDownloadResume.Default;
-	private readonly IPdmOperationLock _operationLock = operationLock ?? sessionContext?.OperationLock ?? new PdmOperationLock();
+	private sealed record ResolvedCheckoutPlan(
+		IReadOnlyList<int> SelectedEntryIds,
+		IReadOnlyList<int> DependencyEntryIds,
+		IReadOnlyList<string> ModifiedLocalPaths );
+
+	private readonly IOperationReporter _reporter;
+	private readonly ILocalFileWatcher? _localFiles;
+	private readonly OpDownloadResume _resumeStore;
+	private readonly IPdmOperationLock _operationLock;
+	private readonly IPdmSessionContext? _sessionContext;
+	private readonly PdmEventStream? _eventStream;
 	private readonly Lock _stateGate = new();
 	private DownloadCheckpointTracker? _activeDownloadCheckpoint;
 	private bool _shutdownPreservingDownload;
 	private int _activeCommitCount;
 	private Task? _activeCommitTask;
 
+	internal PdmWorkflowService(
+		IOperationReporter? reporter = null,
+		ILocalFileWatcher? localFiles = null,
+		OpDownloadResume? resumeStore = null,
+		IPdmOperationLock? operationLock = null,
+		IPdmSessionContext? sessionContext = null,
+		PdmEventStream? eventStream = null )
+	{
+		this._reporter = reporter ?? NullOperationReporter.Instance;
+		this._localFiles = localFiles;
+		this._resumeStore = resumeStore ?? OpDownloadResume.Default;
+		this._operationLock = operationLock ?? sessionContext?.OperationLock ?? new PdmOperationLock();
+		this._sessionContext = sessionContext;
+		this._eventStream = eventStream;
+	}
+
+	public static PdmWorkflowService Create(
+		IOperationReporter? reporter = null,
+		ILocalFileWatcher? localFiles = null,
+		IPdmOperationLock? operationLock = null,
+		IPdmSessionContext? sessionContext = null,
+		PdmEventStream? eventStream = null )
+	{
+		return new PdmWorkflowService(
+			reporter,
+			localFiles,
+			OpDownloadResume.Default,
+			operationLock,
+			sessionContext,
+			eventStream );
+	}
+
 	public event Action? ResumableDownloadChanged;
 
-	public IPdmOperationLock OperationLock => _operationLock;
-	public bool HasActiveCommit => Volatile.Read( ref _activeCommitCount ) > 0;
-
-	public static DownloadResumeState? GetStoredResumableDownload( OpDownloadResume? store = null )
-		=> OpDownloadResume.GetStoredForCurrentAccount( store );
-
-	public DownloadResumeState? GetResumableDownload() => GetStoredResumableDownload( _resumeStore );
-
-	public void ClearResumableDownload()
-	{
-		using IDisposable operationLease = _operationLock.AcquireOrThrow( "Clear Saved Download" );
-		DownloadCheckpointTracker? active;
-		lock( _stateGate )
-			active = _activeDownloadCheckpoint;
-		active?.Clear();
-		_resumeStore.Clear();
-		ResumableDownloadChanged?.Invoke();
-		eventStream?.Publish( PdmDomainEventKind.ResumableDownloadChanged );
-	}
+	public IPdmOperationLock OperationLock => this._operationLock;
+	public bool HasActiveCommit => Volatile.Read( ref this._activeCommitCount ) > 0;
 
 	public bool PrepareForShutdown()
 	{
 		bool persist = HackDefaults.Instance?.PersistDownloadResume ?? true;
 		DownloadCheckpointTracker? active;
-		lock( _stateGate )
-		{
-			active = _activeDownloadCheckpoint;
+		lock( this._stateGate ) {
+			active = this._activeDownloadCheckpoint;
 			if( active is not null && persist )
-				_shutdownPreservingDownload = true;
+				this._shutdownPreservingDownload = true;
 		}
-		if( active is not null )
-		{
+		if( active is not null ) {
 			if( persist )
 				active.FlushSync();
 			else
 				active.Clear();
 		}
-		return HasActiveCommit;
+		return this.HasActiveCommit;
 	}
 
 	public async Task WaitActiveCommitCleanupAsync( TimeSpan timeout )
 	{
 		Task? task;
-		lock( _stateGate )
-			task = _activeCommitTask;
+		lock( this._stateGate )
+			task = this._activeCommitTask;
 		if( task is null || task.IsCompleted )
 			return;
-		try
-		{
+		try {
 			await task.WaitAsync( timeout ).ConfigureAwait( false );
-		}
-		catch
-		{
+		} catch {
 		}
 	}
 
@@ -107,8 +111,7 @@ public sealed class PdmWorkflowService(
 		ArgumentNullException.ThrowIfNull( command );
 		ct.ThrowIfCancellationRequested();
 
-		try
-		{
+		try {
 			OdooDefaults odoo = OdooDefaults.Instance;
 			if( !string.IsNullOrWhiteSpace( command.OdooUrl ) )
 				odoo.OdooUrl = command.OdooUrl.Trim();
@@ -130,17 +133,16 @@ public sealed class PdmWorkflowService(
 			await odoo.InitializeAsync( stringProgress, ct ).ConfigureAwait( false );
 
 			string? mismatch = null;
-			if( command.VerifyClientVersion )
-			{
+			if( command.VerifyClientVersion ) {
 				string? req = odoo.Lookups.HpSettings?.FirstOrDefault( s => s.name == PdmConstants.ClientVersionKey )?.char_value;
 				VersionCheckResult verCheck = ClientUpdate.CheckVersion( ClientUpdate.Current, req );
 				if( !verCheck.IsAllowed )
 					mismatch = verCheck.Reason;
 			}
 
-			bool isAdmin = await IsCurrentUserPdmAdminAsync( ct ).ConfigureAwait( false );
-			( sessionContext as DefaultPdmSessionContext )?.NotifyChanged();
-			eventStream?.Publish( PdmDomainEventKind.SessionStateChanged, message: odoo.OdooUser );
+			bool isAdmin = await IsCurrentUserPdmAdminInternalAsync( ct ).ConfigureAwait( false );
+			( this._sessionContext as DefaultPdmSessionContext )?.NotifyChanged();
+			this._eventStream?.Publish( PdmDomainEventKind.SessionStateChanged, message: odoo.OdooUser );
 
 			return PdmResult<SessionStatusDto>.Success( new SessionStatusDto(
 				IsAuthenticated: odoo.OdooId > 0,
@@ -156,13 +158,9 @@ public sealed class PdmWorkflowService(
 				VersionMismatchMessage: mismatch,
 				IsPdmAdmin: isAdmin,
 				CredentialStoreDegraded: CrossPlatformCredentialManager.IsDegraded ) );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<SessionStatusDto>.Failure( PdmErrorCode.Cancelled, "Sign-in cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<SessionStatusDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -173,8 +171,8 @@ public sealed class PdmWorkflowService(
 		OdooDefaults odoo = OdooDefaults.Instance;
 		odoo.OdooId = 0;
 		odoo.Lookups = OdooLookupCache.Empty;
-		( sessionContext as DefaultPdmSessionContext )?.NotifyChanged();
-		eventStream?.Publish( PdmDomainEventKind.SessionStateChanged );
+		( this._sessionContext as DefaultPdmSessionContext )?.NotifyChanged();
+		this._eventStream?.Publish( PdmDomainEventKind.SessionStateChanged );
 		return Task.FromResult( PdmResult.Success() );
 	}
 
@@ -183,8 +181,7 @@ public sealed class PdmWorkflowService(
 	{
 		ArgumentNullException.ThrowIfNull( request );
 		ct.ThrowIfCancellationRequested();
-		try
-		{
+		try {
 			IReadOnlyList<int> seedIds = await ResolveTargetEntryIdsAsync(
 				request.EntryIds, request.DirectoryId, request.Recursive, withDeleted: false, ct ).ConfigureAwait( false );
 			IReadOnlyList<int> expanded = seedIds.Count == 0
@@ -200,20 +197,16 @@ public sealed class PdmWorkflowService(
 			List<string> modifiedLocalPaths = [];
 			List<string> blockedPaths = [];
 			long estimatedBytes = 0;
-			foreach( HpVersion v in versions )
-			{
+			foreach( HpVersion v in versions ) {
 				if( v.id is int vid and > 0 )
 					versionIds.Add( vid );
 				if( v.file_size is > 0 and int sz )
 					estimatedBytes += sz;
 				string? localPath = VersionFileService.ResolveVersionLocalPath( v );
-				if( localPath is null )
-				{
+				if( localPath is null ) {
 					if( v.windows_complete_name is { Length: > 0 } wcn )
 						blockedPaths.Add( wcn );
-				}
-				else if( !request.OverwriteLocalModified && File.Exists( localPath ) )
-				{
+				} else if( !request.OverwriteLocalModified && File.Exists( localPath ) ) {
 					string? expected = VersionFileService.ExpectedChecksum( v );
 					if( expected is not null && !Checksums.Matches( localPath, expected ) )
 						modifiedLocalPaths.Add( localPath );
@@ -232,13 +225,9 @@ public sealed class PdmWorkflowService(
 				ModifiedLocalPaths: modifiedLocalPaths,
 				BlockedPaths: blockedPaths,
 				EstimatedBytes: estimatedBytes ) );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<GetLatestPlanDto>.Failure( PdmErrorCode.Cancelled, "Planning cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<GetLatestPlanDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -251,8 +240,7 @@ public sealed class PdmWorkflowService(
 	{
 		ArgumentNullException.ThrowIfNull( command );
 		ct.ThrowIfCancellationRequested();
-		try
-		{
+		try {
 			PdmError? digestError = await VerifyPlanDigestAsync(
 				"pdm.execute_get_latest",
 				command.ExpectedPlanDigest,
@@ -268,10 +256,12 @@ public sealed class PdmWorkflowService(
 			if( digestError is not null )
 				return PdmResult<DownloadOutcomeDto>.Failure( digestError );
 
-			IReadOnlyList<int> seedIds = await ResolveTargetEntryIdsAsync(
+			IReadOnlyList<int> seedIds = await this.ResolveTargetEntryIdsAsync(
 				command.EntryIds, command.DirectoryId, command.Recursive, withDeleted: false, ct ).ConfigureAwait( false );
-			if( seedIds.Count == 0 )
+			if( seedIds.Count == 0 ) {
+				this._operationLock.ThrowIfLockedByOther( "Get Latest" );
 				return PdmResult<DownloadOutcomeDto>.Success( new DownloadOutcomeDto( 0, 0, 0, 0, false, [] ) );
+			}
 
 			IOperationReporter opReporter = CreateReporter( "pdm.execute_get_latest", "Get Latest", progress, pause );
 			OpRunResult<OpDownloadOutcome> res = await RunDownloadOpWithReporterAsync(
@@ -282,17 +272,11 @@ public sealed class PdmWorkflowService(
 				pause, ct, overwriteLocalModified: command.OverwriteLocalModified ).ConfigureAwait( false );
 
 			return BuildDownloadResult( res, "Get Latest did not complete cleanly." );
-		}
-		catch( PdmOperationInProgressException ex )
-		{
+		} catch( PdmOperationInProgressException ex ) {
 			return PdmResult<DownloadOutcomeDto>.Failure( PdmErrorCode.OperationInProgress, ex.Message );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<DownloadOutcomeDto>.Failure( PdmErrorCode.Cancelled, "Operation cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<DownloadOutcomeDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -302,14 +286,13 @@ public sealed class PdmWorkflowService(
 	{
 		ArgumentNullException.ThrowIfNull( request );
 		ct.ThrowIfCancellationRequested();
-		try
-		{
+		try {
 			IReadOnlyList<int> seedIds = await ResolveTargetEntryIdsAsync(
 				request.EntryIds, request.DirectoryId, request.Recursive, withDeleted: false, ct ).ConfigureAwait( false );
 			if( seedIds.Count == 0 )
 				return PdmResult<CheckoutPlanDto>.Success( new CheckoutPlanDto( PdmPlanDigest.Compute( "checkout" ), [], [], [], [], [] ) );
 
-			CheckoutPlan legacy = await PlanCheckoutAsync( seedIds, checkout: true, request.IncludeDependencies, ct ).ConfigureAwait( false );
+			ResolvedCheckoutPlan legacy = await this.ComputeCheckoutPlanAsync( seedIds, checkout: true, request.IncludeDependencies, forceOtherMachine: false, ct ).ConfigureAwait( false );
 			int me = OdooDefaults.Instance.OdooId;
 			int? myNodeId = OdooDefaults.Instance.Lookups.MyNode?.id;
 			int[] combined = [ .. legacy.SelectedEntryIds, .. legacy.DependencyEntryIds ];
@@ -330,13 +313,9 @@ public sealed class PdmWorkflowService(
 				legacy.DependencyEntryIds,
 				checkedOutOther,
 				legacy.ModifiedLocalPaths ) );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<CheckoutPlanDto>.Failure( PdmErrorCode.Cancelled, "Planning cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<CheckoutPlanDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -349,8 +328,7 @@ public sealed class PdmWorkflowService(
 	{
 		ArgumentNullException.ThrowIfNull( command );
 		ct.ThrowIfCancellationRequested();
-		try
-		{
+		try {
 			PdmError? digestError = await VerifyPlanDigestAsync(
 				"pdm.execute_checkout",
 				command.ExpectedPlanDigest,
@@ -366,25 +344,25 @@ public sealed class PdmWorkflowService(
 			if( digestError is not null )
 				return PdmResult<CheckoutOutcomeDto>.Failure( digestError );
 
-			IReadOnlyList<int> seedIds = await ResolveTargetEntryIdsAsync(
+			IReadOnlyList<int> seedIds = await this.ResolveTargetEntryIdsAsync(
 				command.EntryIds, command.DirectoryId, command.Recursive, withDeleted: false, ct ).ConfigureAwait( false );
-			if( seedIds.Count == 0 )
+			if( seedIds.Count == 0 ) {
+				this._operationLock.ThrowIfLockedByOther( "Checkout" );
 				return PdmResult<CheckoutOutcomeDto>.Success( new CheckoutOutcomeDto( [], 0, 0, 0 ) );
+			}
 
-			using IDisposable operationLease = _operationLock.AcquireOrThrow( "Checkout" );
+			using IDisposable operationLease = this._operationLock.AcquireOrThrow( "Checkout" );
 			IReadOnlyList<int>? expanded = null;
 			int downloadedCount = 0;
 			int downloadSkippedCount = 0;
-			if( command.DownloadLatestFirst )
-			{
+			if( command.DownloadLatestFirst ) {
 				IOperationReporter dlReporter = CreateReporter( "pdm.execute_checkout", "Checkout & Get Latest", progress, pause );
 				OpRunResult<OpDownloadOutcome> dl = await RunDownloadOpWithReporterAsync(
 					dlReporter, "Checkout", "Get Latest", DownloadResumeKind.CheckoutLatest, "Checkout & Get Latest",
 					seedIds, seedIds, null, true,
 					( ctx, getCheckpoint ) => OpDownload.RunLatestDetailedAsync( seedIds, null, "Get Latest", getCheckpoint, ctx ),
 					pause, ct ).ConfigureAwait( false );
-				if( !dl.Completed || dl.Value is not { Succeeded: true } dlOutcome )
-				{
+				if( !dl.Completed || dl.Value is not { Succeeded: true } dlOutcome ) {
 					IReadOnlyList<PdmItemError>? dlErrors = dl.Value?.ItemErrors is { Count: > 0 } errs ? errs : null;
 					return PdmResult<CheckoutOutcomeDto>.Failure(
 						new PdmError( PdmErrorCode.PartialFailure, "Pre-checkout download failed.", ItemErrors: dlErrors ) );
@@ -399,7 +377,7 @@ public sealed class PdmWorkflowService(
 				ctx => OpCheckout.RunCheckoutDetailedAsync(
 					seedIds, command.IncludeDependencies,
 					command.IncludeDependencies ? expanded : seedIds, "Checkout Files", ctx ),
-				new OpContext( coReporter, coReporter.Log, localFiles, _operationLock, pause ),
+				new OpContext( coReporter, coReporter.Log, this._localFiles, this._operationLock, pause ),
 				new OpRunOptions( "Checkout", "Checkout Files", SuspendWatcher: true ),
 				ct ).ConfigureAwait( false );
 
@@ -422,17 +400,11 @@ public sealed class PdmWorkflowService(
 			return coOutcome.CheckedOutEntryIds.Count > 0
 				? PdmResult<CheckoutOutcomeDto>.Partial( dto, new PdmError( PdmErrorCode.PartialFailure, "Some entries could not be checked out.", ItemErrors: itemErrors ) )
 				: PdmResult<CheckoutOutcomeDto>.Failure( new PdmError( PdmErrorCode.Conflict, itemErrors?[ 0 ].Message ?? "Checkout failed.", ItemErrors: itemErrors ) );
-		}
-		catch( PdmOperationInProgressException ex )
-		{
+		} catch( PdmOperationInProgressException ex ) {
 			return PdmResult<CheckoutOutcomeDto>.Failure( PdmErrorCode.OperationInProgress, ex.Message );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<CheckoutOutcomeDto>.Failure( PdmErrorCode.Cancelled, "Operation cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<CheckoutOutcomeDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -442,21 +414,16 @@ public sealed class PdmWorkflowService(
 	{
 		ArgumentNullException.ThrowIfNull( request );
 		ct.ThrowIfCancellationRequested();
-		try
-		{
-			CheckoutPlan legacy = await PlanCheckoutAsync(
+		try {
+			ResolvedCheckoutPlan legacy = await this.ComputeCheckoutPlanAsync(
 				request.EntryIds, checkout: false, request.IncludeDependencies, request.ForceOtherMachine, ct ).ConfigureAwait( false );
 			string[] digestMarkers = [ .. legacy.ModifiedLocalPaths, request.ForceOtherMachine ? "force_other_machine=1" : "force_other_machine=0" ];
 			string digest = PdmPlanDigest.Compute( "uncheckout", legacy.SelectedEntryIds, legacy.DependencyEntryIds, digestMarkers );
 			return PdmResult<UnCheckoutPlanDto>.Success( new UnCheckoutPlanDto(
 				digest, legacy.SelectedEntryIds, legacy.DependencyEntryIds, legacy.ModifiedLocalPaths ) );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<UnCheckoutPlanDto>.Failure( PdmErrorCode.Cancelled, "Planning cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<UnCheckoutPlanDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -468,8 +435,7 @@ public sealed class PdmWorkflowService(
 	{
 		ArgumentNullException.ThrowIfNull( command );
 		ct.ThrowIfCancellationRequested();
-		try
-		{
+		try {
 			PdmError? digestError = await VerifyPlanDigestAsync(
 				"pdm.execute_uncheckout",
 				command.ExpectedPlanDigest,
@@ -485,15 +451,17 @@ public sealed class PdmWorkflowService(
 			if( digestError is not null )
 				return PdmResult<UnCheckoutOutcomeDto>.Failure( digestError );
 
-			if( command.EntryIds.Count == 0 )
+			if( command.EntryIds.Count == 0 ) {
+				this._operationLock.ThrowIfLockedByOther( "Undo Checkout" );
 				return PdmResult<UnCheckoutOutcomeDto>.Success( new UnCheckoutOutcomeDto( [], 0, 0 ) );
+			}
 
-			IOperationReporter opReporter = CreateReporter( "pdm.execute_uncheckout", "Undo Checkout", progress );
+			IOperationReporter opReporter = this.CreateReporter( "pdm.execute_uncheckout", "Undo Checkout", progress );
 			OpRunResult<OpUnCheckoutOutcome> res = await OpRunner.RunFuncAsync(
 				ctx => OpCheckout.RunUnCheckoutDetailedAsync(
 					command.EntryIds, command.IncludeDependencies, command.RevertLocalChanges, command.ForceOtherMachine,
 					preExpandedIds: null, "UnCheckout Files", ctx ),
-				new OpContext( opReporter, opReporter.Log, localFiles, _operationLock ),
+				new OpContext( opReporter, opReporter.Log, this._localFiles, this._operationLock ),
 				new OpRunOptions( "Undo Checkout", "UnCheckout Files", SuspendWatcher: true ),
 				ct ).ConfigureAwait( false );
 
@@ -516,17 +484,11 @@ public sealed class PdmWorkflowService(
 			return unco.ReleasedEntryIds.Count > 0
 				? PdmResult<UnCheckoutOutcomeDto>.Partial( dto, new PdmError( PdmErrorCode.PartialFailure, "Some checkouts could not be released.", ItemErrors: itemErrors ) )
 				: PdmResult<UnCheckoutOutcomeDto>.Failure( new PdmError( itemErrors?[ 0 ].Code ?? PdmErrorCode.Conflict, itemErrors?[ 0 ].Message ?? "Undo checkout failed.", ItemErrors: itemErrors ) );
-		}
-		catch( PdmOperationInProgressException ex )
-		{
+		} catch( PdmOperationInProgressException ex ) {
 			return PdmResult<UnCheckoutOutcomeDto>.Failure( PdmErrorCode.OperationInProgress, ex.Message );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<UnCheckoutOutcomeDto>.Failure( PdmErrorCode.Cancelled, "Operation cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<UnCheckoutOutcomeDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -537,8 +499,7 @@ public sealed class PdmWorkflowService(
 		ArgumentNullException.ThrowIfNull( request );
 		ct.ThrowIfCancellationRequested();
 		_ = progress;
-		try
-		{
+		try {
 			(List<HackFile> files, List<BrokenDependency> broken, List<string> rejected) = await ResolveCommitCandidatesAsync(
 				request.LocalPaths, request.EntryIds, request.DirectoryId, request.Recursive, ct ).ConfigureAwait( false );
 			string[] localPaths = [ .. files.Select( static f => f.FullPath ?? f.Name ?? "" ).Where( static s => s.Length > 0 ) ];
@@ -548,13 +509,9 @@ public sealed class PdmWorkflowService(
 			string digest = PdmPlanDigest.Compute( "commit", entryIds, null, localPaths );
 			return PdmResult<CommitPlanDto>.Success( new CommitPlanDto(
 				digest, localPaths, entryIds, brokenPaths, rejected, estimatedBytes ) );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<CommitPlanDto>.Failure( PdmErrorCode.Cancelled, "Planning cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<CommitPlanDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -567,8 +524,7 @@ public sealed class PdmWorkflowService(
 	{
 		ArgumentNullException.ThrowIfNull( command );
 		ct.ThrowIfCancellationRequested();
-		try
-		{
+		try {
 			PdmError? digestError = await VerifyPlanDigestAsync(
 				"pdm.execute_commit",
 				command.ExpectedPlanDigest,
@@ -586,8 +542,7 @@ public sealed class PdmWorkflowService(
 
 			(List<HackFile> files, List<BrokenDependency> broken, List<string> _) = await ResolveCommitCandidatesAsync(
 				command.LocalPaths, command.EntryIds, command.DirectoryId, command.Recursive, ct ).ConfigureAwait( false );
-			if( broken.Count > 0 && !command.SkipBrokenDependencies )
-			{
+			if( broken.Count > 0 && !command.SkipBrokenDependencies ) {
 				List<PdmItemError> brokenErrors = [ .. broken.Select( static b =>
 					new PdmItemError( b.FullPath ?? "", PdmErrorCode.ValidationFailed, $"Broken dependency: {b.Reason}", b.FullPath ) ) ];
 				return PdmResult<CommitOutcomeDto>.Failure( new PdmError(
@@ -595,22 +550,25 @@ public sealed class PdmWorkflowService(
 					"Commit aborted because one or more SolidWorks dependencies could not be resolved.",
 					ItemErrors: brokenErrors ) );
 			}
-			if( files.Count == 0 )
+			if( files.Count == 0 ) {
+				this._operationLock.ThrowIfLockedByOther( "Commit" );
 				return PdmResult<CommitOutcomeDto>.Success( new CommitOutcomeDto( 0, 0, 0, 0, 0, [] ) );
+			}
 
 			string[] resolvedPaths = [ .. files
 				.Select( static f => f.FullPath ?? "" )
 				.Where( static s => s.Length > 0 )
 				.Distinct( PwaPaths.PathComparer ) ];
-			if( resolvedPaths.Length == 0 )
+			if( resolvedPaths.Length == 0 ) {
+				this._operationLock.ThrowIfLockedByOther( "Commit" );
 				return PdmResult<CommitOutcomeDto>.Success( new CommitOutcomeDto( 0, 0, 0, 0, 0, [] ) );
+			}
 
-			IOperationReporter opReporter = CreateReporter( "pdm.execute_commit", "Commit Files", progress, pause );
+			IOperationReporter opReporter = this.CreateReporter( "pdm.execute_commit", "Commit Files", progress, pause );
 			TaskCompletionSource commitDone = new( TaskCreationOptions.RunContinuationsAsynchronously );
-			lock( _stateGate )
-			{
-				_activeCommitCount++;
-				_activeCommitTask = commitDone.Task;
+			lock( this._stateGate ) {
+				this._activeCommitCount++;
+				this._activeCommitTask = commitDone.Task;
 			}
 
 			OpRunResult<OpCommitOutcome> res = await OpRunner.RunFuncAsync(
@@ -621,17 +579,21 @@ public sealed class PdmWorkflowService(
 					comment: command.Comment,
 					reporter: ctx.Reporter,
 					token: ctx.Token ),
-				new OpContext( opReporter, opReporter.Log, localFiles, _operationLock, pause ),
+				new OpContext( opReporter, opReporter.Log, this._localFiles, this._operationLock, pause ),
 				new OpRunOptions(
 					OperationName: "Commit", Caption: "Commit Files", CanPause: true, SuspendWatcher: true,
+					OnPauseChanged: this.MakePauseHandler(
+						"Commit paused at a safe stopping point. Click Resume to continue (commits do not persist across app restarts).",
+						"Resuming commit...",
+						targetReporter: opReporter ),
+					OnCancelledAsync: ext => ext.IsCancellationRequested ? Task.CompletedTask : opReporter.NotifyAsync( "Cancelled Commit" ),
 					FinallyAction: () =>
 					{
 						commitDone.TrySetResult();
-						lock( _stateGate )
-						{
-							_activeCommitCount--;
-							if( ReferenceEquals( _activeCommitTask, commitDone.Task ) )
-								_activeCommitTask = null;
+						lock( this._stateGate ) {
+							this._activeCommitCount--;
+							if( ReferenceEquals( this._activeCommitTask, commitDone.Task ) )
+								this._activeCommitTask = null;
 						}
 					} ),
 				ct ).ConfigureAwait( false );
@@ -663,17 +625,11 @@ public sealed class PdmWorkflowService(
 					itemErrors?[ 0 ].Code ?? PdmErrorCode.UpstreamError,
 					itemErrors?[ 0 ].Message ?? "Commit did not succeed.",
 					ItemErrors: itemErrors ) );
-		}
-		catch( PdmOperationInProgressException ex )
-		{
+		} catch( PdmOperationInProgressException ex ) {
 			return PdmResult<CommitOutcomeDto>.Failure( PdmErrorCode.OperationInProgress, ex.Message );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<CommitOutcomeDto>.Failure( PdmErrorCode.Cancelled, "Operation cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<CommitOutcomeDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -697,8 +653,7 @@ public sealed class PdmWorkflowService(
 	{
 		ArgumentNullException.ThrowIfNull( command );
 		ct.ThrowIfCancellationRequested();
-		try
-		{
+		try {
 			PdmError? digestError = await VerifyPlanDigestAsync(
 				"pdm.execute_logical_delete",
 				command.ExpectedPlanDigest,
@@ -715,13 +670,15 @@ public sealed class PdmWorkflowService(
 				return PdmResult<DeleteOutcomeDto>.Failure( digestError );
 
 			int[] targets = [ .. command.EntryIds.Where( static id => id > 0 ).Distinct() ];
-			if( targets.Length == 0 )
+			if( targets.Length == 0 ) {
+				this._operationLock.ThrowIfLockedByOther( "Delete" );
 				return PdmResult<DeleteOutcomeDto>.Success( new DeleteOutcomeDto( [], 0, IsPermanent: false ) );
+			}
 
-			IOperationReporter opReporter = CreateReporter( "pdm.execute_logical_delete", "Logically Delete Files", progress );
+			IOperationReporter opReporter = this.CreateReporter( "pdm.execute_logical_delete", "Logically Delete Files", progress );
 			OpRunResult<OpDeleteOutcome> res = await OpRunner.RunFuncAsync(
 				ctx => OpDelete.SetDeletedByIdsDetailedAsync( targets, deleted: true, ctx, command.DeleteUnmodifiedLocalFiles ),
-				new OpContext( opReporter, opReporter.Log, localFiles, _operationLock ),
+				new OpContext( opReporter, opReporter.Log, this._localFiles, this._operationLock ),
 				new OpRunOptions( "Delete", "Logically Delete Files", SuspendWatcher: command.DeleteUnmodifiedLocalFiles ),
 				ct ).ConfigureAwait( false );
 
@@ -736,17 +693,11 @@ public sealed class PdmWorkflowService(
 			return del.SucceededEntryIds.Count > 0
 				? PdmResult<DeleteOutcomeDto>.Partial( dto, new PdmError( PdmErrorCode.PartialFailure, "Some entries could not be deleted.", ItemErrors: itemErrors ) )
 				: PdmResult<DeleteOutcomeDto>.Failure( new PdmError( PdmErrorCode.UpstreamError, itemErrors?[ 0 ].Message ?? "Logical delete failed.", ItemErrors: itemErrors ) );
-		}
-		catch( PdmOperationInProgressException ex )
-		{
+		} catch( PdmOperationInProgressException ex ) {
 			return PdmResult<DeleteOutcomeDto>.Failure( PdmErrorCode.OperationInProgress, ex.Message );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<DeleteOutcomeDto>.Failure( PdmErrorCode.Cancelled, "Operation cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<DeleteOutcomeDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -756,21 +707,17 @@ public sealed class PdmWorkflowService(
 	{
 		ArgumentNullException.ThrowIfNull( request );
 		ct.ThrowIfCancellationRequested();
-		try
-		{
+		try {
 			int[] dirIds = NormalizeDirectoryIds( request.DirectoryId, request.DirectoryIds );
 			HashSet<int> targetSet = [];
-			if( request.EntryIds is { Count: > 0 } )
-			{
-				foreach( int id in request.EntryIds )
-				{
+			if( request.EntryIds is { Count: > 0 } ) {
+				foreach( int id in request.EntryIds ) {
 					if( id > 0 )
 						targetSet.Add( id );
 				}
 			}
-			foreach( int dirId in dirIds )
-			{
-				IReadOnlyList<int> dirEntries = await GetDirectoryEntryIdsAsync( dirId, request.Recursive, withDeleted: true, ct )
+			foreach( int dirId in dirIds ) {
+				IReadOnlyList<int> dirEntries = await this.GetDirectoryEntryIdsInternalAsync( dirId, request.Recursive, withDeleted: true, ct )
 					.ConfigureAwait( false );
 				targetSet.UnionWith( dirEntries );
 			}
@@ -781,13 +728,9 @@ public sealed class PdmWorkflowService(
 				request.Recursive ? [ "recursive=1" ] : null );
 			int? primaryDirId = request.DirectoryId ?? ( dirIds.Length > 0 ? dirIds[ 0 ] : null );
 			return PdmResult<RestorePlanDto>.Success( new RestorePlanDto( digest, targets, primaryDirId, request.Recursive ) );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<RestorePlanDto>.Failure( PdmErrorCode.Cancelled, "Planning cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<RestorePlanDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -799,8 +742,7 @@ public sealed class PdmWorkflowService(
 	{
 		ArgumentNullException.ThrowIfNull( command );
 		ct.ThrowIfCancellationRequested();
-		try
-		{
+		try {
 			PdmError? digestError = await VerifyPlanDigestAsync(
 				"pdm.execute_restore_deleted",
 				command.ExpectedPlanDigest,
@@ -818,10 +760,12 @@ public sealed class PdmWorkflowService(
 
 			int[] dirIds = NormalizeDirectoryIds( command.DirectoryId, command.DirectoryIds );
 			int[] entryIds = [ .. ( command.EntryIds ?? [] ).Where( static id => id > 0 ).Distinct() ];
-			if( dirIds.Length == 0 && entryIds.Length == 0 )
+			if( dirIds.Length == 0 && entryIds.Length == 0 ) {
+				this._operationLock.ThrowIfLockedByOther( "Restore" );
 				return PdmResult<RestoreOutcomeDto>.Success( new RestoreOutcomeDto( [], 0, null, [], 0 ) );
+			}
 
-			IOperationReporter opReporter = CreateReporter( "pdm.execute_restore_deleted", "Restore Deleted Files", progress );
+			IOperationReporter opReporter = this.CreateReporter( "pdm.execute_restore_deleted", "Restore Deleted Files", progress );
 			OpRunResult<OpRestoreOutcome> res = await OpRunner.RunFuncAsync(
 				async ctx =>
 				{
@@ -829,8 +773,7 @@ public sealed class PdmWorkflowService(
 					List<int> restoredDirs = [];
 					List<PdmItemError> errors = [];
 
-					if( dirIds.Length > 0 )
-					{
+					if( dirIds.Length > 0 ) {
 						OpRestoreOutcome dirOutcome = await OpDelete.RestoreDirectoriesDetailedAsync( dirIds, command.Recursive, ctx )
 							.ConfigureAwait( false );
 						restoredEntries.UnionWith( dirOutcome.RestoredEntryIds );
@@ -839,8 +782,7 @@ public sealed class PdmWorkflowService(
 					}
 
 					int[] remainingEntries = [ .. entryIds.Where( id => !restoredEntries.Contains( id ) ) ];
-					if( remainingEntries.Length > 0 )
-					{
+					if( remainingEntries.Length > 0 ) {
 						OpDeleteOutcome entryOutcome = await OpDelete.SetDeletedByIdsDetailedAsync(
 							remainingEntries, deleted: false, ctx ).ConfigureAwait( false );
 						restoredEntries.UnionWith( entryOutcome.SucceededEntryIds );
@@ -849,7 +791,7 @@ public sealed class PdmWorkflowService(
 
 					return new OpRestoreOutcome( [ .. restoredEntries ], restoredDirs, errors.Count, errors );
 				},
-				new OpContext( opReporter, opReporter.Log, localFiles, _operationLock ),
+				new OpContext( opReporter, opReporter.Log, this._localFiles, this._operationLock ),
 				new OpRunOptions( "Restore", "Logically UnDelete Files" ),
 				ct ).ConfigureAwait( false );
 
@@ -870,17 +812,11 @@ public sealed class PdmWorkflowService(
 			return ( outcome.RestoredEntryIds.Count > 0 || outcome.RestoredDirectoryIds.Count > 0 )
 				? PdmResult<RestoreOutcomeDto>.Partial( dto, new PdmError( PdmErrorCode.PartialFailure, "Some items could not be restored.", ItemErrors: itemErrors ) )
 				: PdmResult<RestoreOutcomeDto>.Failure( new PdmError( PdmErrorCode.UpstreamError, itemErrors?[ 0 ].Message ?? "Restore failed.", ItemErrors: itemErrors ) );
-		}
-		catch( PdmOperationInProgressException ex )
-		{
+		} catch( PdmOperationInProgressException ex ) {
 			return PdmResult<RestoreOutcomeDto>.Failure( PdmErrorCode.OperationInProgress, ex.Message );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<RestoreOutcomeDto>.Failure( PdmErrorCode.Cancelled, "Operation cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<RestoreOutcomeDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -890,20 +826,15 @@ public sealed class PdmWorkflowService(
 	{
 		ArgumentNullException.ThrowIfNull( request );
 		ct.ThrowIfCancellationRequested();
-		try
-		{
+		try {
 			int[] targets = [ .. request.EntryIds.Where( static id => id > 0 ).Distinct() ];
-			bool isAdmin = await IsCurrentUserPdmAdminAsync( ct ).ConfigureAwait( false );
+			bool isAdmin = await IsCurrentUserPdmAdminInternalAsync( ct ).ConfigureAwait( false );
 			string digest = PdmPlanDigest.Compute( "permanent_delete", targets );
 			return PdmResult<PermanentDeletePlanDto>.Success( new PermanentDeletePlanDto(
 				digest, targets, RequiresAdmin: true, CurrentUserIsAdmin: isAdmin ) );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<PermanentDeletePlanDto>.Failure( PdmErrorCode.Cancelled, "Planning cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<PermanentDeletePlanDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -930,15 +861,15 @@ public sealed class PdmWorkflowService(
 		if( digestError is not null )
 			return PdmResult<DeleteOutcomeDto>.Failure( digestError );
 
-		try
-		{
-			if( !await IsCurrentUserPdmAdminAsync( ct ).ConfigureAwait( false ) )
+		try {
+			this._operationLock.ThrowIfLockedByOther( "Permanent Delete" );
+			if( !await IsCurrentUserPdmAdminInternalAsync( ct ).ConfigureAwait( false ) )
 				return PdmResult<DeleteOutcomeDto>.Failure( PdmErrorCode.Forbidden, "Permanent deletion requires PDM admin privileges." );
 
-			IOperationReporter opReporter = CreateReporter( "pdm.execute_permanent_delete", "Permanently Delete Files", progress );
+			IOperationReporter opReporter = this.CreateReporter( "pdm.execute_permanent_delete", "Permanently Delete Files", progress );
 			OpRunResult<OpDeleteOutcome> res = await OpRunner.RunFuncAsync(
 				ctx => OpDelete.PermanentDeleteEntryDetailedAsync( targets, ctx.Log, ctx.Token ),
-				new OpContext( opReporter, opReporter.Log, localFiles, _operationLock ),
+				new OpContext( opReporter, opReporter.Log, this._localFiles, this._operationLock ),
 				new OpRunOptions( "Permanent Delete", "Permanently Delete Files" ),
 				ct ).ConfigureAwait( false );
 
@@ -950,17 +881,11 @@ public sealed class PdmWorkflowService(
 			return del.FailedCount == 0 && del.SucceededEntryIds.Count > 0
 				? PdmResult<DeleteOutcomeDto>.Success( new DeleteOutcomeDto( del.SucceededEntryIds, 0, IsPermanent: true ) )
 				: PdmResult<DeleteOutcomeDto>.Failure( new PdmError( PdmErrorCode.UpstreamError, itemErrors?[ 0 ].Message ?? "Permanent delete refused or failed.", ItemErrors: itemErrors ) );
-		}
-		catch( PdmOperationInProgressException ex )
-		{
+		} catch( PdmOperationInProgressException ex ) {
 			return PdmResult<DeleteOutcomeDto>.Failure( PdmErrorCode.OperationInProgress, ex.Message );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<DeleteOutcomeDto>.Failure( PdmErrorCode.Cancelled, "Operation cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<DeleteOutcomeDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -970,8 +895,7 @@ public sealed class PdmWorkflowService(
 	{
 		ArgumentNullException.ThrowIfNull( request );
 		ct.ThrowIfCancellationRequested();
-		try
-		{
+		try {
 			int[] positiveIds = [ .. request.VersionIds.Where( static id => id > 0 ).Distinct() ];
 			if( positiveIds.Length == 0 )
 				return PdmResult<VersionDownloadPlanDto>.Failure( PdmErrorCode.InvalidInput, "At least one version ID is required." );
@@ -984,15 +908,13 @@ public sealed class PdmWorkflowService(
 			List<string> targetPaths = new( versions.Length );
 			List<string> conflicts = [];
 			long estimatedBytes = 0;
-			foreach( HpVersion v in versions )
-			{
+			foreach( HpVersion v in versions ) {
 				if( v.file_size is > 0 and int sz )
 					estimatedBytes += sz;
 				string? dest = request.Target == DownloadTargetKind.TempFolder
 					? PdmPathHelpers.VersionTempFilePath( v )
 					: PwaPaths.ToAbsolute( v.windows_complete_name );
-				if( dest is not null )
-				{
+				if( dest is not null ) {
 					targetPaths.Add( dest );
 					if( File.Exists( dest ) )
 						conflicts.Add( dest );
@@ -1002,13 +924,9 @@ public sealed class PdmWorkflowService(
 			string digest = PdmPlanDigest.Compute( "version_download", positiveIds, resolvedIds, targetPaths );
 			return PdmResult<VersionDownloadPlanDto>.Success( new VersionDownloadPlanDto(
 				digest, resolvedIds, request.Target, targetPaths, conflicts, estimatedBytes ) );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<VersionDownloadPlanDto>.Failure( PdmErrorCode.Cancelled, "Planning cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<VersionDownloadPlanDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -1022,17 +940,20 @@ public sealed class PdmWorkflowService(
 		ArgumentNullException.ThrowIfNull( command );
 		ct.ThrowIfCancellationRequested();
 		int[] requestedIds = DownloadCheckpointTracker.PositiveIds( command.VersionIds );
-		if( requestedIds.Length == 0 )
+		if( requestedIds.Length == 0 ) {
+			if( this._operationLock.IsLocked && !this._operationLock.IsHeldByCurrentFlow )
+				return PdmResult<DownloadOutcomeDto>.Failure( PdmErrorCode.OperationInProgress, this._operationLock.FormatBusyMessage( "Download Versions" ) );
 			return PdmResult<DownloadOutcomeDto>.Failure( PdmErrorCode.InvalidInput, "At least one version ID is required." );
+		}
 
-		try
-		{
-			PdmError? digestError = await VerifyPlanDigestAsync(
+		try {
+			this._operationLock.ThrowIfLockedByOther( "Download Versions" );
+			PdmError? digestError = await this.VerifyPlanDigestAsync(
 				"pdm.execute_download_versions",
 				command.ExpectedPlanDigest,
 				async () =>
 				{
-					PdmResult<VersionDownloadPlanDto> check = await PlanVersionDownloadAsync(
+					PdmResult<VersionDownloadPlanDto> check = await this.PlanVersionDownloadAsync(
 						new PlanVersionDownloadRequest( requestedIds, command.Target ), ct ).ConfigureAwait( false );
 					return check.IsSuccess
 						? PdmResult<string>.Success( check.Value!.PlanDigest )
@@ -1041,23 +962,22 @@ public sealed class PdmWorkflowService(
 			if( digestError is not null )
 				return PdmResult<DownloadOutcomeDto>.Failure( digestError );
 
-			if( command.Target == DownloadTargetKind.TempFolder )
-			{
-				using IDisposable operationLease = _operationLock.AcquireOrThrow( "Download Versions" );
+			Result<IReadOnlyList<int>> deps = await OdooDependencyQueries.GetVersionListAsync( requestedIds, ct ).ConfigureAwait( false );
+			int[] resolvedIds = [ .. deps.ValueOr( [] ).Concat( requestedIds ).Distinct() ];
+
+			if( command.Target == DownloadTargetKind.TempFolder ) {
+				using IDisposable operationLease = this._operationLock.AcquireOrThrow( "Download Versions" );
 				HpVersion[] versions = await OdooVersionQueries.FetchVersionsChunkedAsync(
-					requestedIds, OpDownload.LatestVersionIncludedFields, pause: pause, token: ct ).ConfigureAwait( false );
+					resolvedIds, OpDownload.LatestVersionIncludedFields, pause: pause, token: ct ).ConfigureAwait( false );
 				int downloaded = 0;
 				int skipped = 0;
 				long totalBytes = 0;
 				List<int> failedIds = [];
 				List<PdmItemError> itemErrors = [];
-				foreach( HpVersion v in versions )
-				{
+				foreach( HpVersion v in versions ) {
 					ct.ThrowIfCancellationRequested();
-					if( v.id is not int vid || PdmPathHelpers.VersionTempFilePath( v ) is not { } destPath )
-					{
-						if( v.id is int fid )
-						{
+					if( v.id is not int vid || PdmPathHelpers.VersionTempFilePath( v ) is not { } destPath ) {
+						if( v.id is int fid ) {
 							failedIds.Add( fid );
 							itemErrors.Add( new PdmItemError(
 								fid.ToString( CultureInfo.InvariantCulture ),
@@ -1066,27 +986,21 @@ public sealed class PdmWorkflowService(
 						continue;
 					}
 					string destDir = Path.GetDirectoryName( destPath ) ?? PdmPathHelpers.VersionTempDirectory( v );
-					if( File.Exists( destPath ) )
-					{
-						if( command.ConflictResolution == FileConflictResolution.Skip )
-						{
+					if( File.Exists( destPath ) ) {
+						if( command.ConflictResolution == FileConflictResolution.Skip ) {
 							skipped++;
 							continue;
 						}
-						if( command.ConflictResolution == FileConflictResolution.Fail )
-						{
+						if( command.ConflictResolution == FileConflictResolution.Fail ) {
 							return PdmResult<DownloadOutcomeDto>.Failure( PdmErrorCode.Conflict, $"Target file already exists: {destPath}" );
 						}
 					}
 					Directory.CreateDirectory( destDir );
 					bool ok = await v.DownloadFileAsync( destDir, ct ).ConfigureAwait( false );
-					if( ok )
-					{
+					if( ok ) {
 						downloaded++;
 						totalBytes += v.file_size ?? 0;
-					}
-					else
-					{
+					} else {
 						failedIds.Add( vid );
 						itemErrors.Add( new PdmItemError(
 							vid.ToString( CultureInfo.InvariantCulture ),
@@ -1100,19 +1014,18 @@ public sealed class PdmWorkflowService(
 					: PdmResult<DownloadOutcomeDto>.Partial( outcome, new PdmError( PdmErrorCode.PartialFailure, "Some versions failed to download.", ItemErrors: errors ) );
 			}
 
-			IOperationReporter opReporter = CreateReporter( "pdm.execute_download_versions", "Download Versions", progress, pause );
-			OpRunResult<OpDownloadOutcome> res = await RunDownloadOpWithReporterAsync(
+			IOperationReporter opReporter = this.CreateReporter( "pdm.execute_download_versions", "Download Versions", progress, pause );
+			OpRunResult<OpDownloadOutcome> res = await this.RunDownloadOpWithReporterAsync(
 				opReporter, "Download Versions", "Download Versions", DownloadResumeKind.DownloadVersions, "Download Versions",
 				null, null,
-				new DownloadResumeState { TotalCount = requestedIds.Length, RemainingVersionIds = requestedIds },
+				new DownloadResumeState { TotalCount = resolvedIds.Length, RemainingVersionIds = resolvedIds },
 				true,
 				( ctx, getCheckpoint ) => OpDownload.RunVersionsDetailedAsync(
-					requestedIds, getCheckpoint, ctx, command.ConflictResolution ),
+					resolvedIds, getCheckpoint, ctx, command.ConflictResolution ),
 				pause, ct ).ConfigureAwait( false );
 
 			if( command.ConflictResolution == FileConflictResolution.Fail
-				&& res.Value?.ItemErrors.Any( static e => e.Code == PdmErrorCode.Conflict ) is true )
-			{
+				&& res.Value?.ItemErrors.Any( static e => e.Code == PdmErrorCode.Conflict ) is true ) {
 				IReadOnlyList<PdmItemError> conflictErrors = res.Value.ItemErrors;
 				return PdmResult<DownloadOutcomeDto>.Failure( new PdmError(
 					PdmErrorCode.Conflict,
@@ -1121,17 +1034,11 @@ public sealed class PdmWorkflowService(
 			}
 
 			return BuildDownloadResult( res, "Some versions failed to download." );
-		}
-		catch( PdmOperationInProgressException ex )
-		{
+		} catch( PdmOperationInProgressException ex ) {
 			return PdmResult<DownloadOutcomeDto>.Failure( PdmErrorCode.OperationInProgress, ex.Message );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<DownloadOutcomeDto>.Failure( PdmErrorCode.Cancelled, "Operation cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<DownloadOutcomeDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -1140,20 +1047,17 @@ public sealed class PdmWorkflowService(
 		UploadPreviewImageCommand command, CancellationToken ct = default )
 	{
 		ArgumentNullException.ThrowIfNull( command );
-		if( command.VersionId <= 0 )
-		{
+		if( command.VersionId <= 0 ) {
 			_operationLock.ThrowIfLockedByOther( "Upload Preview Image" );
 			return PdmResult<PreviewUploadOutcomeDto>.Failure(
 				PdmErrorCode.InvalidInput, "Select a committed file version before uploading a preview image." );
 		}
 		ct.ThrowIfCancellationRequested();
 
-		try
-		{
+		try {
 			using IDisposable operationLease = _operationLock.AcquireOrThrow( "Upload Preview Image" );
 			byte[]? bytes = command.ImageBytes;
-			if( bytes is null or { Length: 0 } && !string.IsNullOrWhiteSpace( command.LocalImagePath ) )
-			{
+			if( bytes is null or { Length: 0 } && !string.IsNullOrWhiteSpace( command.LocalImagePath ) ) {
 				if( !File.Exists( command.LocalImagePath ) )
 					return PdmResult<PreviewUploadOutcomeDto>.Failure( PdmErrorCode.NotFound, $"Preview image file not found: {command.LocalImagePath}" );
 				bytes = await File.ReadAllBytesAsync( command.LocalImagePath, ct ).ConfigureAwait( false );
@@ -1175,17 +1079,11 @@ public sealed class PdmWorkflowService(
 			return writeRes.Ok && writeRes.Value
 				? PdmResult<PreviewUploadOutcomeDto>.Success( new PreviewUploadOutcomeDto( command.VersionId, Uploaded: true, ByteLength: bytes.Length ) )
 				: PdmResult<PreviewUploadOutcomeDto>.Failure( PdmErrorCode.UpstreamError, writeRes.Error ?? "Could not upload preview image." );
-		}
-		catch( PdmOperationInProgressException ex )
-		{
+		} catch( PdmOperationInProgressException ex ) {
 			return PdmResult<PreviewUploadOutcomeDto>.Failure( PdmErrorCode.OperationInProgress, ex.Message );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<PreviewUploadOutcomeDto>.Failure( PdmErrorCode.Cancelled, "Operation cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<PreviewUploadOutcomeDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -1197,8 +1095,7 @@ public sealed class PdmWorkflowService(
 		ct.ThrowIfCancellationRequested();
 		List<string> valid = [];
 		List<string> rejected = [];
-		foreach( string raw in request.LocalPaths )
-		{
+		foreach( string raw in request.LocalPaths ) {
 			if( !string.IsNullOrWhiteSpace( raw ) && PwaPaths.IsInside( raw ) )
 				valid.Add( PwaPaths.TryFullPath( raw ) );
 			else if( !string.IsNullOrWhiteSpace( raw ) )
@@ -1213,8 +1110,7 @@ public sealed class PdmWorkflowService(
 	{
 		ArgumentNullException.ThrowIfNull( command );
 		ct.ThrowIfCancellationRequested();
-		try
-		{
+		try {
 			PdmResult<LocalDeletePlanDto> planRes = await PlanLocalDeleteAsync( new PlanLocalDeleteRequest( command.LocalPaths ), ct ).ConfigureAwait( false );
 			if( !planRes.IsSuccess )
 				return PdmResult<LocalDeleteOutcomeDto>.Failure( planRes.Error! );
@@ -1230,32 +1126,24 @@ public sealed class PdmWorkflowService(
 			if( plan.RejectedPaths.Count > 0 && plan.ValidVaultPaths.Count == 0 )
 				return PdmResult<LocalDeleteOutcomeDto>.Failure( PdmErrorCode.InvalidInput, "Refused to delete paths outside the local vault root." );
 
-			using IDisposable operationLease = _operationLock.AcquireOrThrow( "Local Delete" );
-			using IDisposable? watcherPause = localFiles?.Suspend();
+			using IDisposable operationLease = this._operationLock.AcquireOrThrow( "Local Delete" );
+			using IDisposable? watcherPause = this._localFiles?.Suspend();
 			List<string> deleted = [];
 			List<PdmItemError> itemErrors = [];
-			await Task.Run( () =>
-			{
-				foreach( string path in plan.ValidVaultPaths )
-				{
+			await Task.Run( () => {
+				foreach( string path in plan.ValidVaultPaths ) {
 					ct.ThrowIfCancellationRequested();
-					try
-					{
-						if( File.Exists( path ) )
-						{
+					try {
+						if( File.Exists( path ) ) {
 							FileOps.ClearReadOnlyIfPresent( path );
 							File.Delete( path );
 							deleted.Add( path );
-						}
-						else if( Directory.Exists( path ) )
-						{
+						} else if( Directory.Exists( path ) ) {
 							FileOps.ClearReadOnlyRecursive( path );
 							Directory.Delete( path, recursive: true );
 							deleted.Add( path );
 						}
-					}
-					catch( Exception ex )
-					{
+					} catch( Exception ex ) {
 						itemErrors.Add( new PdmItemError( path, PdmErrorCode.IoError, ex.Message, Path.GetFileName( path ) ) );
 					}
 				}
@@ -1265,17 +1153,11 @@ public sealed class PdmWorkflowService(
 			return itemErrors.Count == 0
 				? PdmResult<LocalDeleteOutcomeDto>.Success( outcome )
 				: PdmResult<LocalDeleteOutcomeDto>.Partial( outcome, new PdmError( PdmErrorCode.PartialFailure, "Some local files could not be deleted.", ItemErrors: itemErrors ) );
-		}
-		catch( PdmOperationInProgressException ex )
-		{
+		} catch( PdmOperationInProgressException ex ) {
 			return PdmResult<LocalDeleteOutcomeDto>.Failure( PdmErrorCode.OperationInProgress, ex.Message );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<LocalDeleteOutcomeDto>.Failure( PdmErrorCode.Cancelled, "Operation cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<LocalDeleteOutcomeDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -1286,25 +1168,19 @@ public sealed class PdmWorkflowService(
 		CancellationToken ct = default )
 	{
 		ct.ThrowIfCancellationRequested();
-		if( GetResumableDownload() is not { HasRemainingWork: true } saved )
-			return PdmResult<DownloadOutcomeDto>.Failure( PdmErrorCode.PreconditionFailed, "No resumable download state is stored." );
+		try {
+			this._operationLock.ThrowIfLockedByOther( "Resume Download" );
+			if( this.GetResumableDownload() is not { HasRemainingWork: true } saved )
+				return PdmResult<DownloadOutcomeDto>.Failure( PdmErrorCode.PreconditionFailed, "No resumable download state is stored." );
 
-		try
-		{
-			IOperationReporter opReporter = CreateReporter( "pdm.execute_resume_download", "Resume Download", progress, pause );
-			OpRunResult<OpDownloadOutcome> res = await RunResumeCoreAsync( saved, opReporter, pause, ct ).ConfigureAwait( false );
-			return BuildDownloadResult( res, "Resume download did not complete." );
-		}
-		catch( PdmOperationInProgressException ex )
-		{
+			IOperationReporter opReporter = this.CreateReporter( "pdm.execute_resume_download", "Resume Download", progress, pause );
+			OpRunResult<OpDownloadOutcome> res = await this.RunResumeCoreAsync( saved, opReporter, pause, ct ).ConfigureAwait( false );
+			return this.BuildDownloadResult( res, "Resume download did not complete." );
+		} catch( PdmOperationInProgressException ex ) {
 			return PdmResult<DownloadOutcomeDto>.Failure( PdmErrorCode.OperationInProgress, ex.Message );
-		}
-		catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			return PdmResult<DownloadOutcomeDto>.Failure( PdmErrorCode.Cancelled, "Operation cancelled." );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return PdmResult<DownloadOutcomeDto>.Failure( ClassifyWorkflowException( ex, ct ) );
 		}
 	}
@@ -1312,33 +1188,45 @@ public sealed class PdmWorkflowService(
 	public Task<PdmResult> ClearResumableDownloadAsync( CancellationToken ct = default )
 	{
 		ct.ThrowIfCancellationRequested();
-		try
-		{
-			ClearResumableDownload();
+		try {
+			this.ClearResumableDownloadCore();
 			return Task.FromResult( PdmResult.Success() );
-		}
-		catch( PdmOperationInProgressException ex )
-		{
+		} catch( PdmOperationInProgressException ex ) {
 			return Task.FromResult( PdmResult.Failure( PdmErrorCode.OperationInProgress, ex.Message ) );
 		}
 	}
 
 	// =========================================================================
-	// Legacy & UI Convenience Methods
+	// Helpers
 	// =========================================================================
 
-	public async Task<IReadOnlyList<int>> GetDirectoryEntryIdsAsync(
-		int directoryId, bool withSubdirectories, bool withDeleted = false, CancellationToken token = default )
+	private DownloadResumeState? GetResumableDownload()
+		=> OpDownloadResume.GetStoredForCurrentAccount( this._resumeStore );
+
+	private void ClearResumableDownloadCore()
+	{
+		using IDisposable operationLease = this._operationLock.AcquireOrThrow( "Clear Saved Download" );
+		DownloadCheckpointTracker? active;
+		lock( this._stateGate )
+			active = this._activeDownloadCheckpoint;
+		active?.Clear();
+		this._resumeStore.Clear();
+		this.ResumableDownloadChanged?.Invoke();
+		this._eventStream?.Publish( PdmDomainEventKind.ResumableDownloadChanged );
+	}
+
+	private async Task<IReadOnlyList<int>> GetDirectoryEntryIdsInternalAsync(
+		int directoryId, bool withSubdirectories, bool withDeleted, CancellationToken token )
 	{
 		token.ThrowIfCancellationRequested();
 		Result<IReadOnlyList<int>> ids = await HpDirectory
 			.GetDirectoryEntryIDsAsync( directoryId, withSubdirectories, withDeleted, token ).ConfigureAwait( false );
 		if( !ids.Ok )
-			_reporter.Log( StatusMessage.ERROR, $"Could not list the directory's entries: {ids.Error}" );
+			this._reporter.Log( StatusMessage.ERROR, $"Could not list the directory's entries: {ids.Error}" );
 		return ids.ValueOr( [] );
 	}
 
-	public async Task<bool> IsCurrentUserPdmAdminAsync( CancellationToken token = default )
+	private static async Task<bool> IsCurrentUserPdmAdminInternalAsync( CancellationToken token )
 	{
 		token.ThrowIfCancellationRequested();
 		Result<bool> res = await OdooRpc.ExecuteAsync<bool>(
@@ -1346,130 +1234,22 @@ public sealed class PdmWorkflowService(
 		return res.ValueOr( false );
 	}
 
-	public Task LogicalDeleteAsync( IReadOnlyList<int> entryIds )
-		=> LogicalDeleteAsync( entryIds, deleteUnmodifiedLocalFiles: false, CancellationToken.None );
-
-	public Task LogicalDeleteAsync( IReadOnlyList<int> entryIds, CancellationToken externalToken )
-		=> LogicalDeleteAsync( entryIds, deleteUnmodifiedLocalFiles: false, externalToken );
-
-	public Task LogicalDeleteAsync(
-		IReadOnlyList<int> entryIds, bool deleteUnmodifiedLocalFiles, CancellationToken externalToken = default )
-	{
-		externalToken.ThrowIfCancellationRequested();
-		return HasItemsOrThrowIfLocked( entryIds, "Delete" )
-			? OpRunner.RunFuncAsync(
-				ctx => OpDelete.SetDeletedByIdsAsync( entryIds, deleted: true, ctx, deleteUnmodifiedLocalFiles ),
-				CreateOpContext(),
-				new OpRunOptions( "Delete", "Logically Delete Files", SuspendWatcher: deleteUnmodifiedLocalFiles ),
-				externalToken )
-			: Task.CompletedTask;
-	}
-
-	public Task RestoreDeletedEntriesAsync( IReadOnlyList<int> entryIds, CancellationToken externalToken = default )
-	{
-		externalToken.ThrowIfCancellationRequested();
-		return HasItemsOrThrowIfLocked( entryIds, "Restore" )
-			? OpRunner.RunFuncAsync(
-				ctx => OpDelete.SetDeletedByIdsAsync( entryIds, deleted: false, ctx ),
-				CreateOpContext(),
-				new OpRunOptions( "Restore", "Logically UnDelete Files" ),
-				externalToken )
-			: Task.CompletedTask;
-	}
-
-	public Task RestoreDeletedInDirectoryAsync(
-		int directoryId, bool withSubdirectories = false, CancellationToken externalToken = default )
-		=> RestoreDeletedDirectoriesAsync( [ directoryId ], withSubdirectories, externalToken );
-
-	public Task RestoreDeletedDirectoriesAsync(
-		IReadOnlyList<int> directoryIds, bool withSubdirectories = true, CancellationToken externalToken = default )
-	{
-		externalToken.ThrowIfCancellationRequested();
-		int[] validIds = [ .. directoryIds.Where( static id => id > 0 ).Distinct() ];
-		return HasItemsOrThrowIfLocked( validIds, "Restore" )
-			? OpRunner.RunFuncAsync(
-				ctx => OpDelete.RestoreDirectoriesDetailedAsync( validIds, withSubdirectories, ctx ),
-				CreateOpContext(),
-				new OpRunOptions( "Restore", "Logically UnDelete Files" ),
-				externalToken )
-			: Task.CompletedTask;
-	}
-
-	public async Task<bool> PermanentDeleteAsync( IReadOnlyList<int> entryIds, CancellationToken externalToken = default )
-	{
-		externalToken.ThrowIfCancellationRequested();
-		if( !HasItemsOrThrowIfLocked( entryIds, "Permanent Delete" ) )
-			return false;
-		OpRunResult<bool> result = await OpRunner.RunFuncAsync(
-			ctx => OpDelete.PermanentDeleteEntry( entryIds, ctx.Log, ctx.Token ),
-			CreateOpContext(), new OpRunOptions( "Permanent Delete", "Permanently Delete Files" ), externalToken )
-			.ConfigureAwait( false );
-		if( result.Completed && result.Value )
-			_reporter.Log( StatusMessage.SUCCESS, "Completed permanent delete" );
-		return result.Completed && result.Value;
-	}
-
-	public Task CheckoutAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => CheckoutAsync( entryIds, false, token );
-
-	public Task CheckoutAsync( IReadOnlyList<int> entryIds, bool includeDependencies = false, CancellationToken token = default )
-		=> ChangeCheckoutAsync( entryIds, true, includeDependencies, false, false, null, token );
-
-	public Task CheckoutLatestAsync( IReadOnlyList<int> entryIds )
-		=> CheckoutLatestAsync( entryIds, false, CancellationToken.None );
-	public Task CheckoutLatestAsync( IReadOnlyList<int> entryIds, CancellationToken token )
-		=> CheckoutLatestAsync( entryIds, false, token );
-
-	public async Task CheckoutLatestAsync(
-		IReadOnlyList<int> entryIds, bool includeDependencies, CancellationToken token = default )
-	{
-		token.ThrowIfCancellationRequested();
-		if( !HasItemsOrThrowIfLocked( entryIds, "Checkout" ) )
-			return;
-		using IDisposable operationLease = _operationLock.AcquireOrThrow( "Checkout" );
-		IReadOnlyList<int>? expanded = await GetLatestCoreAsync(
-			entryIds, DownloadResumeKind.CheckoutLatest, entryIds, overwriteLocalModified: false, token )
-			.ConfigureAwait( false );
-		if( expanded is { Count: > 0 } )
-			await ChangeCheckoutAsync(
-				entryIds, true, includeDependencies, false, false, includeDependencies ? expanded : entryIds, token )
-				.ConfigureAwait( false );
-	}
-
-	public Task UnCheckoutAsync( IReadOnlyList<int> entryIds )
-		=> UnCheckoutAsync( entryIds, false, false, false, CancellationToken.None );
-	public Task UnCheckoutAsync( IReadOnlyList<int> entryIds, CancellationToken token )
-		=> UnCheckoutAsync( entryIds, false, false, false, token );
-
-	public Task UnCheckoutAsync(
-		IReadOnlyList<int> entryIds, bool includeDependencies, bool revertLocalChanges = false,
-		CancellationToken token = default )
-		=> ChangeCheckoutAsync( entryIds, false, includeDependencies, revertLocalChanges, false, null, token );
-
-	public Task UnCheckoutAsync(
-		IReadOnlyList<int> entryIds, bool includeDependencies, bool revertLocalChanges, bool forceOtherMachine,
-		CancellationToken token = default )
-		=> ChangeCheckoutAsync( entryIds, false, includeDependencies, revertLocalChanges, forceOtherMachine, null, token );
-
-	public Task<CheckoutPlan> PlanCheckoutAsync(
-		IReadOnlyList<int> entryIds, bool checkout, bool includeDependencies = false, CancellationToken token = default )
-		=> PlanCheckoutAsync( entryIds, checkout, includeDependencies, forceOtherMachine: false, token );
-
-	public async Task<CheckoutPlan> PlanCheckoutAsync(
+	private async Task<ResolvedCheckoutPlan> ComputeCheckoutPlanAsync(
 		IReadOnlyList<int> entryIds, bool checkout, bool includeDependencies, bool forceOtherMachine,
-		CancellationToken token = default )
+		CancellationToken token )
 	{
 		token.ThrowIfCancellationRequested();
 		if( entryIds is null or { Count: 0 } )
-			return new CheckoutPlan( [], [], [] );
+			return new ResolvedCheckoutPlan( [], [], [] );
 
 		int[] selected = [ .. entryIds.Distinct() ];
 		HashSet<int> selectedSet = [ .. selected ];
 		IReadOnlyList<int> dependencyIds = includeDependencies
-			? [ .. ( await OdooVersionQueries.ExpandWithDependenciesAsync( selected, _reporter.Log, token )
+			? [ .. ( await OdooVersionQueries.ExpandWithDependenciesAsync( selected, this._reporter.Log, token )
 				.ConfigureAwait( false ) ).Where( id => !selectedSet.Contains( id ) ) ]
 			: [];
 		if( checkout )
-			return new CheckoutPlan( selected, dependencyIds, [] );
+			return new ResolvedCheckoutPlan( selected, dependencyIds, [] );
 
 		int me = OdooDefaults.Instance.OdooId;
 		int? myNodeId = OdooDefaults.Instance.Lookups.MyNode?.id;
@@ -1483,173 +1263,16 @@ public sealed class PdmWorkflowService(
 		List<string> modifiedPaths = eligible.Count > 0
 			? await OpCheckout.FindModifiedLocalPathsAsync( eligible, token ).ConfigureAwait( false )
 			: [];
-		return new CheckoutPlan( selected, dependencyIds, modifiedPaths );
+		return new ResolvedCheckoutPlan( selected, dependencyIds, modifiedPaths );
 	}
-
-	public Task CommitAsync( IEnumerable<HackFile> hackFiles, CancellationToken externalToken = default )
-		=> CommitAsync( hackFiles, comment: null, externalToken );
-
-	public Task CommitAsync( IEnumerable<HackFile> hackFiles, string? comment, CancellationToken externalToken = default )
-	{
-		externalToken.ThrowIfCancellationRequested();
-		List<HackFile> files = [ .. hackFiles ];
-		if( !HasItemsOrThrowIfLocked( files, "Commit" ) )
-			return Task.CompletedTask;
-
-		TaskCompletionSource commitDone = new( TaskCreationOptions.RunContinuationsAsynchronously );
-		lock( _stateGate )
-		{
-			_activeCommitCount++;
-			_activeCommitTask = commitDone.Task;
-		}
-
-		OpRunOptions options = new(
-			OperationName: "Commit", Caption: "Commit Files", CanPause: true, SuspendWatcher: true,
-			OnPauseChanged: MakePauseHandler(
-				"Commit paused at a safe stopping point. Click Resume to continue (commits do not persist across app restarts).",
-				"Resuming commit..." ),
-			OnCancelledAsync: ext => NotifyIfUserCancelledAsync( ext, "Cancelled Commit" ),
-			FinallyAction: () =>
-			{
-				commitDone.TrySetResult();
-				lock( _stateGate )
-				{
-					_activeCommitCount--;
-					if( ReferenceEquals( _activeCommitTask, commitDone.Task ) )
-						_activeCommitTask = null;
-				}
-			} );
-
-		if( string.IsNullOrWhiteSpace( comment ) )
-		{
-			return OpRunner.RunFuncAsync(
-				ctx => OpCommit.RunWorkflowAsync( files, ctx ),
-				CreateOpContext(),
-				options,
-				externalToken );
-		}
-
-		string[] localPaths = [ .. files
-			.Select( static f => f.FullPath ?? "" )
-			.Where( static s => s.Length > 0 )
-			.Distinct( PwaPaths.PathComparer ) ];
-		return OpRunner.RunFuncAsync(
-			ctx => OpCommit.RunDetailedAsync(
-				localPaths,
-				skipBrokenDependencies: false,
-				ignoreReadErrors: false,
-				comment: comment,
-				reporter: ctx.Reporter,
-				token: ctx.Token ),
-			CreateOpContext(),
-			options,
-			externalToken );
-	}
-
-	public async Task<HashSet<HackFile>> CollectCommitFilesAsync(
-		IEnumerable<EntryRow> entries, CancellationToken token = default )
-	{
-		token.ThrowIfCancellationRequested();
-		EntryRow[] snapshot = [ .. entries ];
-		bool restrictTypes = OdooDefaults.Instance?.Lookups.RestrictTypes is true
-			&& !OdooDefaults.Instance.IsCurrentUserPdmAdmin;
-		(HashSet<HackFile> collected, List<BrokenDependency>? broken) = await DependencyScanner
-			.CollectEntryFilesAsync( snapshot, restrictTypes, token ).ConfigureAwait( false );
-		if( broken is not { Count: > 0 } )
-			return collected;
-		LogBrokenDependencies( broken, StatusMessage.ERROR, "Commit Terminated" );
-		return [];
-	}
-
-	public async Task<List<HackFile>> CollectFolderCommitFilesAsync(
-		string folderPath, CancellationToken token = default )
-	{
-		token.ThrowIfCancellationRequested();
-		(List<HackFile> files, List<BrokenDependency> broken) = await DependencyScanner
-			.GetFolderWithDependenciesAsync( folderPath, token ).ConfigureAwait( false );
-		if( broken.Count > 0 )
-			LogBrokenDependencies( broken, StatusMessage.WARNING,
-				$"Skipped folder files with broken dependencies ({broken.Count} missing/invalid reference(s))." );
-		return files;
-	}
-
-	public Task GetLatestAsync( IReadOnlyList<int> entryIds )
-		=> GetLatestAsync( entryIds, overwriteLocalModified: false, CancellationToken.None );
-
-	public Task GetLatestAsync( IReadOnlyList<int> entryIds, CancellationToken externalToken )
-		=> GetLatestAsync( entryIds, overwriteLocalModified: false, externalToken );
-
-	public Task GetLatestAsync(
-		IReadOnlyList<int> entryIds, bool overwriteLocalModified, CancellationToken externalToken = default )
-		=> GetLatestCoreAsync( entryIds, DownloadResumeKind.GetLatest, null, overwriteLocalModified, externalToken );
-
-	public async Task<bool> ResumeDownloadAsync( CancellationToken externalToken = default )
-	{
-		externalToken.ThrowIfCancellationRequested();
-		if( GetResumableDownload() is not { HasRemainingWork: true } saved )
-		{
-			_operationLock.ThrowIfLockedByOther( "Resume Download" );
-			return false;
-		}
-		OpRunResult<OpDownloadOutcome> res = await RunResumeCoreAsync( saved, _reporter, pause: null, externalToken )
-			.ConfigureAwait( false );
-		return res.Completed && res.Value is { Succeeded: true };
-	}
-
-	public async Task<VersionDownloadPlan?> PlanVersionDownloadAsync(
-		int versionId, CancellationToken token = default )
-	{
-		if( versionId == 0 )
-			return null;
-		HpVersion? version = await HpVersion.GetRecordByIdAsync( versionId, HpVersion.UsualExcludedFields, token: token )
-			.ConfigureAwait( false );
-		if( version is null )
-			return null;
-		HpEntry? entry = version.entry_id?.id is int entryId
-			? await HpEntry.GetRecordByIdAsync( entryId, token: token ).ConfigureAwait( false )
-			: null;
-		if( entry is not null && version.checkout_user?.id is null )
-			version.IsEntryCheckedOutToCurrentUser =
-				entry.checkout_user?.id is int holder && holder == OdooDefaults.Instance?.OdooId
-				&& !entry.IsCheckedOutByUserOnOtherNode( OdooDefaults.Instance?.OdooId );
-		Result<IReadOnlyList<int>> deps = await OdooDependencyQueries.GetVersionListAsync( [ versionId ], token )
-			.ConfigureAwait( false );
-		if( !deps.Ok )
-			_reporter.Log( StatusMessage.WARNING, $"Dependencies of version {versionId} could not be listed: {deps.Error}" );
-		return new VersionDownloadPlan(
-			version, entry?.latest_version_id == versionId, [ .. deps.ValueOr( [] ).Append( versionId ).Distinct() ] );
-	}
-
-	public async Task<IReadOnlyList<int>> DownloadVersionsAsync(
-		IReadOnlyList<int> versionIds, CancellationToken externalToken = default )
-	{
-		externalToken.ThrowIfCancellationRequested();
-		int[] requestedIds = DownloadCheckpointTracker.PositiveIds( versionIds );
-		if( !HasItemsOrThrowIfLocked( requestedIds, "Download Versions" ) )
-			return [];
-
-		OpRunResult<OpDownloadOutcome> result = await RunDownloadOpAsync(
-			"Download Versions", "Download Versions", DownloadResumeKind.DownloadVersions, "Download Versions",
-			pendingEntryIds: null, checkoutEntryIds: null,
-			new DownloadResumeState { TotalCount = requestedIds.Length, RemainingVersionIds = requestedIds },
-			flushInitially: true,
-			( ctx, getCheckpoint ) => OpDownload.RunVersionsDetailedAsync( requestedIds, getCheckpoint, ctx ),
-			externalToken ).ConfigureAwait( false );
-		return result.Completed && result.Value is not null ? result.Value.FailedVersionIds : [];
-	}
-
-	// =========================================================================
-	// Helpers
-	// =========================================================================
 
 	private async Task<PdmError?> VerifyPlanDigestAsync(
 		string operationName,
 		string? expectedPlanDigest,
 		Func<Task<PdmResult<string>>> computeCurrentDigestAsync )
 	{
-		bool requireToken = sessionContext?.Policy.RequirePlanConfirmationToken ?? false;
-		if( string.IsNullOrWhiteSpace( expectedPlanDigest ) )
-		{
+		bool requireToken = this._sessionContext?.Policy.RequirePlanConfirmationToken ?? false;
+		if( string.IsNullOrWhiteSpace( expectedPlanDigest ) ) {
 			return requireToken
 				? new PdmError( PdmErrorCode.PreconditionFailed, $"Policy requires ExpectedPlanDigest before executing {operationName}." )
 				: null;
@@ -1693,8 +1316,7 @@ public sealed class PdmWorkflowService(
 		OperationPauseController? pause,
 		CancellationToken ct )
 	{
-		if( string.Equals( saved.OperationKind, DownloadResumeKind.DownloadVersions, StringComparison.Ordinal ) )
-		{
+		if( string.Equals( saved.OperationKind, DownloadResumeKind.DownloadVersions, StringComparison.Ordinal ) ) {
 			return await RunDownloadOpWithReporterAsync(
 				sinkReporter, "Resume Download", "Resume Download", DownloadResumeKind.DownloadVersions, saved.Label,
 				pendingEntryIds: null, checkoutEntryIds: null, saved, flushInitially: false,
@@ -1711,12 +1333,11 @@ public sealed class PdmWorkflowService(
 				null, saved, saved.Label, getCheckpoint, ctx, saved.OverwriteLocalModified ),
 			pause, ct, overwriteLocalModified: saved.OverwriteLocalModified ).ConfigureAwait( false );
 
-		if( res.Completed && res.Value is { Succeeded: true } && hasCheckout )
-		{
+		if( res.Completed && res.Value is { Succeeded: true } && hasCheckout ) {
 			_ = await OpRunner.RunFuncAsync(
 				ctx => OpCheckout.RunCheckoutDetailedAsync(
 					saved.CheckoutEntryIds, includeDependencies: true, preExpandedIds: null, "Checkout Files", ctx ),
-				new OpContext( sinkReporter, sinkReporter.Log, localFiles, operationLock: null, pause ),
+				new OpContext( sinkReporter, sinkReporter.Log, this._localFiles, operationLock: null, pause ),
 				new OpRunOptions( OperationName: null, Caption: "Checkout Files", SuspendWatcher: true ),
 				ct ).ConfigureAwait( false );
 		}
@@ -1728,10 +1349,8 @@ public sealed class PdmWorkflowService(
 		HashSet<int> ids = [];
 		if( directoryId is int single and > 0 )
 			ids.Add( single );
-		if( directoryIds is { Count: > 0 } )
-		{
-			foreach( int id in directoryIds )
-			{
+		if( directoryIds is { Count: > 0 } ) {
+			foreach( int id in directoryIds ) {
 				if( id > 0 )
 					ids.Add( id );
 			}
@@ -1745,7 +1364,7 @@ public sealed class PdmWorkflowService(
 		if( entryIds is { Count: > 0 } )
 			return [ .. entryIds.Where( static id => id > 0 ).Distinct() ];
 		if( directoryId is int dirId && dirId > 0 )
-			return await GetDirectoryEntryIdsAsync( dirId, recursive, withDeleted, ct ).ConfigureAwait( false );
+			return await this.GetDirectoryEntryIdsInternalAsync( dirId, recursive, withDeleted, ct ).ConfigureAwait( false );
 		return [];
 	}
 
@@ -1768,52 +1387,42 @@ public sealed class PdmWorkflowService(
 				.GetFileWithDependenciesAsync( hf, ct ).ConfigureAwait( false );
 			if( !ok )
 				broken.AddRange( depBroken );
-			else
-			{
+			else {
 				foreach( HackFile f in depFiles )
 					collected.Add( f );
 			}
 		}
 
-		if( localPaths is { Count: > 0 } )
-		{
-			foreach( string path in localPaths )
-			{
+		if( localPaths is { Count: > 0 } ) {
+			foreach( string path in localPaths ) {
 				ct.ThrowIfCancellationRequested();
-				if( string.IsNullOrWhiteSpace( path ) || !PwaPaths.IsInside( path ) )
-				{
+				if( string.IsNullOrWhiteSpace( path ) || !PwaPaths.IsInside( path ) ) {
 					if( !string.IsNullOrWhiteSpace( path ) )
 						rejected.Add( path );
 					continue;
 				}
-				if( Directory.Exists( path ) )
-				{
+				if( Directory.Exists( path ) ) {
 					(List<HackFile> folderFiles, List<BrokenDependency> folderBroken) = await DependencyScanner
 						.GetFolderWithDependenciesAsync( path, ct ).ConfigureAwait( false );
 					foreach( HackFile f in folderFiles )
 						collected.Add( f );
 					broken.AddRange( folderBroken );
-				}
-				else
-				{
+				} else {
 					await ScanLocalFileAsync( path ).ConfigureAwait( false );
 				}
 			}
 		}
 
 		HashSet<int> entryIdSet = [];
-		if( entryIds is { Count: > 0 } )
-		{
-			foreach( int id in entryIds )
-			{
+		if( entryIds is { Count: > 0 } ) {
+			foreach( int id in entryIds ) {
 				if( id > 0 )
 					entryIdSet.Add( id );
 			}
 		}
 
-		if( directoryId is int dirId && dirId > 0 )
-		{
-			IReadOnlyList<int> dirEntries = await GetDirectoryEntryIdsAsync( dirId, recursive, withDeleted: false, ct )
+		if( directoryId is int dirId && dirId > 0 ) {
+			IReadOnlyList<int> dirEntries = await this.GetDirectoryEntryIdsInternalAsync( dirId, recursive, withDeleted: false, ct )
 				.ConfigureAwait( false );
 			entryIdSet.UnionWith( dirEntries );
 
@@ -1830,20 +1439,15 @@ public sealed class PdmWorkflowService(
 					: dirName );
 			if( dirServerPath is { Length: > 0 }
 				&& PwaPaths.ToAbsolute( dirServerPath ) is { } localDir
-				&& Directory.Exists( localDir ) )
-			{
-				if( recursive )
-				{
+				&& Directory.Exists( localDir ) ) {
+				if( recursive ) {
 					(List<HackFile> folderFiles, List<BrokenDependency> folderBroken) = await DependencyScanner
 						.GetFolderWithDependenciesAsync( localDir, ct ).ConfigureAwait( false );
 					foreach( HackFile f in folderFiles )
 						collected.Add( f );
 					broken.AddRange( folderBroken );
-				}
-				else
-				{
-					foreach( string file in Directory.EnumerateFiles( localDir, "*", SearchOption.TopDirectoryOnly ) )
-					{
+				} else {
+					foreach( string file in Directory.EnumerateFiles( localDir, "*", SearchOption.TopDirectoryOnly ) ) {
 						ct.ThrowIfCancellationRequested();
 						await ScanLocalFileAsync( file ).ConfigureAwait( false );
 					}
@@ -1851,15 +1455,12 @@ public sealed class PdmWorkflowService(
 			}
 		}
 
-		if( entryIdSet.Count > 0 )
-		{
+		if( entryIdSet.Count > 0 ) {
 			Result<List<HpEntry>> entries = await OdooVersionQueries.SearchEntriesByIdChunksAsync(
 				[ .. entryIdSet ], null, FieldSelection.Only( nameof( HpEntry.id ), nameof( HpEntry.windows_complete_name ) ), ct )
 				.ConfigureAwait( false );
-			if( entries.Ok && entries.Value is { Count: > 0 } rows )
-			{
-				foreach( HpEntry e in rows )
-				{
+			if( entries.Ok && entries.Value is { Count: > 0 } rows ) {
+				foreach( HpEntry e in rows ) {
 					string? local = PwaPaths.ToAbsolute( e.windows_complete_name );
 					if( local is not null )
 						await ScanLocalFileAsync( local ).ConfigureAwait( false );
@@ -1867,7 +1468,7 @@ public sealed class PdmWorkflowService(
 			}
 		}
 
-		return ( [ .. collected ], broken, rejected );
+		return ([ .. collected ], broken, rejected);
 	}
 
 	private IOperationReporter CreateReporter(
@@ -1892,96 +1493,19 @@ public sealed class PdmWorkflowService(
 		return OdooTransport.ClassifyException( ex, ct );
 	}
 
-	private OpContext CreateOpContext( IPdmOperationLock? opLock = null )
-		=> new( _reporter, _reporter.Log, localFiles, opLock ?? _operationLock );
-
-	private bool HasItemsOrThrowIfLocked<T>( IReadOnlyList<T>? items, string operationName )
-	{
-		if( items is { Count: > 0 } )
-			return true;
-		_operationLock.ThrowIfLockedByOther( operationName );
-		return false;
-	}
-
-	private Task NotifyIfUserCancelledAsync( CancellationToken externalToken, string message )
-		=> externalToken.IsCancellationRequested ? Task.CompletedTask : _reporter.NotifyAsync( message );
-
 	private Action<OperationPauseState> MakePauseHandler(
 		string pausedMessage, string resumingMessage, Action? onPaused = null, IOperationReporter? targetReporter = null )
 	{
-		IOperationReporter sink = targetReporter ?? _reporter;
-		return state =>
-		{
-			if( state == OperationPauseState.Paused )
-			{
+		IOperationReporter sink = targetReporter ?? this._reporter;
+		return state => {
+			if( state == OperationPauseState.Paused ) {
 				onPaused?.Invoke();
 				sink.Log( StatusMessage.INFO, pausedMessage );
-			}
-			else if( state == OperationPauseState.Running )
-			{
+			} else if( state == OperationPauseState.Running ) {
 				sink.Log( StatusMessage.INFO, resumingMessage );
 			}
 		};
 	}
-
-	private void LogBrokenDependencies(
-		IReadOnlyList<BrokenDependency> broken, StatusMessage summaryLevel, string summaryMessage )
-	{
-		foreach( BrokenDependency b in broken )
-			_reporter.Log( StatusMessage.ERROR, $"({b.Reason}) file: {b.FullPath}" );
-		_reporter.Log( summaryLevel, summaryMessage );
-	}
-
-	private Task ChangeCheckoutAsync(
-		IReadOnlyList<int> entryIds, bool checkout, bool includeDependencies,
-		bool revertLocalChanges, bool forceOtherMachine, IReadOnlyList<int>? preExpandedIds,
-		CancellationToken externalToken )
-	{
-		externalToken.ThrowIfCancellationRequested();
-		string opName = checkout ? "Checkout" : "Undo Checkout";
-		if( !HasItemsOrThrowIfLocked( entryIds, opName ) )
-			return Task.CompletedTask;
-
-		string opTitle = checkout ? "Checkout Files" : "UnCheckout Files";
-		return OpRunner.RunFuncAsync(
-			ctx => OpCheckout.RunWorkflowAsync(
-				entryIds, checkout, includeDependencies, revertLocalChanges, preExpandedIds, opTitle, ctx, forceOtherMachine ),
-			CreateOpContext(),
-			new OpRunOptions( opName, opTitle, SuspendWatcher: true,
-				OnCancelledAsync: ext => NotifyIfUserCancelledAsync(
-					ext, checkout ? "Cancelled Checkout" : "Cancelled UnCheckout" ) ),
-			externalToken );
-	}
-
-	private async Task<IReadOnlyList<int>?> GetLatestCoreAsync(
-		IReadOnlyList<int> entryIds, string resumeKind, IReadOnlyList<int>? checkoutEntryIds,
-		bool overwriteLocalModified, CancellationToken externalToken )
-	{
-		externalToken.ThrowIfCancellationRequested();
-		bool isCheckoutLatest = resumeKind == DownloadResumeKind.CheckoutLatest;
-		string lockName = isCheckoutLatest ? "Checkout" : "Get Latest";
-		if( !HasItemsOrThrowIfLocked( entryIds, lockName ) )
-			return null;
-
-		string label = isCheckoutLatest ? "Checkout & Get Latest" : "Get Latest";
-		OpRunResult<OpDownloadOutcome> result = await RunDownloadOpAsync(
-			lockName, "Get Latest", resumeKind, label, entryIds, checkoutEntryIds,
-			existingState: null, flushInitially: true,
-			( ctx, getCheckpoint ) => OpDownload.RunLatestDetailedAsync(
-				entryIds, null, "Get Latest", getCheckpoint, ctx, overwriteLocalModified ),
-			externalToken, overwriteLocalModified ).ConfigureAwait( false );
-		return result.Completed && result.Value is { Succeeded: true } ? result.Value.ExpandedIds : null;
-	}
-
-	private Task<OpRunResult<TRes>> RunDownloadOpAsync<TRes>(
-		string? operationName, string caption, string resumeKind, string label,
-		IEnumerable<int>? pendingEntryIds, IEnumerable<int>? checkoutEntryIds,
-		DownloadResumeState? existingState, bool flushInitially,
-		Func<OpContext, Func<DownloadCheckpointTracker?>, Task<TRes>> body, CancellationToken externalToken,
-		bool overwriteLocalModified = false )
-		=> RunDownloadOpWithReporterAsync(
-			_reporter, operationName, caption, resumeKind, label, pendingEntryIds, checkoutEntryIds,
-			existingState, flushInitially, body, pause: null, externalToken, overwriteLocalModified );
 
 	private Task<OpRunResult<TRes>> RunDownloadOpWithReporterAsync<TRes>(
 		IOperationReporter sinkReporter,
@@ -2001,38 +1525,33 @@ public sealed class PdmWorkflowService(
 
 		return OpRunner.RunFuncAsync(
 			ctx => body( ctx, () => checkpoint ),
-			new OpContext( sinkReporter, sinkReporter.Log, localFiles, operationName is null ? null : _operationLock, pause ),
+			new OpContext( sinkReporter, sinkReporter.Log, this._localFiles, operationName is null ? null : this._operationLock, pause ),
 			new OpRunOptions(
 				OperationName: operationName, Caption: caption, CanPause: true, SuspendWatcher: true,
-				OnPauseChanged: MakePauseHandler( pausedMsg, "Resuming download...", () => checkpoint?.FlushSync(), sinkReporter ),
-				OnCancelledAsync: ext => HandleDownloadCancellationAsync( checkpoint, sinkReporter, ext ),
-				BeforeRun: _ =>
-				{
-					if( persistEnabled )
-					{
+				OnPauseChanged: this.MakePauseHandler( pausedMsg, "Resuming download...", () => checkpoint?.FlushSync(), sinkReporter ),
+				OnCancelledAsync: ext => this.HandleDownloadCancellationAsync( checkpoint, sinkReporter, ext ),
+				BeforeRun: _ => {
+					if( persistEnabled ) {
 						checkpoint = new DownloadCheckpointTracker(
-							_resumeStore, OpDownloadResume.CurrentAccountKey(),
+							this._resumeStore, OpDownloadResume.CurrentAccountKey(),
 							HackDefaults.Instance?.PwaPathAbsolute ?? string.Empty, resumeKind, label,
 							pendingEntryIds, checkoutEntryIds, existingState, overwriteLocalModified );
 						if( flushInitially )
 							checkpoint.FlushSync();
 					}
-					lock( _stateGate )
-					{
-						_shutdownPreservingDownload = false;
-						_activeDownloadCheckpoint = checkpoint;
+					lock( this._stateGate ) {
+						this._shutdownPreservingDownload = false;
+						this._activeDownloadCheckpoint = checkpoint;
 					}
 				},
-				FinallyAction: () =>
-				{
-					lock( _stateGate )
-					{
-						if( ReferenceEquals( _activeDownloadCheckpoint, checkpoint ) )
-							_activeDownloadCheckpoint = null;
-						_shutdownPreservingDownload = false;
+				FinallyAction: () => {
+					lock( this._stateGate ) {
+						if( ReferenceEquals( this._activeDownloadCheckpoint, checkpoint ) )
+							this._activeDownloadCheckpoint = null;
+						this._shutdownPreservingDownload = false;
 					}
-					ResumableDownloadChanged?.Invoke();
-					eventStream?.Publish( PdmDomainEventKind.ResumableDownloadChanged );
+					this.ResumableDownloadChanged?.Invoke();
+					this._eventStream?.Publish( PdmDomainEventKind.ResumableDownloadChanged );
 				} ),
 			externalToken );
 	}
@@ -2043,8 +1562,7 @@ public sealed class PdmWorkflowService(
 		bool preserve;
 		lock( _stateGate )
 			preserve = _shutdownPreservingDownload;
-		if( preserve && checkpoint is not null && checkpoint.HasWork() )
-		{
+		if( preserve && checkpoint is not null && checkpoint.HasWork() ) {
 			checkpoint.FlushSync();
 			return Task.CompletedTask;
 		}

@@ -12,21 +12,14 @@ using HackPDM.Presentation.Contracts;
 
 namespace HackPDM.Storage;
 
-/// <summary>Opens unified settings.json in <see cref="AppDataPaths.Config"/>, migrating legacy settings.</summary>
+/// <summary>Opens unified settings.json in <see cref="AppDataPaths.Config"/>.</summary>
 public static class AppSettingsStore
 {
 	public const string UiConfigKey = AppSettingsBackend.UiConfigKey;
 	public static string FilePath => Path.Combine( AppDataPaths.Config, "settings.json" );
 
-	private static string LegacyAppConfigPath => Path.Combine(
-		AppDataPaths.IsConfigOverridden
-			? AppDataPaths.Config
-			: Environment.GetFolderPath( Environment.SpecialFolder.Personal ),
-		"AppConfig.json" );
-
 	internal static readonly AppSettingsBackend Backend = new(
 		settingsFilePath: FilePath,
-		legacyAppConfigPath: LegacyAppConfigPath,
 		isConfigOverridden: static () => AppDataPaths.IsConfigOverridden,
 		hasUiThreadAccess: static () => UiDispatcher.Current.HasThreadAccess,
 		runOnUiThreadAsync: static ( action, ct ) => UiDispatcher.Current.RunAsync( action, ct ),
@@ -44,8 +37,7 @@ public static class AppSettingsStore
 
 	private static void ImportPackagedSettings( JsonFileSettingsProvider settings )
 	{
-		try
-		{
+		try {
 			List<KeyValuePair<string, object?>> values = Windows.Storage.ApplicationData.Current.LocalSettings.Values
 				.Where( v => !v.Key.StartsWith( "__UNO__", StringComparison.Ordinal )
 					&& !v.Key.StartsWith( "__Uno.", StringComparison.Ordinal ) )
@@ -53,14 +45,11 @@ public static class AppSettingsStore
 					v.Key, AppSettingsBackend.UnwrapLocalSettingValue( v.Value ) ) )
 				.ToList();
 			int imported = settings.ImportMissing( values );
-			if( imported > 0 )
-			{
+			if( imported > 0 ) {
 				HackLogger.Info(
 					"Settings", $"Imported {imported} value(s) from packaged app settings to '{settings.FilePath}'" );
 			}
-		}
-		catch( Exception e )
-		{
+		} catch( Exception e ) {
 			HackLogger.Debug( "Settings", $"No packaged settings to import: {e.Message}" );
 		}
 	}
@@ -71,8 +60,7 @@ public sealed class UiConfigStore : IUiConfigStore
 {
 	public bool IsLoaded => AppSettingsStore.Backend.IsUiConfigLoaded;
 
-	public AppUiConfig GlobalData
-	{
+	public AppUiConfig GlobalData {
 		get => AppSettingsStore.Backend.GlobalData;
 		set => AppSettingsStore.Backend.GlobalData = value;
 	}
@@ -89,12 +77,9 @@ public sealed class UiConfigStore : IUiConfigStore
 
 	public void SaveSafe()
 	{
-		try
-		{
+		try {
 			AppSettingsStore.Backend.QueueSaveUiConfig( GlobalData );
-		}
-		catch( Exception e )
-		{
+		} catch( Exception e ) {
 			HackLogger.Warn( "Settings", $"Could not save UI config: {e.Message}", e );
 		}
 	}

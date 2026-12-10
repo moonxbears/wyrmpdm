@@ -5,10 +5,11 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
+using CommunityToolkit.Mvvm.Input;
+
 using HackPDM.Core.Application;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Contracts;
-using HackPDM.Core.Ops;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Primitives;
 using HackPDM.Core.Services;
@@ -16,8 +17,6 @@ using HackPDM.Infrastructure;
 using HackPDM.Presentation.Contracts;
 using HackPDM.Presentation.FileManager;
 using HackPDM.Status;
-
-using CommunityToolkit.Mvvm.Input;
 
 namespace HackPDM.FileManager;
 
@@ -89,8 +88,7 @@ public sealed partial class HackFileManagerViewModel
 	private bool CanRunHistoryAction() => ActionRules.CanRunHistoryAction( IsOperationBusy );
 
 	private async Task<bool> RunSerializedOperationAsync( string operationName, Func<Task> work )
-		=> !IsDisposed && await RunWithLockAsync( operationName, () =>
-		{
+		=> !IsDisposed && await RunWithLockAsync( operationName, () => {
 			SyncOperationLockState();
 			return work();
 		} );
@@ -165,8 +163,7 @@ public sealed partial class HackFileManagerViewModel
 	}
 
 	private Task GuardUnlockedAsync( string actionName, string lockName, Func<Task> body )
-		=> GuardAsync( actionName, async () =>
-		{
+		=> GuardAsync( actionName, async () => {
 			if( await EnsureNotLockedAsync( lockName ) )
 				await body();
 		} );
@@ -192,12 +189,10 @@ public sealed partial class HackFileManagerViewModel
 		PdmResult<TOutcome>? result = null;
 		await RunTrackedSerializedAsync(
 			operationName,
-			async token =>
-			{
+			async token => {
 				PdmResult<TOutcome> res = await execute( token );
 				result = res;
-				if( !res.IsSuccess && res.Error is { } err )
-				{
+				if( !res.IsSuccess && res.Error is { } err ) {
 					if( err.Code == PdmErrorCode.Cancelled )
 						throw new OperationCanceledException( err.Message );
 					if( err.Code == PdmErrorCode.OperationInProgress )
@@ -208,8 +203,7 @@ public sealed partial class HackFileManagerViewModel
 			suspendWatcher: suspendWatcher,
 			refresh: refresh,
 			successMessage: successMessage,
-			buildOutcome: ( cancelled, hasErrors ) =>
-			{
+			buildOutcome: ( cancelled, hasErrors ) => {
 				if( buildOutcome is not null )
 					return buildOutcome( cancelled, hasErrors, result );
 				if( result is { IsSuccess: false, Error: { } err } && err.Code != PdmErrorCode.Cancelled )
@@ -231,8 +225,7 @@ public sealed partial class HackFileManagerViewModel
 			return;
 
 		bool skipBroken = false;
-		if( plan.BrokenDependencies.Count > 0 )
-		{
+		if( plan.BrokenDependencies.Count > 0 ) {
 			string preview = string.Join( Environment.NewLine, plan.BrokenDependencies.Take( 6 ) );
 			string suffix = plan.BrokenDependencies.Count > 6
 				? $"{Environment.NewLine}…and {plan.BrokenDependencies.Count - 6} more"
@@ -270,13 +263,19 @@ public sealed partial class HackFileManagerViewModel
 
 	private async Task<(DirectoryRef Dir, IReadOnlyList<int> EntryIds)?> TryGetRemoteDirectoryEntryIdsAsync( string operationName )
 	{
-		if( !await EnsureNotLockedAsync( operationName ) || await TryGetRemoteDirectoryAsync() is not { } dir )
+		if( !await this.EnsureNotLockedAsync( operationName ) || await this.TryGetRemoteDirectoryAsync() is not { } dir )
 			return null;
-		IReadOnlyList<int> entryIds = await _workflow.GetDirectoryEntryIdsAsync(
-			dir.DirectoryId, withSubdirectories: true, withDeleted: false, _pageCancellation.Token );
-		if( entryIds.Count == 0 )
-		{
-			await Dialogs.ShowMessageAsync( $"No remote entries found in '{dir.Name}'." );
+		PdmResult<IReadOnlyList<int>> entryIdsResult = await this._reads.GetDirectoryEntryIdsAsync(
+			new DirectoryEntryIdsQuery( dir.DirectoryId, Recursive: true ),
+			this._pageCancellation.Token );
+		if( !entryIdsResult.IsSuccess ) {
+			if( entryIdsResult.Error is { } err && err.Code != PdmErrorCode.Cancelled )
+				await this.Dialogs.ShowErrorAsync( err );
+			return null;
+		}
+		IReadOnlyList<int> entryIds = entryIdsResult.Value ?? [];
+		if( entryIds.Count == 0 ) {
+			await this.Dialogs.ShowMessageAsync( $"No remote entries found in '{dir.Name}'." );
 			return null;
 		}
 		return (dir, entryIds);
@@ -326,8 +325,7 @@ public sealed partial class HackFileManagerViewModel
 		if( choice is null )
 			return;
 
-		if( checkout )
-		{
+		if( checkout ) {
 			await RunWorkflowExecuteAsync(
 				"Checkout",
 				ct => _workflow.ExecuteCheckoutAsync(
@@ -339,9 +337,7 @@ public sealed partial class HackFileManagerViewModel
 					ct: ct ),
 				suspendWatcher: true,
 				refresh: refreshScope );
-		}
-		else
-		{
+		} else {
 			await RunWorkflowExecuteAsync(
 				forceOtherMachine ? "Force Undo Checkout" : "Undo Checkout",
 				ct => _workflow.ExecuteUnCheckoutAsync(
@@ -367,8 +363,7 @@ public sealed partial class HackFileManagerViewModel
 				_pageCancellation.Token ) );
 		if( plan is null )
 			return;
-		if( plan.TargetEntryIds.Count == 0 )
-		{
+		if( plan.TargetEntryIds.Count == 0 ) {
 			await Dialogs.ShowMessageAsync( $"No remote entries found in '{dir.Name}'." );
 			return;
 		}
@@ -388,8 +383,7 @@ public sealed partial class HackFileManagerViewModel
 	private Task RunGetLatestSelectedCoreAsync( bool overwriteLocalModified ) => GuardUnlockedAsync(
 		overwriteLocalModified ? "Force get latest selected" : "Get latest selected",
 		overwriteLocalModified ? "Force Get Latest" : "Get Latest",
-		async () =>
-		{
+		async () => {
 			IEnumerable<EntryRow> candidates = overwriteLocalModified
 				? SelectedEntries.Where( static e => e.Id is > 0 && e.Status != FileStatus.Dt )
 				: SelectedEntries;
@@ -397,8 +391,7 @@ public sealed partial class HackFileManagerViewModel
 			if( ids.Length == 0 )
 				return;
 
-			if( overwriteLocalModified )
-			{
+			if( overwriteLocalModified ) {
 				PromptSpec prompt = ActionRules.BuildForceGetLatestPrompt( ids.Length );
 				if( !await Dialogs.ConfirmAsync( prompt.Message, prompt.Caption, MessageBoxIcon.Warning ) )
 					return;
@@ -424,8 +417,7 @@ public sealed partial class HackFileManagerViewModel
 		} );
 
 	private Task CheckoutDirectoryCoreAsync( bool checkout )
-		=> GuardAsync( checkout ? "Checkout directory" : "Undo checkout directory", async () =>
-		{
+		=> GuardAsync( checkout ? "Checkout directory" : "Undo checkout directory", async () => {
 			if( await TryGetRemoteDirectoryEntryIdsAsync( checkout ? "Checkout" : "Undo Checkout" ) is { } target )
 				await ExecuteCheckoutAsync( target.EntryIds, checkout, FileManagerRefresh.All );
 		} );
@@ -433,8 +425,7 @@ public sealed partial class HackFileManagerViewModel
 	private Task CheckoutSelectedCoreAsync( bool checkout ) => GuardUnlockedAsync(
 		checkout ? "Checkout selected" : "Undo checkout selected",
 		checkout ? "Checkout" : "Undo Checkout",
-		async () =>
-		{
+		async () => {
 			int currentUserId = _session.Current.UserId;
 			int? currentNodeId = _session.Current.NodeId;
 			int[] ids = RemoteIds( SelectedEntries.Where( e => checkout
@@ -471,8 +462,7 @@ public sealed partial class HackFileManagerViewModel
 	}
 
 	private Task OpenSelectedCoreAsync( EntryOpenMode mode )
-		=> GuardUnlockedAsync( "Open", mode == EntryOpenMode.LatestRemote ? "Preview Latest Remote" : "Open", async () =>
-		{
+		=> GuardUnlockedAsync( "Open", mode == EntryOpenMode.LatestRemote ? "Preview Latest Remote" : "Open", async () => {
 			IReadOnlyList<string> errors = await Task.Run(
 				() => _files.OpenEntriesAsync( SelectedEntries, mode, _pageCancellation.Token ),
 				_pageCancellation.Token );
@@ -493,10 +483,8 @@ public sealed partial class HackFileManagerViewModel
 	private Task UndoCheckoutDirectoryAsync() => CheckoutDirectoryCoreAsync( checkout: false );
 
 	[RelayCommand( CanExecute = nameof( CanRunRemoteDirectoryOp ) )]
-	private Task LogicalDeleteDirectoryAsync() => GuardAsync( "Logical delete directory", async () =>
-	{
-		if( await TryGetRemoteDirectoryEntryIdsAsync( "Logical Delete" ) is { } target )
-		{
+	private Task LogicalDeleteDirectoryAsync() => GuardAsync( "Logical delete directory", async () => {
+		if( await TryGetRemoteDirectoryEntryIdsAsync( "Logical Delete" ) is { } target ) {
 			PromptSpec prompt = ActionRules.BuildLogicalDeleteDirectoryPrompt( target.Dir.Name, target.EntryIds.Count );
 			await ConfirmLogicalDeleteAsync( target.EntryIds, prompt );
 		}
@@ -521,8 +509,7 @@ public sealed partial class HackFileManagerViewModel
 			: GuardUnlockedAsync( "Open folder", "Open Directory", () => Task.Run( () => _files.OpenFolder( SelectedLocalDirectory! ) ) );
 
 	[RelayCommand( CanExecute = nameof( CanRunLocalDirectoryOp ) )]
-	private Task LocalDeleteDirectoryAsync() => GuardUnlockedAsync( "Delete local folder", "Delete Local Directory", async () =>
-	{
+	private Task LocalDeleteDirectoryAsync() => GuardUnlockedAsync( "Delete local folder", "Delete Local Directory", async () => {
 		string? localDirectory = SelectedLocalDirectory;
 		if( SelectedDirectory is null || SelectedDirectory.IsRemoteOnly || string.IsNullOrWhiteSpace( localDirectory )
 			|| !PwaPaths.IsInsideDirectory( localDirectory, PwaPaths.Vault, allowRoot: true ) )
@@ -537,13 +524,11 @@ public sealed partial class HackFileManagerViewModel
 			return;
 
 		bool deleteFailed = false;
-		await RunSerializedOperationAsync( "Delete Local Directory", async () =>
-		{
+		await RunSerializedOperationAsync( "Delete Local Directory", async () => {
 			using( _localFiles.Suspend() )
 				await Task.Run( () => _files.DeleteDirectory( localDirectory ) );
 
-			if( await Task.Run( () => Directory.Exists( localDirectory ) ) )
-			{
+			if( await Task.Run( () => Directory.Exists( localDirectory ) ) ) {
 				Reporter.Log(
 					StatusMessage.ERROR,
 					$"Could not delete local folder '{localDirectory}'. Some files may be locked or lack permissions." );
@@ -556,8 +541,7 @@ public sealed partial class HackFileManagerViewModel
 			else
 				_state.MarkStale( FileManagerRefresh.All );
 		} );
-		if( deleteFailed )
-		{
+		if( deleteFailed ) {
 			await Dialogs.ShowMessageAsync(
 				$"Could not completely delete '{localDirectory}'. One or more files may be open or read-only.",
 				"Delete Failed", MessageBoxButtons.OK, MessageBoxIcon.Error );
@@ -580,8 +564,7 @@ public sealed partial class HackFileManagerViewModel
 	private Task ForceUndoOtherMachineAsync() => GuardUnlockedAsync(
 		"Force undo checkout (other machine)",
 		"Force Undo Checkout",
-		async () =>
-		{
+		async () => {
 			int currentUserId = _session.Current.UserId;
 			int? currentNodeId = _session.Current.NodeId;
 			EntryRow[] targets = [ .. SelectedEntries.Where( e =>
@@ -597,15 +580,13 @@ public sealed partial class HackFileManagerViewModel
 		} );
 
 	[RelayCommand( CanExecute = nameof( CanLogicalDeleteSelected ) )]
-	private Task LogicalDeleteSelectedAsync() => GuardUnlockedAsync( "Logical delete selected", "Logical Delete", async () =>
-	{
+	private Task LogicalDeleteSelectedAsync() => GuardUnlockedAsync( "Logical delete selected", "Logical Delete", async () => {
 		if( RemoteIds( SelectedEntries.Where( static e => e.Status != FileStatus.Dt ) ) is { Length: > 0 } ids )
 			await ConfirmLogicalDeleteAsync( ids, ActionRules.BuildLogicalDeleteSelectedPrompt( ids.Length ) );
 	} );
 
 	[RelayCommand( CanExecute = nameof( CanRestoreSelected ) )]
-	private Task RestoreSelectedAsync() => GuardUnlockedAsync( "Restore selected", "Restore", async () =>
-	{
+	private Task RestoreSelectedAsync() => GuardUnlockedAsync( "Restore selected", "Restore", async () => {
 		int[] ids = RemoteIds( SelectedEntries.Where( static e => e.Status == FileStatus.Dt ) );
 		if( ids.Length == 0 )
 			return;
@@ -629,13 +610,11 @@ public sealed partial class HackFileManagerViewModel
 	} );
 
 	[RelayCommand( CanExecute = nameof( CanCommitSelected ) )]
-	private Task CommitSelectedAsync() => GuardAsync( "Commit selected", async () =>
-	{
+	private Task CommitSelectedAsync() => GuardAsync( "Commit selected", async () => {
 		int currentUserId = _session.Current.UserId;
 		int? currentNodeId = _session.Current.NodeId;
 		List<string> paths = [];
-		foreach( EntryRow entry in SelectedEntries )
-		{
+		foreach( EntryRow entry in SelectedEntries ) {
 			if( ActionRules.IsCheckedOutByMeOnOtherNode( entry, currentUserId, currentNodeId )
 				|| entry.Status is not ( FileStatus.Lo or FileStatus.Lm or FileStatus.Cm ) )
 				continue;
@@ -651,8 +630,7 @@ public sealed partial class HackFileManagerViewModel
 	[RelayCommand( CanExecute = nameof( CanUseSavedDownload ) )]
 	private Task ResumeSavedDownloadAsync() => RunWorkflowExecuteAsync(
 		"Resume Download",
-		async token =>
-		{
+		async token => {
 			PdmResult<DownloadOutcomeDto> res = await _workflow.ExecuteResumeDownloadAsync( ct: token );
 			if( !IsDisposed )
 				RefreshResumableDownload();
@@ -662,11 +640,12 @@ public sealed partial class HackFileManagerViewModel
 		refresh: FileManagerRefresh.All );
 
 	[RelayCommand( CanExecute = nameof( CanUseSavedDownload ) )]
-	private Task ClearSavedDownloadAsync() => GuardUnlockedAsync( "Clear saved download", "Clear Saved Download", async () =>
-	{
-		await Task.Run( _workflow.ClearResumableDownload );
-		if( !IsDisposed )
-			RefreshResumableDownload();
+	private Task ClearSavedDownloadAsync() => this.GuardUnlockedAsync( "Clear saved download", "Clear Saved Download", async () => {
+		PdmResult res = await this._workflow.ClearResumableDownloadAsync( this._pageCancellation.Token );
+		if( !res.IsSuccess && res.Error is { } err && err.Code != PdmErrorCode.Cancelled )
+			await this.Dialogs.ShowErrorAsync( err );
+		if( !this.IsDisposed )
+			this.RefreshResumableDownload();
 	} );
 
 	[RelayCommand( CanExecute = nameof( CanOpenSelected ) )]
@@ -699,8 +678,7 @@ public sealed partial class HackFileManagerViewModel
 			() => Task.Run( () => _files.OpenContainingFolders( SelectedEntries ) ) );
 
 	[RelayCommand( CanExecute = nameof( CanLocalDeleteSelected ) )]
-	private Task LocalDeleteSelectedAsync() => GuardUnlockedAsync( "Delete local files", "Delete Local Files", async () =>
-	{
+	private Task LocalDeleteSelectedAsync() => GuardUnlockedAsync( "Delete local files", "Delete Local Files", async () => {
 		string? localDirectory = SelectedLocalDirectory;
 		if( string.IsNullOrWhiteSpace( localDirectory ) )
 			return;
@@ -716,22 +694,19 @@ public sealed partial class HackFileManagerViewModel
 			return;
 
 		IReadOnlyList<string> remaining = [];
-		await RunSerializedOperationAsync( "Delete Local Files", async () =>
-		{
+		await RunSerializedOperationAsync( "Delete Local Files", async () => {
 			string[] targetPaths = [ .. foundFiles.Select( static f => f.FullName ) ];
 			using( _localFiles.Suspend() )
 				await Task.Run( () => _files.DeleteFiles( foundFiles ) );
 
 			remaining = await Task.Run( () => ActionRules.FindRemainingFiles( targetPaths ) );
-			if( remaining.Count > 0 )
-			{
+			if( remaining.Count > 0 ) {
 				string failedList = string.Join( Environment.NewLine, remaining.Take( 6 ) );
 				Reporter.Log( StatusMessage.ERROR, $"Failed to delete {remaining.Count} local file(s): {failedList}" );
 			}
 			RefreshOrMarkStale( FileManagerRefresh.Entries );
 		} );
-		if( remaining.Count > 0 )
-		{
+		if( remaining.Count > 0 ) {
 			string preview = string.Join( Environment.NewLine, remaining.Take( 6 ) );
 			string suffix = remaining.Count > 6 ? $"{Environment.NewLine}…and {remaining.Count - 6} more" : string.Empty;
 			await Dialogs.ShowMessageAsync(
@@ -743,11 +718,9 @@ public sealed partial class HackFileManagerViewModel
 	} );
 
 	[RelayCommand( CanExecute = nameof( CanPermanentDeleteSelected ) )]
-	private Task PermanentDeleteSelectedAsync() => GuardUnlockedAsync( "Permanent delete", "Permanent Delete", async () =>
-	{
+	private Task PermanentDeleteSelectedAsync() => GuardUnlockedAsync( "Permanent delete", "Permanent Delete", async () => {
 		IReadOnlyList<int> ids = RemoteIds( SelectedEntries );
-		if( ids.Count == 0 )
-		{
+		if( ids.Count == 0 ) {
 			await Dialogs.ShowMessageAsync( "No entries to delete." );
 			return;
 		}
@@ -755,8 +728,7 @@ public sealed partial class HackFileManagerViewModel
 			_workflow.PlanPermanentDeleteAsync( new PlanPermanentDeleteRequest( ids ), _pageCancellation.Token ) );
 		if( plan is null )
 			return;
-		if( !plan.CurrentUserIsAdmin )
-		{
+		if( !plan.CurrentUserIsAdmin ) {
 			await Dialogs.ShowMessageAsync(
 				"Permanent delete requires PDM Administrator permissions.",
 				"Permission Denied",
@@ -782,8 +754,7 @@ public sealed partial class HackFileManagerViewModel
 				ct: token ),
 			suspendWatcher: true,
 			refresh: FileManagerRefresh.All,
-			buildOutcome: ( cancelled, _, res ) =>
-			{
+			buildOutcome: ( cancelled, _, res ) => {
 				if( res is { IsSuccess: false, Error: { } err } && err.Code != PdmErrorCode.Cancelled )
 					return (err.Message, "Error", MessageBoxIcon.Error);
 				bool deleted = res is { IsSuccess: true, Value.DeletedEntryIds.Count: > 0 };
@@ -799,8 +770,7 @@ public sealed partial class HackFileManagerViewModel
 	private Task UploadPreviewImageAsync() => GuardAsync( "Upload preview image", UploadPreviewImageCoreAsync );
 
 	private Task WithHistoryVersionAsync( Func<HpVersion, Task> act )
-		=> GuardUnlockedAsync( "Version history", "Version History Action", async () =>
-		{
+		=> GuardUnlockedAsync( "Version history", "Version History Action", async () => {
 			if( SelectedHistory?.Version is not > 0 )
 				return;
 			if( await Task.Run( () => _files.GetVersionAsync( SelectedHistory.Version ), _pageCancellation.Token ) is { } version )
@@ -810,8 +780,7 @@ public sealed partial class HackFileManagerViewModel
 	private Task RunHistoryActionAsync( HpVersion version, bool toTemp, bool open )
 		=> RunTrackedSerializedAsync(
 			open ? "Open Version" : "Download Version",
-			async token =>
-			{
+			async token => {
 				string folder = await Task.Run( () => _files.DownloadVersionAsync( version, toTemp, token ), token );
 				if( open && !string.IsNullOrEmpty( folder ) && !string.IsNullOrEmpty( version.name ) )
 					await Task.Run( () => _files.OpenFile( Path.Combine( folder, version.name ) ), token );
@@ -832,8 +801,7 @@ public sealed partial class HackFileManagerViewModel
 
 	private async Task MoveHistoryCoreAsync( HpVersion version, bool toTemp )
 	{
-		(VersionMovePlan plan, bool fromExists, bool toExists) = await Task.Run( () =>
-		{
+		(VersionMovePlan plan, bool fromExists, bool toExists) = await Task.Run( () => {
 			VersionMovePlan movePlan = _files.PlanMove( version, toTemp );
 			return (movePlan, movePlan.From.Exists, movePlan.To.Exists);
 		}, _pageCancellation.Token );
@@ -854,10 +822,8 @@ public sealed partial class HackFileManagerViewModel
 	}
 
 	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
-	private Task DownloadHistoryAsync() => WithHistoryVersionAsync( async version =>
-	{
-		if( !await _files.HasConflictingLocalCopyAsync( version, _pageCancellation.Token ) )
-		{
+	private Task DownloadHistoryAsync() => WithHistoryVersionAsync( async version => {
+		if( !await _files.HasConflictingLocalCopyAsync( version, _pageCancellation.Token ) ) {
 			await RunHistoryActionAsync( version, toTemp: false, open: false );
 			return;
 		}
@@ -888,36 +854,36 @@ public sealed partial class HackFileManagerViewModel
 
 	[RelayCommand( CanExecute = nameof( CanRunHistoryAction ) )]
 	private Task DownloadHistoryWithDependenciesAsync()
-		=> GuardUnlockedAsync( "Download version with dependencies", "Download Version", async () =>
-		{
-			if( SelectedHistory is not { Version: not 0 } row )
+		=> this.GuardUnlockedAsync( "Download version with dependencies", "Download Version", async () => {
+			if( this.SelectedHistory is not { Version: not 0 } row )
 				return;
-			if( await _workflow.PlanVersionDownloadAsync( row.Version, _pageCancellation.Token ) is not { } plan )
+			HpVersion? v = await Task.Run( () => this._files.GetVersionAsync( row.Version ), this._pageCancellation.Token );
+			if( v is null )
 				return;
-			VersionDownloadPlanDto? dtoPlan = await PlanOrShowErrorAsync(
-				_workflow.PlanVersionDownloadAsync(
-					new PlanVersionDownloadRequest( plan.VersionIds, DownloadTargetKind.WorkingFolder ),
-					_pageCancellation.Token ) );
+			VersionDownloadPlanDto? dtoPlan = await this.PlanOrShowErrorAsync(
+				this._workflow.PlanVersionDownloadAsync(
+					new PlanVersionDownloadRequest( [ row.Version ], DownloadTargetKind.WorkingFolder ),
+					this._pageCancellation.Token ) );
 			if( dtoPlan is null )
 				return;
 
-			HpVersion v = plan.Version;
-			string intro = plan.IsLatest
+			bool isLatest = this.SelectedEntries.FirstOrDefault()?.LatestId == row.Version;
+			string intro = isLatest
 				? "You are trying to download the latest version and dependencies. Continue?"
 				: "You are trying to download a previous version and dependencies. Continue?";
-			string message = $"{intro}\nVersion IDs: {string.Join( ", ", plan.VersionIds )}\nversion:\n"
+			string message = $"{intro}\nVersion IDs: {string.Join( ", ", dtoPlan.VersionIds )}\nversion:\n"
 				+ $"\tName = {v.name}\n\tID = {v.id}\n\tSize = {v.file_size}\n\tChecksum = {v.checksum}\n"
 				+ $"\tMod Date = {v.file_modify_stamp}\n\tWin DL Path = {v.WinPathway}";
 
-			DialogResult choice = await Dialogs.ShowMessageAsync( message, "Version Download", MessageBoxButtons.YesNoCancel );
+			DialogResult choice = await this.Dialogs.ShowMessageAsync( message, "Version Download", MessageBoxButtons.YesNoCancel );
 			if( choice != DialogResult.Yes )
 				return;
 
-			PdmResult<DownloadOutcomeDto>? result = await RunWorkflowExecuteAsync(
+			PdmResult<DownloadOutcomeDto>? result = await this.RunWorkflowExecuteAsync(
 				"Download Version",
-				token => _workflow.ExecuteDownloadVersionsAsync(
+				token => this._workflow.ExecuteDownloadVersionsAsync(
 					new ExecuteDownloadVersionsCommand(
-						plan.VersionIds,
+						[ row.Version ],
 						DownloadTargetKind.WorkingFolder,
 						FileConflictResolution.Overwrite,
 						ExpectedPlanDigest: dtoPlan.PlanDigest ),
@@ -926,8 +892,8 @@ public sealed partial class HackFileManagerViewModel
 				refresh: FileManagerRefresh.All,
 				buildOutcome: static ( _, _, _ ) => null );
 			if( result is { Value.FailedVersionIds: { Count: > 0 } failed } )
-				await Dialogs.ShowMessageAsync( $"Failed to download version IDs: {string.Join( ", ", failed )}" );
+				await this.Dialogs.ShowMessageAsync( $"Failed to download version IDs: {string.Join( ", ", failed )}" );
 			else if( result is { IsSuccess: false, Error: { } err } && err.Code != PdmErrorCode.Cancelled )
-				await Dialogs.ShowErrorAsync( err );
+				await this.Dialogs.ShowErrorAsync( err );
 		} );
 }

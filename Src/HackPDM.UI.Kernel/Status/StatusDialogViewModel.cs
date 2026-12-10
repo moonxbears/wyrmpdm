@@ -4,16 +4,14 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
-using HackPDM.Core.Configuration;
-using HackPDM.Core.Odoo;
-using HackPDM.Core.Ops;
-using HackPDM.Core.Pdm;
-using HackPDM.Core.Services;
-using HackPDM.Infrastructure;
-
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
+using HackPDM.Core.Configuration;
+using HackPDM.Core.Odoo;
+using HackPDM.Core.Pdm;
+using HackPDM.Core.Services;
+using HackPDM.Infrastructure;
 using HackPDM.Presentation.Contracts;
 using HackPDM.UI.Kernel.Hosting;
 
@@ -48,8 +46,8 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 	private readonly Action _cancelSilentOperation;
 	private readonly Action? _togglePauseOperation;
 	private readonly Func<Task>? _resumeSavedDownload;
-	private readonly Action? _clearSavedDownload;
-	private readonly Func<DownloadResumeState?>? _getResumableDownload;
+	private readonly Func<Task>? _clearSavedDownload;
+	private readonly Func<Task<DownloadResumeDto?>>? _getResumableDownload;
 	private readonly IDialogService _dialogs;
 	private readonly UiFlushScheduler _uiFlush;
 	private readonly Timer _rateRefreshTimer;
@@ -80,10 +78,8 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 
 	public event Action? OperationCompleted;
 
-	public static int HistoryLength
-	{
-		get
-		{
+	public static int HistoryLength {
+		get {
 			int cached = Volatile.Read( ref _cachedHistoryLength );
 			if( cached >= 0 )
 				return cached;
@@ -102,8 +98,8 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 		Action? cancelSilentOperation = null,
 		Action? togglePauseOperation = null,
 		Func<Task>? resumeSavedDownload = null,
-		Action? clearSavedDownload = null,
-		Func<DownloadResumeState?>? getResumableDownload = null,
+		Func<Task>? clearSavedDownload = null,
+		Func<Task<DownloadResumeDto?>>? getResumableDownload = null,
 		IPdmOperationLock? operationLock = null )
 		: base( operationLock, attachImmediately: true )
 	{
@@ -129,7 +125,7 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 
 		_uiFlush = new UiFlushScheduler( UiFlushIntervalMs, RunUiFlush, HasPendingUiWork );
 		_rateRefreshTimer = new Timer(
-			static s => ( (StatusDialogViewModel)s! ).RefreshRatesIfActive(),
+			static s => ( ( StatusDialogViewModel )s! ).RefreshRatesIfActive(),
 			this, Timeout.Infinite, Timeout.Infinite );
 	}
 
@@ -149,8 +145,7 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 	public bool IsActivelyRunning => _ui.IsInProcess && PauseState != OperationPauseState.Paused;
 	public bool ShowPauseButton => _ui.IsInProcess && CanPause;
 	public bool CanTogglePause => _ui.IsInProcess && CanPause && PauseState != OperationPauseState.Pausing;
-	public string PauseButtonText => PauseState switch
-	{
+	public string PauseButtonText => PauseState switch {
 		OperationPauseState.Pausing => "Pausing…",
 		OperationPauseState.Paused => "Resume",
 		_ => "Pause",
@@ -170,8 +165,7 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 	public int WarningCount => _progress.TotalWarningCount;
 	public int ErrorCount => _progress.TotalErrorCount;
 
-	public int GetTotalCount( StatusMessage kind ) => kind switch
-	{
+	public int GetTotalCount( StatusMessage kind ) => kind switch {
 		StatusMessage.ERROR => ErrorCount,
 		StatusMessage.INFO => InfoCount,
 		_ => WarningCount,
@@ -183,10 +177,8 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 	public string ErrorSummaryText => ErrorCount == 1 ? "1 error" : $"{ErrorCount} errors";
 
 	public string CompactProgressText => _ui.CompactProgressText;
-	public string ProgressText
-	{
-		get
-		{
+	public string ProgressText {
+		get {
 			float pct = MaxCount > 0 ? Math.Clamp( TotalProcessed / (float)MaxCount * 100f, 0f, 100f ) : 0f;
 			return $"({pct:f2}%)\n{TotalProcessed} / {MaxCount}";
 		}
@@ -217,8 +209,7 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 		HistoryLength = clamped;
 		HistorySetting.Queue( clamped );
 
-		UiDispatcher.RunOrPost( () =>
-		{
+		UiDispatcher.RunOrPost( () => {
 			foreach( var buffer in _allLogBuffers )
 				buffer.Resize( clamped );
 			SyncProgressFromGate();
@@ -232,8 +223,7 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 	{
 		if( !_progress.EndOuterScope( wasCancelled, hasErrors ) )
 			return;
-		UiDispatcher.RunOrPost( () =>
-		{
+		UiDispatcher.RunOrPost( () => {
 			if( IsDisposed )
 				return;
 			FlushAllPendingLogsCore();
@@ -265,29 +255,26 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 		if( !await LockGate.EnsureNotLockedAsync( _dialogs, "Resume Download" )
 			|| _resumeSavedDownload is not { } resume )
 			return;
-		try
-		{
+		try {
 			await resume();
 			if( !IsDisposed )
 				UiDispatcher.RunOrPost( () => OperationCompleted?.Invoke() );
-		}
-		catch( PdmOperationInProgressException ex )
-		{
+		} catch( PdmOperationInProgressException ex ) {
 			await _dialogs.ShowMessageAsync(
 				ex.Message, "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
 		}
 	}
 
 	[RelayCommand( CanExecute = nameof( CanClearSavedDownload ) )]
-	private void ClearSavedDownload()
+	private async Task ClearSavedDownloadAsync()
 	{
-		using( IDisposable? lease = LockGate.Lock?.TryAcquire( "Clear Saved Download" ) )
-		{
-			if( LockGate.Lock is not null && lease is null )
+		using( IDisposable? lease = this.LockGate.Lock?.TryAcquire( "Clear Saved Download" ) ) {
+			if( this.LockGate.Lock is not null && lease is null )
 				return;
-			_clearSavedDownload?.Invoke();
+			if( this._clearSavedDownload is { } clear )
+				await clear();
 		}
-		RefreshResumableDownloadState();
+		this.RefreshResumableDownloadState();
 	}
 
 	public void RefreshResumableDownloadState()
@@ -300,19 +287,15 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 	private async Task OpenLogsFolderAsync()
 	{
 		string dir = HackLogger.LogDirectory;
-		try
-		{
-			await Task.Run( () =>
-			{
+		try {
+			await Task.Run( () => {
 				Directory.CreateDirectory( dir );
 				if( HackAppHost.TryGetServices( out IEditionServiceProvider? sp ) && sp?.GetOptional<IDesktopShellService>() is { } shell )
 					shell.OpenFolder( dir );
 				else
 					ShellLauncher.OpenFolder( dir );
 			} );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( "StatusDialog", $"Could not open logs folder '{dir}'", ex );
 		}
 	}
@@ -345,8 +328,7 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 		UpdateRateTimer( false, stopTimer );
 		CancelPendingUiFlush();
 
-		UiDispatcher.RunOrPost( () =>
-		{
+		UiDispatcher.RunOrPost( () => {
 			if( IsInProcess )
 				return;
 			CancelPendingUiFlush();
@@ -367,8 +349,7 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 			"Cancel Operation?",
 			MessageBoxButtons.OKCancel,
 			MessageBoxIcon.Warning );
-		if( close )
-		{
+		if( close ) {
 			_cancelSilentOperation();
 			SetInProcess( false );
 		}
@@ -410,8 +391,7 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 		if( !_progress.IsInProcess )
 			_uiFlush.Cancel();
 
-		UiDispatcher.RunOrPost( () =>
-		{
+		UiDispatcher.RunOrPost( () => {
 			if( IsDisposed )
 				return;
 			if( !_progress.IsInProcess )
@@ -460,21 +440,23 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 
 	private async Task RefreshResumableDownloadStateAsync()
 	{
-		try
-		{
-			DownloadResumeState? state = await Task.Run( () => _getResumableDownload?.Invoke() ).ConfigureAwait( false );
-			bool has = state is { HasRemainingWork: true };
-			string summary = has ? state!.FormatSummary() : string.Empty;
-			UiDispatcher.RunOrPost( () =>
-			{
-				if( IsDisposed )
+		try {
+			DownloadResumeDto? state = this._getResumableDownload is { } getter
+				? await getter().ConfigureAwait( false )
+				: null;
+			bool has = state is { IsValid: true };
+			string summary = has
+				? ( !string.IsNullOrWhiteSpace( state!.Summary )
+					? state.Summary!
+					: $"{state.OperationName}: {state.RemainingVersionIds.Count} file(s) remaining" )
+				: string.Empty;
+			UiDispatcher.RunOrPost( () => {
+				if( this.IsDisposed )
 					return;
-				HasResumableDownload = has;
-				ResumableDownloadSummary = summary;
+				this.HasResumableDownload = has;
+				this.ResumableDownloadSummary = summary;
 			} );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( "StatusDialog", $"Could not check resumable download state: {ex.Message}", ex );
 		}
 	}
@@ -513,8 +495,7 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 		bool warningsAdded;
 		bool errorsAdded;
 		string latestProcessing;
-		try
-		{
+		try {
 			Volatile.Write( ref _logDirty, 0 );
 			if( !_logBuffer.Drain( LatestProcessingMessage, out LogDrainBatch batch, drainAllPriority: drainAllPriority ) )
 				return;
@@ -536,9 +517,7 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 			if( errorsAdded )
 				OErrorsOnly.AddRange( batch.ErrorsOnly );
 			_logBuffer.ResetBatchScratch();
-		}
-		finally
-		{
+		} finally {
 			_isFlushingLogs = false;
 		}
 
@@ -567,8 +546,7 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 		UpdateRateTimer( startRate, stopRate );
 		if( !refresh || IsDisposed )
 			return;
-		if( immediate )
-		{
+		if( immediate ) {
 			UiDispatcher.RunOrPost( SyncProgressFromGate );
 			return;
 		}
@@ -580,14 +558,12 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 	{
 		if( IsDisposed || ( !start && !stop ) )
 			return;
-		try
-		{
+		try {
 			if( stop )
 				_rateRefreshTimer.Change( Timeout.Infinite, Timeout.Infinite );
 			if( start )
 				_rateRefreshTimer.Change( RateRefreshIntervalMs, RateRefreshIntervalMs );
-		}
-		catch( ObjectDisposedException ) { }
+		} catch( ObjectDisposedException ) { }
 	}
 
 	private void RefreshRatesIfActive()
@@ -626,15 +602,13 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 		ProgressSnapshot ns = next.Snapshot;
 		bool inProc = NotifyIf( ps.IsInProcess, ns.IsInProcess,
 			nameof( IsInProcess ), nameof( CanSortLogColumns ), nameof( ShowResumableDownloadBanner ) );
-		if( inProc )
-		{
+		if( inProc ) {
 			CancelCommand.NotifyCanExecuteChanged();
 			ResumeSavedDownloadCommand.NotifyCanExecuteChanged();
 			ClearSavedDownloadCommand.NotifyCanExecuteChanged();
 		}
 		bool pauseChg = NotifyIf( ps.PauseState, ns.PauseState, nameof( PauseState ), nameof( PauseButtonText ) );
-		if( inProc | NotifyIf( ps.CanPause, ns.CanPause, nameof( CanPause ) ) | pauseChg )
-		{
+		if( inProc | NotifyIf( ps.CanPause, ns.CanPause, nameof( CanPause ) ) | pauseChg ) {
 			Notify( nameof( IsActivelyRunning ), nameof( ShowPauseButton ),
 				nameof( CanTogglePause ), nameof( IsPausing ), nameof( IsPaused ) );
 			TogglePauseCommand.NotifyCanExecuteChanged();
@@ -682,19 +656,14 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 			Volatile.Write( ref _latestBox, value );
 			if( Interlocked.CompareExchange( ref _scheduled, 1, 0 ) != 0 )
 				return;
-			_ = Task.Run( () =>
-			{
-				try
-				{
-					lock( SettingsSaveLock )
-					{
+			_ = Task.Run( () => {
+				try {
+					lock( SettingsSaveLock ) {
 						Volatile.Write( ref _scheduled, 0 );
 						if( Volatile.Read( ref _latestBox ) is T toSave )
 							HackDefaults.Instance.SettingsProvider?.Set( key, toSave );
 					}
-				}
-				catch( Exception ex )
-				{
+				} catch( Exception ex ) {
 					Volatile.Write( ref _scheduled, 0 );
 					HackLogger.Warn( "StatusDialog", $"Could not persist {key}: {ex.Message}", ex );
 				}

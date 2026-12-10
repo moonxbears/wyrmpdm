@@ -23,7 +23,7 @@ public sealed partial class SwFileReader : ISwDocumentReader
 	public readonly record struct SwProperty( string Configuration, string Name, string Type, object Value );
 
 	/// <summary>Lists the direct file references of a SolidWorks document (excluding virtual components and self).</summary>
-	public List<string[]>? GetDependencies( string fileName, bool deep = false, bool noInterrupt = false )
+	public List<string[]>? GetDependencies( string fileName, bool noInterrupt = false )
 		=> OpenStore( fileName, noInterrupt ) is { } store
 			? FormatDependencyPairs( store, fileName )
 			: null;
@@ -59,13 +59,10 @@ public sealed partial class SwFileReader : ISwDocumentReader
 				paths.Add( path );
 		}
 
-		if( store.Get( "SwDocContentMgr/SwDocContentMgrInfo" ) is { } contentMgr )
-		{
+		if( store.Get( "SwDocContentMgr/SwDocContentMgrInfo" ) is { } contentMgr ) {
 			bool first = true;
-			foreach( string path in Utf16Paths( contentMgr, allowNullDelimitedUnicode: true ) )
-			{
-				if( first )
-				{
+			foreach( string path in Utf16Paths( contentMgr, allowNullDelimitedUnicode: true ) ) {
+				if( first ) {
 					first = false;
 					seen.Add( path );
 					continue;
@@ -80,17 +77,13 @@ public sealed partial class SwFileReader : ISwDocumentReader
 		List<string>? tree = ParseXml( store.GetText( "swXmlContents/COMPINSTANCETREE" ) ) is { } treeDoc
 			? [ .. TreePaths( treeDoc ) ]
 			: null;
-		if( store.Get( "Header2" ) is { } header )
-		{
+		if( store.Get( "Header2" ) is { } header ) {
 			HashSet<string>? inTree = tree is null ? null : new HashSet<string>( tree, StringComparer.OrdinalIgnoreCase );
-			foreach( string path in Utf16Paths( header, allowNullDelimitedUnicode: false ) )
-			{
+			foreach( string path in Utf16Paths( header, allowNullDelimitedUnicode: false ) ) {
 				if( inTree is null || inTree.Contains( path ) )
 					TryAddRef( path );
 			}
-		}
-		else if( tree is not null )
-		{
+		} else if( tree is not null ) {
 			foreach( string path in tree )
 				TryAddRef( path );
 		}
@@ -113,27 +106,22 @@ public sealed partial class SwFileReader : ISwDocumentReader
 
 		// configurations: "docProps/Config-N-Properties.xml" (2015+) or "Config-N-Properties" (OLE)
 		SortedDictionary<int, (string Name, bool Xml)> configStreams = [];
-		foreach( string name in store.Names )
-		{
+		foreach( string name in store.Names ) {
 			if( ConfigXmlStream().Match( name ) is { Success: true } x && int.TryParse( x.Groups[ 1 ].Value, CultureInfo.InvariantCulture, out int xIdx ) )
-				configStreams[ xIdx ] = ( name, true );
+				configStreams[ xIdx ] = (name, true);
 			else if( ConfigOleStream().Match( name ) is { Success: true } o && int.TryParse( o.Groups[ 1 ].Value, CultureInfo.InvariantCulture, out int oIdx ) )
-				configStreams.TryAdd( oIdx, ( name, false ) );
+				configStreams.TryAdd( oIdx, (name, false) );
 		}
 		if( configStreams.Count == 0 )
 			return result;
 
 		Dictionary<int, string> names = ConfigurationNames( store, configStreams.Keys );
-		foreach( (int index, (string stream, bool xml)) in configStreams )
-		{
+		foreach( (int index, (string stream, bool xml)) in configStreams ) {
 			string config = names[ index ];
-			if( xml )
-			{
+			if( xml ) {
 				if( store.GetText( stream ) is { } text )
 					result.AddRange( MapXmlProperties( text, config ) );
-			}
-			else if( store.Get( stream ) is { } bytes )
-			{
+			} else if( store.Get( stream ) is { } bytes ) {
 				result.AddRange( MapOleProperties( bytes, config ) );
 			}
 		}
@@ -146,8 +134,7 @@ public sealed partial class SwFileReader : ISwDocumentReader
 		Dictionary<int, string> names = ConfigHeaderReader.ReadNames( store );
 		Dictionary<int, string> result = [];
 		List<int> list = [ .. indexes ];
-		foreach( int index in list )
-		{
+		foreach( int index in list ) {
 			if( names.TryGetValue( index, out string? name ) || ( name = CutListName( store, index ) ) is not null )
 				result[ index ] = name;
 		}
@@ -164,15 +151,12 @@ public sealed partial class SwFileReader : ISwDocumentReader
 	{
 		if( !SwDocumentTypes.IsSolidWorks( fileName ) )
 			return null;
-		try
-		{
+		try {
 			SwStreamStore store = SwStreamStore.Open( fileName );
 			if( store.Format == SwStreamStore.ContainerFormat.Unknown )
 				throw new InvalidDataException( $"not a recognised SolidWorks file format: {fileName}" );
 			return store;
-		}
-		catch( Exception e ) when( noInterrupt && e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException )
-		{
+		} catch( Exception e ) when( noInterrupt && e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException ) {
 			return null;
 		}
 	}
@@ -185,7 +169,7 @@ public sealed partial class SwFileReader : ISwDocumentReader
 
 	private static string? ActiveConfiguration( SwStreamStore store )
 		=> ParseXml( store.GetText( "docProps/ISolidWorksInformation.xml" ) )?.Descendants()
-			.Where( static e => e.Name.LocalName == "property" && (string?)e.Attribute( "name" ) == "SW-Configuration Name" )
+			.Where( static e => e.Name.LocalName == "property" && ( string? )e.Attribute( "name" ) == "SW-Configuration Name" )
 			.Select( static e => e.Elements().FirstOrDefault()?.Value )
 			.FirstOrDefault( static v => !string.IsNullOrEmpty( v ) );
 
@@ -208,12 +192,9 @@ public sealed partial class SwFileReader : ISwDocumentReader
 	{
 		if( xml is null )
 			return null;
-		try
-		{
+		try {
 			return XDocument.Parse( xml );
-		}
-		catch( System.Xml.XmlException )
-		{
+		} catch( System.Xml.XmlException ) {
 			return null;
 		}
 	}
@@ -228,8 +209,7 @@ public sealed partial class SwFileReader : ISwDocumentReader
 		XElement? section = doc.Descendants().FirstOrDefault( static e => e.Name.LocalName == "propertySection" && (string?)e.Attribute( "name" ) == "UserDefinedProperties" );
 		if( section is null )
 			yield break;
-		foreach( XElement property in section.Elements().Where( static e => e.Name.LocalName == "property" ) )
-		{
+		foreach( XElement property in section.Elements().Where( static e => e.Name.LocalName == "property" ) ) {
 			string name = (string?)property.Attribute( "name" ) ?? "";
 			if( name.Length == 0 )
 				continue;
@@ -245,15 +225,13 @@ public sealed partial class SwFileReader : ISwDocumentReader
 
 	private static IEnumerable<SwProperty> MapOleProperties( byte[] stream, string configuration )
 	{
-		foreach( (string name, ushort varType, object? value) in OlePropertySet.ReadUserDefined( stream ) )
-		{
+		foreach( (string name, ushort varType, object? value) in OlePropertySet.ReadUserDefined( stream ) ) {
 			if( name.Length == 0 || value is null )
 				continue;
-			(string type, object converted) = varType switch
-			{
-				OlePropertySet.VarType.LpStr or OlePropertySet.VarType.LpWStr or OlePropertySet.VarType.BStr => ( "text", value ),
-				OlePropertySet.VarType.Bool => ( "yesno", value ),
-				OlePropertySet.VarType.Date or OlePropertySet.VarType.FileTime => ( "date", value ),
+			(string type, object converted) = varType switch {
+				OlePropertySet.VarType.LpStr or OlePropertySet.VarType.LpWStr or OlePropertySet.VarType.BStr => ("text", value),
+				OlePropertySet.VarType.Bool => ("yesno", value),
+				OlePropertySet.VarType.Date or OlePropertySet.VarType.FileTime => ("date", value),
 				OlePropertySet.VarType.I1 or OlePropertySet.VarType.UI1
 					or OlePropertySet.VarType.I2 or OlePropertySet.VarType.UI2
 					or OlePropertySet.VarType.I4 or OlePropertySet.VarType.Int
@@ -261,41 +239,36 @@ public sealed partial class SwFileReader : ISwDocumentReader
 					or OlePropertySet.VarType.I8 or OlePropertySet.VarType.UI8
 					or OlePropertySet.VarType.R4 or OlePropertySet.VarType.R8
 					or OlePropertySet.VarType.Cy
-					=> TryToDecimal( value, out decimal num ) ? ( "number", (object)num ) : ( "", value ),
-				_ => ( "", value ),
+					=> TryToDecimal( value, out decimal num ) ? ("number", ( object )num) : ("", value),
+				_ => ("", value),
 			};
 			yield return new( configuration, name, type, converted );
 		}
 	}
 
-	private static (string Type, object Value) MapXmlValue( string vt, string text ) => vt switch
-	{
-		"lpstr" or "lpwstr" or "bstr" => ( "text", text ),
-		"bool" => ( "yesno", text.Trim().ToLowerInvariant() is "yes" or "true" or "1" or "-1" ),
+	private static (string Type, object Value) MapXmlValue( string vt, string text ) => vt switch {
+		"lpstr" or "lpwstr" or "bstr" => ("text", text),
+		"bool" => ("yesno", text.Trim().ToLowerInvariant() is "yes" or "true" or "1" or "-1"),
 		"filetime" or "date" => DateTime.TryParse( text, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out DateTime date )
-			? ( "date", date )
+			? ("date", date)
 			: string.Equals( vt, "filetime", StringComparison.Ordinal )
 				&& TryFromFileTimeUtc( text, out DateTime ftDate )
-				? ( "date", ftDate )
-				: ( "", text ),
+				? ("date", ftDate)
+				: ("", text),
 		"i1" or "i2" or "i4" or "i8" or "ui1" or "ui2" or "ui4" or "ui8" or "int" or "uint" or "r4" or "r8" or "decimal" or "cy"
 			=> decimal.TryParse( text, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal number )
-				? ( "number", number )
-				: ( "", text ),
-		_ => ( "", text ),
+				? ("number", number)
+				: ("", text),
+		_ => ("", text),
 	};
 
 	private static bool TryFromFileTimeUtc( string text, out DateTime date )
 	{
-		if( long.TryParse( text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long ft ) && ft >= 0 )
-		{
-			try
-			{
+		if( long.TryParse( text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long ft ) && ft >= 0 ) {
+			try {
 				date = DateTime.FromFileTimeUtc( ft );
 				return true;
-			}
-			catch( ArgumentOutOfRangeException )
-			{
+			} catch( ArgumentOutOfRangeException ) {
 			}
 		}
 		date = default;
@@ -304,18 +277,14 @@ public sealed partial class SwFileReader : ISwDocumentReader
 
 	private static bool TryToDecimal( object value, out decimal result )
 	{
-		if( ( value is double d && !double.IsFinite( d ) ) || ( value is float f && !float.IsFinite( f ) ) )
-		{
+		if( ( value is double d && !double.IsFinite( d ) ) || ( value is float f && !float.IsFinite( f ) ) ) {
 			result = 0;
 			return false;
 		}
-		try
-		{
+		try {
 			result = System.Convert.ToDecimal( value, CultureInfo.InvariantCulture );
 			return true;
-		}
-		catch( Exception e ) when( e is OverflowException or FormatException or InvalidCastException )
-		{
+		} catch( Exception e ) when( e is OverflowException or FormatException or InvalidCastException ) {
 			result = 0;
 			return false;
 		}

@@ -107,18 +107,15 @@ public class ClientUpdateTests : IDisposable
 		Assert.Equal( "lite", fallback.Edition );
 		Assert.Equal( "moonxbears/wyrmpdm", fallback.GitHubRepo );
 		Assert.Equal( "HackPDM-Lite-", fallback.AssetPrefix );
-		Assert.False( fallback.AllowLegacyScalarFallback );
 
 		StubMetadataAssembly fullAssembly = new(
 			new AssemblyMetadataAttribute( "HackPdmEdition", "full" ),
 			new AssemblyMetadataAttribute( "HackPdmGitHubRepo", "moonxbears/wyrmpdm-full" ),
-			new AssemblyMetadataAttribute( "HackPdmAssetPrefix", "HackPDM-Full-" ),
-			new AssemblyMetadataAttribute( "HackPdmAllowLegacyScalarFallback", "true" ) );
+			new AssemblyMetadataAttribute( "HackPdmAssetPrefix", "HackPDM-Full-" ) );
 		ClientEditionIdentity full = ClientUpdate.ResolveEdition( fullAssembly );
 		Assert.Equal( "full", full.Edition );
 		Assert.Equal( "moonxbears/wyrmpdm-full", full.GitHubRepo );
 		Assert.Equal( "HackPDM-Full-", full.AssetPrefix );
-		Assert.True( full.AllowLegacyScalarFallback );
 	}
 
 	[Fact]
@@ -149,12 +146,11 @@ public class ClientUpdateTests : IDisposable
 	private static (byte[] Bytes, string Sha256) InstallerBytes()
 	{
 		byte[] bytes = RandomNumberGenerator.GetBytes( 70_000 );
-		return ( bytes, Convert.ToHexStringLower( SHA256.HashData( bytes ) ) );
+		return (bytes, Convert.ToHexStringLower( SHA256.HashData( bytes ) ));
 	}
 
 	private static HttpClient MockHttpsClient( byte[]? payload, HttpStatusCode status = HttpStatusCode.OK )
-		=> new( new StubHttpMessageHandler( _ =>
-		{
+		=> new( new StubHttpMessageHandler( _ => {
 			HttpResponseMessage resp = new( status );
 			if( payload is not null )
 				resp.Content = new ByteArrayContent( payload );
@@ -178,13 +174,10 @@ public class ClientUpdateTests : IDisposable
 	{
 		bool ok = ClientUpdate.TryParseAllowedInstallerSource( source, out Uri? httpsUri, out string? uncPath, out string? error );
 		Assert.Equal( expectedAllowed, ok );
-		if( expectedAllowed )
-		{
+		if( expectedAllowed ) {
 			Assert.True( httpsUri is not null || uncPath is not null );
 			Assert.Null( error );
-		}
-		else
-		{
+		} else {
 			Assert.False( string.IsNullOrWhiteSpace( error ) );
 		}
 	}
@@ -201,8 +194,7 @@ public class ClientUpdateTests : IDisposable
 			@"\\?\C:\Temp\HackPDM-setup.exe",
 		];
 
-		foreach( string source in disallowed )
-		{
+		foreach( string source in disallowed ) {
 			string target = _dir.Combine( Guid.NewGuid().ToString( "N" ) );
 			Result<string> got = await ClientUpdate.DownloadInstallerAsync( source, DummySha, target );
 			Assert.False( got.Ok );

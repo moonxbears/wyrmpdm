@@ -9,11 +9,10 @@ namespace HackPDM.Presentation.Configuration;
 
 /// <summary>
 /// Pure C# settings persistence backend: off-UI-thread preload, UI-thread snapshot serialization,
-/// monotonic serialized disk writes, unreadable-file protection, per-section recovery, and legacy migration.
+/// monotonic serialized disk writes, unreadable-file protection, and per-section recovery.
 /// </summary>
 public sealed class AppSettingsBackend(
 	string settingsFilePath,
-	string legacyAppConfigPath,
 	Func<bool> isConfigOverridden,
 	Func<bool> hasUiThreadAccess,
 	Func<Action, CancellationToken, Task> runOnUiThreadAsync,
@@ -65,11 +64,9 @@ public sealed class AppSettingsBackend(
 	public bool IsUiConfigLoaded => Volatile.Read( ref _globalData ) is not null;
 	public bool IsUnreadableFileProtected => _unreadableFileProtected;
 
-	public AppUiConfig GlobalData
-	{
+	public AppUiConfig GlobalData {
 		get => Volatile.Read( ref _globalData ) ?? EnsureUiConfigLoaded( GetOrOpen() );
-		set
-		{
+		set {
 			Volatile.Write( ref _globalData, value ?? new AppUiConfig() );
 			onGlobalDataChanged?.Invoke();
 		}
@@ -84,12 +81,10 @@ public sealed class AppSettingsBackend(
 			return Task.FromCanceled<JsonFileSettingsProvider>( ct );
 
 		Task<JsonFileSettingsProvider> task;
-		lock( _preloadGate )
-		{
+		lock( _preloadGate ) {
 			if( _preloadTask is { IsFaulted: false, IsCanceled: false } existing )
 				task = existing;
-			else
-			{
+			else {
 				task = StartPreloadCoreAsync();
 				_preloadTask = task;
 			}
@@ -101,8 +96,7 @@ public sealed class AppSettingsBackend(
 	{
 		if( Volatile.Read( ref _settings ) is { } existing )
 			return existing;
-		lock( _openGate )
-		{
+		lock( _openGate ) {
 			if( _settings is { } existingLocked )
 				return existingLocked;
 			JsonFileSettingsProvider opened = OpenCore();
@@ -117,25 +111,21 @@ public sealed class AppSettingsBackend(
 	public bool Reload()
 	{
 		CancellationTokenSource? debounceToCancel;
-		lock( _saveGate )
-		{
+		lock( _saveGate ) {
 			_pendingUiConfig = null;
 			_debounceDeadlineTick = 0;
 			debounceToCancel = _debounceCts;
 			_debounceCts = null;
 		}
-		if( debounceToCancel is not null )
-		{
+		if( debounceToCancel is not null ) {
 			debounceToCancel.Cancel();
 			debounceToCancel.Dispose();
 		}
 
 		_writeSemaphore.Wait();
-		try
-		{
+		try {
 			JsonFileSettingsProvider settings = GetOrOpen();
-			if( !settings.Reload() )
-			{
+			if( !settings.Reload() ) {
 				_unreadableFileProtected = settings.IsWriteProtected;
 				return false;
 			}
@@ -144,9 +134,7 @@ public sealed class AppSettingsBackend(
 			Interlocked.Exchange( ref _corruptBackupCreated, 0 );
 			AppUiConfig reloaded = LoadUiConfig( settings );
 			Volatile.Write( ref _globalData, reloaded );
-		}
-		finally
-		{
+		} finally {
 			_writeSemaphore.Release();
 		}
 
@@ -159,23 +147,18 @@ public sealed class AppSettingsBackend(
 		JsonElement raw = settings.Get<JsonElement>( UiConfigKey );
 		if( raw.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null )
 			return new AppUiConfig();
-		if( raw.ValueKind != JsonValueKind.Object )
-		{
+		if( raw.ValueKind != JsonValueKind.Object ) {
 			HackLogger.Warn( "Settings", $"Unexpected JSON kind '{raw.ValueKind}' for {UiConfigKey}; using defaults." );
 			CreateUiConfigCorruptBackupOnce();
 			return new AppUiConfig();
 		}
 
-		try
-		{
-			if( raw.Deserialize<AppUiConfig>( AppUiConfig.JsonOptions ) is { } parsed )
-			{
+		try {
+			if( raw.Deserialize<AppUiConfig>( AppUiConfig.JsonOptions ) is { } parsed ) {
 				parsed.IsLoadedFromFile = true;
 				return parsed;
 			}
-		}
-		catch( Exception e ) when( e is JsonException or NotSupportedException )
-		{
+		} catch( Exception e ) when( e is JsonException or NotSupportedException ) {
 			HackLogger.Warn(
 				"Settings", $"Could not deserialize {UiConfigKey}; attempting per-section recovery: {e.Message}", e );
 			CreateUiConfigCorruptBackupOnce();
@@ -230,8 +213,7 @@ public sealed class AppSettingsBackend(
 		ReadOnlySpan<char> payload = raw.AsSpan( sep + 1 );
 		const NumberStyles floatStyle = NumberStyles.Float | NumberStyles.AllowThousands;
 		CultureInfo inv = CultureInfo.InvariantCulture;
-		return raw.AsSpan( 0, sep ) switch
-		{
+		return raw.AsSpan( 0, sep ) switch {
 			"System.String" => payload.ToString(),
 			"System.Boolean" when bool.TryParse( payload, out bool b ) => b,
 			"System.Int32" when int.TryParse( payload, NumberStyles.Integer, inv, out int i ) => i,
@@ -246,18 +228,13 @@ public sealed class AppSettingsBackend(
 	private Task<JsonFileSettingsProvider> StartPreloadCoreAsync()
 	{
 		Task<JsonFileSettingsProvider>? created = null;
-		created = Task.Run( () =>
-		{
-			try
-			{
+		created = Task.Run( () => {
+			try {
 				JsonFileSettingsProvider opened = GetOrOpen();
 				_ = EnsureUiConfigLoaded( opened );
 				return opened;
-			}
-			catch
-			{
-				lock( _preloadGate )
-				{
+			} catch {
+				lock( _preloadGate ) {
 					if( ReferenceEquals( _preloadTask, created ) )
 						_preloadTask = null;
 				}
@@ -270,14 +247,11 @@ public sealed class AppSettingsBackend(
 	private JsonFileSettingsProvider OpenCore()
 	{
 		JsonFileSettingsProvider settings = new( settingsFilePath );
-		if( settings.Errors.Count > 0 && File.Exists( settingsFilePath ) )
-		{
-			if( !HasUnreadableBackup( settingsFilePath ) )
-			{
+		if( settings.Errors.Count > 0 && File.Exists( settingsFilePath ) ) {
+			if( !HasUnreadableBackup( settingsFilePath ) ) {
 				if( TryBackUpFile( settingsFilePath, AtomicFileStore.UnreadableBackupSuffix ) is { } backupPath )
 					HackLogger.Warn( "Settings", $"Backed up unreadable settings file to '{backupPath}'." );
-				else
-				{
+				else {
 					_unreadableFileProtected = true;
 					HackLogger.Warn(
 						"Settings", $"Protecting unreadable settings file '{settingsFilePath}' because no backup exists." );
@@ -288,8 +262,6 @@ public sealed class AppSettingsBackend(
 
 		if( !settings.Existed && !isConfigOverridden() )
 			importPackagedSettings?.Invoke( settings );
-		if( !settings.Existed && settings.Errors.Count == 0 && !settings.Contains( UiConfigKey ) )
-			TryImportLegacyAppConfig( settings );
 		return settings;
 	}
 
@@ -308,22 +280,16 @@ public sealed class AppSettingsBackend(
 		CancellationToken ct,
 		bool warnOnError = false )
 	{
-		if( hasUiThreadAccess() )
-		{
+		if( hasUiThreadAccess() ) {
 			RecordSnapshot( config, startWorker, cancelDebounce );
 			return;
 		}
-		try
-		{
+		try {
 			await runOnUiThreadAsync( () => RecordSnapshot( config, startWorker, cancelDebounce ), ct )
 				.ConfigureAwait( false );
-		}
-		catch( InvalidOperationException ) when( !warnOnError )
-		{
+		} catch( InvalidOperationException ) when( !warnOnError ) {
 			RecordSnapshot( config, startWorker, cancelDebounce );
-		}
-		catch( Exception e ) when( warnOnError )
-		{
+		} catch( Exception e ) when( warnOnError ) {
 			HackLogger.Warn( "Settings", $"Could not enqueue UI config save from background thread: {e.Message}", e );
 		}
 	}
@@ -332,25 +298,20 @@ public sealed class AppSettingsBackend(
 	{
 		CancellationTokenSource? debounceToCancel = null;
 		JsonElement snapshot = JsonSerializer.SerializeToElement( config, AppUiConfig.JsonOptions );
-		lock( _saveGate )
-		{
-			_pendingUiConfig = ( ++_latestSaveSeq, snapshot );
+		lock( _saveGate ) {
+			_pendingUiConfig = (++_latestSaveSeq, snapshot);
 			config.IsLoadedFromFile = true;
-			if( cancelDebounce )
-			{
+			if( cancelDebounce ) {
 				_debounceDeadlineTick = 0;
 				debounceToCancel = _debounceCts;
 				_debounceCts = null;
-			}
-			else if( startWorker )
-			{
+			} else if( startWorker ) {
 				_debounceDeadlineTick = _debounceMs > 0 ? Environment.TickCount64 + _debounceMs : 0;
 				if( _scheduledWorkerTask is null || _scheduledWorkerTask.IsCompleted )
 					_scheduledWorkerTask = Task.Run( RunDebouncedWorkerAsync );
 			}
 		}
-		if( debounceToCancel is not null )
-		{
+		if( debounceToCancel is not null ) {
 			debounceToCancel.Cancel();
 			debounceToCancel.Dispose();
 		}
@@ -358,33 +319,24 @@ public sealed class AppSettingsBackend(
 
 	private async Task RunDebouncedWorkerAsync()
 	{
-		try
-		{
-			while( true )
-			{
+		try {
+			while( true ) {
 				await WaitForDebounceDeadlineAsync().ConfigureAwait( false );
 				await _writeSemaphore.WaitAsync().ConfigureAwait( false );
-				try
-				{
+				try {
 					if( TryDrainPendingLocked() )
 						continue;
-					lock( _saveGate )
-					{
-						if( _pendingUiConfig is null )
-						{
+					lock( _saveGate ) {
+						if( _pendingUiConfig is null ) {
 							_scheduledWorkerTask = null;
 							return;
 						}
 					}
-				}
-				finally
-				{
+				} finally {
 					_writeSemaphore.Release();
 				}
 			}
-		}
-		catch( Exception e )
-		{
+		} catch( Exception e ) {
 			lock( _saveGate )
 				_scheduledWorkerTask = null;
 			HackLogger.Warn( "Settings", $"Could not flush queued UI config: {e.Message}", e );
@@ -393,31 +345,25 @@ public sealed class AppSettingsBackend(
 
 	private async Task WaitForDebounceDeadlineAsync()
 	{
-		while( true )
-		{
+		while( true ) {
 			int waitMs;
 			CancellationTokenSource cts;
-			lock( _saveGate )
-			{
+			lock( _saveGate ) {
 				if( _pendingUiConfig is null )
 					return;
 				long remaining = _debounceDeadlineTick - Environment.TickCount64;
 				if( remaining <= 0 )
 					return;
-				waitMs = (int)Math.Min( remaining, int.MaxValue );
+				waitMs = ( int )Math.Min( remaining, int.MaxValue );
 				cts = new CancellationTokenSource();
 				_debounceCts = cts;
 			}
-			try
-			{
+			try {
 				if( !await AsyncDelay.WaitAsync( waitMs, cts.Token ).ConfigureAwait( false ) )
 					return;
-			}
-			finally
-			{
+			} finally {
 				bool shouldDispose;
-				lock( _saveGate )
-				{
+				lock( _saveGate ) {
 					shouldDispose = ReferenceEquals( _debounceCts, cts );
 					if( shouldDispose )
 						_debounceCts = null;
@@ -431,12 +377,9 @@ public sealed class AppSettingsBackend(
 	private async Task DrainPendingToDiskAsync( CancellationToken ct )
 	{
 		await _writeSemaphore.WaitAsync( ct ).ConfigureAwait( false );
-		try
-		{
+		try {
 			_ = TryDrainPendingLocked();
-		}
-		finally
-		{
+		} finally {
 			_writeSemaphore.Release();
 		}
 	}
@@ -444,15 +387,13 @@ public sealed class AppSettingsBackend(
 	private bool TryDrainPendingLocked()
 	{
 		(long Seq, JsonElement Snapshot)? work;
-		lock( _saveGate )
-		{
+		lock( _saveGate ) {
 			work = _pendingUiConfig;
 			_pendingUiConfig = null;
 		}
 		if( work is not { Seq: long seq, Snapshot: JsonElement snapshot } )
 			return false;
-		if( seq > Volatile.Read( ref _lastWrittenSeq ) )
-		{
+		if( seq > Volatile.Read( ref _lastWrittenSeq ) ) {
 			WriteUiConfigLocked( GetOrOpen(), snapshot );
 			Volatile.Write( ref _lastWrittenSeq, seq );
 		}
@@ -461,10 +402,8 @@ public sealed class AppSettingsBackend(
 
 	private void WriteUiConfigLocked( JsonFileSettingsProvider settings, JsonElement element )
 	{
-		if( _unreadableFileProtected && File.Exists( settingsFilePath ) )
-		{
-			if( Interlocked.Exchange( ref _unreadableWarnLogged, 1 ) == 0 )
-			{
+		if( _unreadableFileProtected && File.Exists( settingsFilePath ) ) {
+			if( Interlocked.Exchange( ref _unreadableWarnLogged, 1 ) == 0 ) {
 				HackLogger.Warn(
 					"Settings", $"Skipping UiConfig save because unreadable '{settingsFilePath}' could not be backed up." );
 			}
@@ -476,19 +415,14 @@ public sealed class AppSettingsBackend(
 	private static AppUiConfig RecoverUiConfigSections( JsonElement raw )
 	{
 		AppUiConfig recovered = new() { IsLoadedFromFile = true };
-		foreach( JsonProperty prop in raw.EnumerateObject() )
-		{
-			if( !SectionRecoverers.TryGetValue( prop.Name, out var apply ) )
-			{
+		foreach( JsonProperty prop in raw.EnumerateObject() ) {
+			if( !SectionRecoverers.TryGetValue( prop.Name, out var apply ) ) {
 				( recovered.ExtensionData ??= new( StringComparer.Ordinal ) )[ prop.Name ] = prop.Value.Clone();
 				continue;
 			}
-			try
-			{
+			try {
 				apply( recovered, prop.Value );
-			}
-			catch( Exception ex ) when( ex is JsonException or NotSupportedException )
-			{
+			} catch( Exception ex ) when( ex is JsonException or NotSupportedException ) {
 				HackLogger.Warn(
 					"Settings", $"Resetting corrupt {UiConfigKey} section '{prop.Name}' to defaults: {ex.Message}", ex );
 			}
@@ -497,8 +431,7 @@ public sealed class AppSettingsBackend(
 	}
 
 	private static Action<AppUiConfig, JsonElement> Section<T>( Action<AppUiConfig, T> assign ) where T : class
-		=> ( cfg, el ) =>
-		{
+		=> ( cfg, el ) => {
 			if( el.Deserialize<T>( AppUiConfig.JsonOptions ) is { } val )
 				assign( cfg, val );
 		};
@@ -512,31 +445,4 @@ public sealed class AppSettingsBackend(
 
 	private static bool HasUnreadableBackup( string filePath )
 		=> AtomicFileStore.HasBackup( filePath, AtomicFileStore.UnreadableBackupSuffix );
-
-	private void TryImportLegacyAppConfig( JsonFileSettingsProvider settings )
-	{
-		try
-		{
-			if( !File.Exists( legacyAppConfigPath ) )
-				return;
-			string json = File.ReadAllText( legacyAppConfigPath );
-			if( JsonSerializer.Deserialize<AppUiConfig>( json, AppUiConfig.JsonOptions ) is not { } legacy )
-				return;
-			settings.Set( UiConfigKey, JsonSerializer.SerializeToElement( legacy, AppUiConfig.JsonOptions ) );
-			HackLogger.Info(
-				"Settings", $"Migrated legacy UI config from '{legacyAppConfigPath}' into '{settings.FilePath}'." );
-
-			string migratedPath = $"{legacyAppConfigPath}.migrated";
-			if( File.Exists( migratedPath ) )
-				migratedPath = UniquePath( $"{migratedPath}-{DateTime.UtcNow:yyyyMMdd-HHmmss}" );
-			File.Move( legacyAppConfigPath, migratedPath );
-		}
-		catch( Exception e ) when( e is JsonException or IOException or UnauthorizedAccessException )
-		{
-			HackLogger.Warn( "Settings", $"Legacy AppConfig.json could not be migrated: {e.Message}", e );
-		}
-	}
-
-	private static string UniquePath( string candidate )
-		=> File.Exists( candidate ) ? $"{candidate}-{Guid.NewGuid():N}" : candidate;
 }

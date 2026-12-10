@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
 using HackPDM.Core.Primitives;
@@ -23,7 +22,6 @@ namespace HackPDM.Lite.Defaults;
 public sealed class SystemThemeController( IUiConfigStore configStore ) : IThemeController
 {
 	private readonly ConditionalWeakTable<FrameworkElement, FrameworkElement> _attachedRoots = new();
-	private readonly List<WeakReference<FrameworkElement>> _roots = [];
 	private bool _highContrastText = configStore.GlobalData.Display.HighContrastText;
 
 	public bool IsDarkActive { get; private set; }
@@ -46,11 +44,9 @@ public sealed class SystemThemeController( IUiConfigStore configStore ) : ITheme
 	{
 		if( window.Content is not FrameworkElement root )
 			return;
-		if( !_attachedRoots.TryGetValue( root, out _ ) )
-		{
-			_attachedRoots.Add( root, root );
-			_roots.Add( new( root ) );
-			root.ActualThemeChanged += OnRootActualThemeChanged;
+		if( !this._attachedRoots.TryGetValue( root, out _ ) ) {
+			this._attachedRoots.Add( root, root );
+			root.ActualThemeChanged += this.OnRootActualThemeChanged;
 		}
 		SyncFromElement( root );
 	}

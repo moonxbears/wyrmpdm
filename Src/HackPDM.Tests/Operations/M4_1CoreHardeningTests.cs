@@ -27,7 +27,9 @@ public sealed class M4_1CoreHardeningTests
 		string filePath = host.WriteVaultText( "committed.txt", "committed payload" );
 		Assert.False( new FileInfo( filePath ).IsReadOnly );
 
-		await host.Workflow().CommitAsync( [ HackFile.GetFromPath( filePath )! ] );
+		PdmResult<CommitOutcomeDto> commitRes = await host.Workflow().ExecuteCommitAsync(
+			new ExecuteCommitCommand( LocalPaths: [ filePath ] ) );
+		Assert.True( commitRes.IsSuccess, commitRes.Error?.Message );
 		Assert.True( new FileInfo( filePath ).IsReadOnly );
 	}
 
@@ -65,19 +67,27 @@ public sealed class M4_1CoreHardeningTests
 			.Host().WithNode();
 
 		PdmWorkflowService service = host.Workflow();
-		await service.CheckoutAsync( [ 10 ] );
+		PdmResult<CheckoutOutcomeDto> singleCheckout = await service.ExecuteCheckoutAsync(
+			new ExecuteCheckoutCommand( EntryIds: [ 10 ], DownloadLatestFirst: false, IncludeDependencies: false ) );
+		Assert.True( singleCheckout.IsSuccess, singleCheckout.Error?.Message );
 		Assert.Equal( [ 110 ], checkoutVersionCalls.SelectMany( x => x ).Order().ToArray() );
 
 		checkoutVersionCalls.Clear();
-		await service.CheckoutAsync( [ 10 ], includeDependencies: true );
+		PdmResult<CheckoutOutcomeDto> depCheckout = await service.ExecuteCheckoutAsync(
+			new ExecuteCheckoutCommand( EntryIds: [ 10 ], DownloadLatestFirst: false, IncludeDependencies: true ) );
+		Assert.True( depCheckout.IsSuccess, depCheckout.Error?.Message );
 		Assert.Equal( [ 110, 120, 130 ], checkoutVersionCalls.SelectMany( x => x ).Order().ToArray() );
 
-		await service.UnCheckoutAsync( [ 10 ] );
+		PdmResult<UnCheckoutOutcomeDto> uncoRes = await service.ExecuteUnCheckoutAsync(
+			new ExecuteUnCheckoutCommand( [ 10 ], IncludeDependencies: false, RevertLocalChanges: false ) );
+		Assert.True( uncoRes.IsSuccess, uncoRes.Error?.Message );
 		Assert.Equal( [ 10 ], uncheckoutEntryIds.SelectMany( x => x ).Order().ToArray() );
 
-		CheckoutPlan plan = await service.PlanCheckoutAsync( [ 10 ], checkout: true, includeDependencies: true );
-		Assert.Equal( [ 10 ], plan.SelectedEntryIds );
-		Assert.Equal( [ 20, 30 ], plan.DependencyEntryIds.Order().ToArray() );
+		PdmResult<CheckoutPlanDto> planRes = await service.PlanCheckoutAsync(
+			new PlanCheckoutRequest( EntryIds: [ 10 ], IncludeDependencies: true ) );
+		Assert.True( planRes.IsSuccess, planRes.Error?.Message );
+		Assert.Equal( [ 10 ], planRes.Value!.RequestedEntryIds );
+		Assert.Equal( [ 20, 30 ], planRes.Value.DependencyEntryIds.Order().ToArray() );
 	}
 
 	[Fact]
@@ -95,15 +105,21 @@ public sealed class M4_1CoreHardeningTests
 		RecordingReporter reporter = new();
 		PdmWorkflowService service = host.Workflow( reporter );
 
-		CheckoutPlan plan = await service.PlanCheckoutAsync( [ 10 ], checkout: false );
-		Assert.Equal( [ localPath ], plan.ModifiedLocalPaths );
+		PdmResult<UnCheckoutPlanDto> planRes = await service.PlanUnCheckoutAsync(
+			new PlanUnCheckoutRequest( [ 10 ], IncludeDependencies: false ) );
+		Assert.True( planRes.IsSuccess, planRes.Error?.Message );
+		Assert.Equal( [ localPath ], planRes.Value!.ModifiedLocalPaths );
 
-		await service.UnCheckoutAsync( [ 10 ] );
+		PdmResult<UnCheckoutOutcomeDto> keepRes = await service.ExecuteUnCheckoutAsync(
+			new ExecuteUnCheckoutCommand( [ 10 ], IncludeDependencies: false, RevertLocalChanges: false ) );
+		Assert.True( keepRes.IsSuccess, keepRes.Error?.Message );
 		Assert.False( new FileInfo( localPath ).IsReadOnly );
 		Assert.Equal( localEditedBytes, await File.ReadAllBytesAsync( localPath ) );
 		Assert.Contains( reporter.Logs, l => l.Status == StatusMessage.WARNING && l.Message.Contains( "writable" ) );
 
-		await service.UnCheckoutAsync( [ 10 ], includeDependencies: false, revertLocalChanges: true );
+		PdmResult<UnCheckoutOutcomeDto> revertRes = await service.ExecuteUnCheckoutAsync(
+			new ExecuteUnCheckoutCommand( [ 10 ], IncludeDependencies: false, RevertLocalChanges: true ) );
+		Assert.True( revertRes.IsSuccess, revertRes.Error?.Message );
 		Assert.True( new FileInfo( localPath ).IsReadOnly );
 		Assert.Equal( serverBytes, await File.ReadAllBytesAsync( localPath ) );
 	}
@@ -154,7 +170,10 @@ public sealed class M4_1CoreHardeningTests
 			.On( HpEntry.ModelName, "search_read", ReadEntryCheckout )
 			.On( HpEntry.ModelName, "read", ReadEntryCheckout ).Host();
 
-		Assert.Empty( await host.Workflow().DownloadVersionsAsync( [ 101, 102 ] ) );
+		PdmResult<DownloadOutcomeDto> dlRes = await host.Workflow().ExecuteDownloadVersionsAsync(
+			new ExecuteDownloadVersionsCommand( [ 101, 102 ], DownloadTargetKind.WorkingFolder ) );
+		Assert.True( dlRes.IsSuccess, dlRes.Error?.Message );
+		Assert.Empty( dlRes.Value!.FailedVersionIds );
 
 		string ownedPath = Path.Combine( host.Vault, "owned.txt" );
 		string unownedPath = Path.Combine( host.Vault, "unowned.txt" );
@@ -202,8 +221,7 @@ public sealed class M4_1CoreHardeningTests
 		foreach( var (id, badVal, expectedErr) in new (int, string, string?)[]
 		{
 			( 7, "not-a-number", "number" ), ( 8, "maybe", null ), ( 9, "not-a-date", null ),
-		} )
-		{
+		} ) {
 			Result<List<SearchRow>> bad = await search.SearchWithStatusAsync(
 				PropQuery( new SearchPropertiesRow { ID = id, Comparer = Operators.Equal, Value = badVal } ) );
 			Assert.False( bad.Ok );

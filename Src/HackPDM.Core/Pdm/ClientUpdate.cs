@@ -14,8 +14,7 @@ namespace HackPDM.Core.Pdm;
 public sealed record ClientEditionIdentity(
 	string Edition,
 	string GitHubRepo,
-	string AssetPrefix,
-	bool AllowLegacyScalarFallback );
+	string AssetPrefix );
 
 public readonly record struct VersionCheckResult( bool IsAllowed, string? Reason );
 
@@ -44,8 +43,7 @@ public static class ClientUpdate
 				return -1;
 
 			int minLen = Math.Min( Prerelease.Length, other.Prerelease.Length );
-			for( int i = 0; i < minLen; i++ )
-			{
+			for( int i = 0; i < minLen; i++ ) {
 				int idCmp = ComparePrereleaseIdentifier( Prerelease[ i ], other.Prerelease[ i ] );
 				if( idCmp != 0 )
 					return idCmp;
@@ -81,8 +79,7 @@ public static class ClientUpdate
 		=> new(
 			Edition: GetMetadata( assembly, "HackPdmEdition" ) is { Length: > 0 } ed ? ed : "lite",
 			GitHubRepo: GetMetadata( assembly, "HackPdmGitHubRepo" ) is { Length: > 0 } repo ? repo : "moonxbears/wyrmpdm",
-			AssetPrefix: GetMetadata( assembly, "HackPdmAssetPrefix" ) is { Length: > 0 } prefix ? prefix : "HackPDM-Lite-",
-			AllowLegacyScalarFallback: bool.TryParse( GetMetadata( assembly, "HackPdmAllowLegacyScalarFallback" ), out bool legacy ) && legacy );
+			AssetPrefix: GetMetadata( assembly, "HackPdmAssetPrefix" ) is { Length: > 0 } prefix ? prefix : "HackPDM-Lite-" );
 
 	private static string? GetMetadata( Assembly? assembly, string key )
 		=> assembly?
@@ -100,8 +97,7 @@ public static class ClientUpdate
 
 	public static bool TryCompareVersions( string? left, string? right, out int comparison )
 	{
-		if( TryParseVersion( left, out ParsedVersion parsedLeft ) && TryParseVersion( right, out ParsedVersion parsedRight ) )
-		{
+		if( TryParseVersion( left, out ParsedVersion parsedLeft ) && TryParseVersion( right, out ParsedVersion parsedRight ) ) {
 			comparison = parsedLeft.CompareTo( parsedRight );
 			return true;
 		}
@@ -147,25 +143,21 @@ public static class ClientUpdate
 		error = null;
 
 		string trimmed = source.Trim();
-		if( trimmed.StartsWith( @"\\", StringComparison.Ordinal ) )
-		{
-			if( trimmed.Length <= 2 || trimmed[ 2 ] is '?' or '.' or '\\' or '/' )
-			{
+		if( trimmed.StartsWith( @"\\", StringComparison.Ordinal ) ) {
+			if( trimmed.Length <= 2 || trimmed[ 2 ] is '?' or '.' or '\\' or '/' ) {
 				error = $"installer source '{trimmed}' must use an https:// URL or a UNC \\\\server\\share path";
 				return false;
 			}
 			string remainder = trimmed[ 2.. ];
 			int firstSep = remainder.IndexOfAny( [ '\\', '/' ] );
-			if( firstSep <= 0 || firstSep + 1 >= remainder.Length )
-			{
+			if( firstSep <= 0 || firstSep + 1 >= remainder.Length ) {
 				error = $"installer source '{trimmed}' is not a valid UNC \\\\server\\share path";
 				return false;
 			}
 			string afterHost = remainder[ ( firstSep + 1 ).. ];
 			int secondSep = afterHost.IndexOfAny( [ '\\', '/' ] );
 			string share = secondSep >= 0 ? afterHost[ ..secondSep ] : afterHost;
-			if( string.IsNullOrWhiteSpace( share ) || secondSep < 0 || secondSep + 1 >= afterHost.Length )
-			{
+			if( string.IsNullOrWhiteSpace( share ) || secondSep < 0 || secondSep + 1 >= afterHost.Length ) {
 				error = $"installer source '{trimmed}' is not a valid UNC \\\\server\\share\\file path";
 				return false;
 			}
@@ -173,16 +165,13 @@ public static class ClientUpdate
 			return true;
 		}
 
-		if( Uri.TryCreate( trimmed, UriKind.Absolute, out Uri? uri ) )
-		{
+		if( Uri.TryCreate( trimmed, UriKind.Absolute, out Uri? uri ) ) {
 			if( string.Equals( uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase )
-				&& !string.IsNullOrEmpty( uri.Host ) )
-			{
+				&& !string.IsNullOrEmpty( uri.Host ) ) {
 				httpsUri = uri;
 				return true;
 			}
-			if( string.Equals( uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase ) )
-			{
+			if( string.Equals( uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase ) ) {
 				error = $"insecure http:// installer source '{trimmed}' is not allowed; use https:// or a UNC \\\\server\\share path";
 				return false;
 			}
@@ -218,12 +207,10 @@ public static class ClientUpdate
 		string target = Path.Combine( targetDirectory, fileName );
 		string partial = target + ".download";
 
-		try
-		{
+		try {
 			Directory.CreateDirectory( targetDirectory );
 			string actual = await DownloadAndHashAsync( httpClient, httpsUri, uncPath, partial, token ).ConfigureAwait( false );
-			if( actual != expected )
-			{
+			if( actual != expected ) {
 				CleanupFailedDownload( partial, createdTempDir ? targetDirectory : null );
 				HackLogger.Error( "Updater",
 					$"SHA-256 mismatch for installer from '{source}': expected={expected}, actual={actual}; file deleted." );
@@ -233,17 +220,13 @@ public static class ClientUpdate
 			File.Move( partial, target, overwrite: true );
 			HackLogger.Info( "Updater", $"Downloaded and verified installer '{fileName}' (sha256={actual})." );
 			return Result<string>.Success( target );
-		}
-		catch( Exception e ) when(
-			e is IOException or UnauthorizedAccessException or HttpRequestException or TaskCanceledException
-			&& !token.IsCancellationRequested )
-		{
+		} catch( Exception e ) when(
+			  e is IOException or UnauthorizedAccessException or HttpRequestException or TaskCanceledException
+			  && !token.IsCancellationRequested ) {
 			CleanupFailedDownload( partial, createdTempDir ? targetDirectory : null );
 			HackLogger.Error( "Updater", $"Installer download from '{source}' failed: {e.Message}", e );
 			return Result<string>.Fail( $"could not download the installer from {source}: {e.Message}" );
-		}
-		catch
-		{
+		} catch {
 			CleanupFailedDownload( partial, createdTempDir ? targetDirectory : null );
 			throw;
 		}
@@ -275,12 +258,11 @@ public static class ClientUpdate
 	{
 		string resolvedRepo = string.IsNullOrWhiteSpace( ownerRepo ) ? Edition.GitHubRepo : ownerRepo.Trim();
 		string resolvedPrefix = string.IsNullOrEmpty( assetPrefix ) ? Edition.AssetPrefix : assetPrefix;
-		try
-		{
+		try {
 			string apiUrl = $"https://api.github.com/repos/{resolvedRepo}/releases/latest";
 			using HttpResponseMessage resp = await SendGitHubGetAsync( apiUrl, acceptJson: true, token ).ConfigureAwait( false );
 			if( !resp.IsSuccessStatusCode )
-				return Result<UpdateInfo?>.Fail( $"GitHub release check returned HTTP {(int)resp.StatusCode}." );
+				return Result<UpdateInfo?>.Fail( $"GitHub release check returned HTTP {( int )resp.StatusCode}." );
 
 			await using Stream stream = await resp.Content.ReadAsStreamAsync( token ).ConfigureAwait( false );
 			using JsonDocument doc = await JsonDocument.ParseAsync( stream, cancellationToken: token ).ConfigureAwait( false );
@@ -309,10 +291,8 @@ public static class ClientUpdate
 			string? htmlUrl = JsonObjectCloner.OptionalString( root, "html_url" );
 			return Result<UpdateInfo?>.Success(
 				new UpdateInfo( versionText, downloadUrl, sha256, htmlUrl, "GitHub Releases", IsMandatory: false ) );
-		}
-		catch( Exception e ) when(
-			e is HttpRequestException or IOException or TaskCanceledException or JsonException && !token.IsCancellationRequested )
-		{
+		} catch( Exception e ) when(
+			  e is HttpRequestException or IOException or TaskCanceledException or JsonException && !token.IsCancellationRequested ) {
 			return Result<UpdateInfo?>.Fail( $"Could not check GitHub Releases: {e.Message}" );
 		}
 	}
@@ -325,8 +305,7 @@ public static class ClientUpdate
 
 		string spec = requirement.Trim();
 		int dashIdx = spec.IndexOf( " - ", StringComparison.Ordinal );
-		if( dashIdx >= 0 )
-		{
+		if( dashIdx >= 0 ) {
 			if( !TryParseVersion( spec[ ..dashIdx ].Trim(), out ParsedVersion minVer )
 				|| !TryParseVersion( spec[ ( dashIdx + 3 ).. ].Trim(), out ParsedVersion maxVer ) )
 				return new( false, $"Invalid server client_version range '{spec}'." );
@@ -337,8 +316,7 @@ public static class ClientUpdate
 				: new( false, $"Client version {displayCurrent} is outside the allowed server version range '{spec}'." );
 		}
 
-		foreach( string clause in TokenizeClauses( spec ) )
-		{
+		foreach( string clause in TokenizeClauses( spec ) ) {
 			(Func<ParsedVersion, ParsedVersion, bool> match, string verText) = ParseClauseOperator( clause );
 			if( !TryParseVersion( verText, out ParsedVersion bound ) )
 				return new( false, $"Invalid server client_version requirement '{spec}'." );
@@ -359,8 +337,7 @@ public static class ClientUpdate
 			return false;
 
 		int plusIdx = text.IndexOf( '+' );
-		if( plusIdx >= 0 )
-		{
+		if( plusIdx >= 0 ) {
 			if( plusIdx + 1 >= text.Length )
 				return false;
 			text = text[ ..plusIdx ];
@@ -369,19 +346,16 @@ public static class ClientUpdate
 		string coreText = text;
 		string[] prerelease = [];
 		int dashIdx = text.IndexOf( '-' );
-		if( dashIdx >= 0 )
-		{
+		if( dashIdx >= 0 ) {
 			coreText = text[ ..dashIdx ];
 			string preText = text[ ( dashIdx + 1 ).. ];
 			if( preText.Length == 0 )
 				return false;
 			prerelease = preText.Split( '.' );
-			foreach( string part in prerelease )
-			{
+			foreach( string part in prerelease ) {
 				if( part.Length == 0 )
 					return false;
-				foreach( char c in part )
-				{
+				foreach( char c in part ) {
 					if( !char.IsAsciiLetterOrDigit( c ) && c != '-' )
 						return false;
 				}
@@ -399,8 +373,7 @@ public static class ClientUpdate
 	{
 		bool leftNum = IsAsciiDigits( left );
 		bool rightNum = IsAsciiDigits( right );
-		if( leftNum && rightNum )
-		{
+		if( leftNum && rightNum ) {
 			ReadOnlySpan<char> a = left.AsSpan().TrimStart( '0' );
 			ReadOnlySpan<char> b = right.AsSpan().TrimStart( '0' );
 			int lenCmp = a.Length.CompareTo( b.Length );
@@ -415,8 +388,7 @@ public static class ClientUpdate
 	{
 		if( value.Length == 0 )
 			return false;
-		foreach( char c in value )
-		{
+		foreach( char c in value ) {
 			if( !char.IsAsciiDigit( c ) )
 				return false;
 		}
@@ -427,11 +399,9 @@ public static class ClientUpdate
 	{
 		const StringSplitOptions SplitOpts = StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries;
 		List<string> clauses = [];
-		foreach( string token in spec.Split( ClauseSeparators, SplitOpts ) )
-		{
+		foreach( string token in spec.Split( ClauseSeparators, SplitOpts ) ) {
 			string[] parts = token.Split( ' ', SplitOpts );
-			for( int i = 0; i < parts.Length; i++ )
-			{
+			for( int i = 0; i < parts.Length; i++ ) {
 				bool isBareOp = i + 1 < parts.Length && Array.Exists( VersionOperators, o => o.Op == parts[ i ] );
 				clauses.Add( isBareOp ? parts[ i ] + parts[ ++i ] : parts[ i ] );
 			}
@@ -441,12 +411,11 @@ public static class ClientUpdate
 
 	private static (Func<ParsedVersion, ParsedVersion, bool> Match, string VersionText) ParseClauseOperator( string clause )
 	{
-		foreach( (string op, Func<ParsedVersion, ParsedVersion, bool> match) in VersionOperators )
-		{
+		foreach( (string op, Func<ParsedVersion, ParsedVersion, bool> match) in VersionOperators ) {
 			if( clause.StartsWith( op, StringComparison.Ordinal ) )
-				return ( match, clause[ op.Length.. ].Trim() );
+				return (match, clause[ op.Length.. ].Trim());
 		}
-		return ( VersionOperators[ 2 ].Match, clause );
+		return (VersionOperators[ 2 ].Match, clause);
 	}
 
 	private static Version Normalize( Version v )
@@ -472,17 +441,13 @@ public static class ClientUpdate
 			: new FileStream( uncSource!, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true );
 
 		byte[] buffer = ArrayPool<byte>.Shared.Rent( 64 * 1024 );
-		try
-		{
+		try {
 			int read;
-			while( ( read = await input.ReadAsync( buffer.AsMemory( 0, buffer.Length ), token ).ConfigureAwait( false ) ) > 0 )
-			{
+			while( ( read = await input.ReadAsync( buffer.AsMemory( 0, buffer.Length ), token ).ConfigureAwait( false ) ) > 0 ) {
 				hasher.AppendData( buffer.AsSpan( 0, read ) );
 				await output.WriteAsync( buffer.AsMemory( 0, read ), token ).ConfigureAwait( false );
 			}
-		}
-		finally
-		{
+		} finally {
 			ArrayPool<byte>.Shared.Return( buffer );
 		}
 		Span<byte> digest = stackalloc byte[ SHA256.HashSizeInBytes ];
@@ -495,13 +460,10 @@ public static class ClientUpdate
 		AtomicFileStore.TryDelete( partialPath );
 		if( autoCreatedDirectory is null )
 			return;
-		try
-		{
+		try {
 			if( Directory.Exists( autoCreatedDirectory ) && !Directory.EnumerateFileSystemEntries( autoCreatedDirectory ).Any() )
 				Directory.Delete( autoCreatedDirectory, recursive: false );
-		}
-		catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException )
-		{
+		} catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException ) {
 		}
 	}
 
@@ -522,9 +484,8 @@ public static class ClientUpdate
 		string? downloadUrl = null;
 		string? shaUrl = null;
 		if( !JsonObjectCloner.TryKind( root, "assets", JsonValueKind.Array, out JsonElement assetsEl ) )
-			return ( null, null );
-		foreach( JsonElement asset in assetsEl.EnumerateArray() )
-		{
+			return (null, null);
+		foreach( JsonElement asset in assetsEl.EnumerateArray() ) {
 			string name = JsonObjectCloner.OptionalString( asset, "name" ) ?? "";
 			string url = JsonObjectCloner.OptionalString( asset, "browser_download_url" ) ?? "";
 			if( string.IsNullOrEmpty( url ) )
@@ -534,6 +495,6 @@ public static class ClientUpdate
 			else if( name.Equals( expectedSha, StringComparison.OrdinalIgnoreCase ) )
 				shaUrl = url;
 		}
-		return ( downloadUrl, shaUrl );
+		return (downloadUrl, shaUrl);
 	}
 }

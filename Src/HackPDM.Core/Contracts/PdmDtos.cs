@@ -29,20 +29,17 @@ public static class PdmPlanDigest
 	{
 		StringBuilder sb = new( 128 );
 		sb.Append( operationName ).Append( '|' );
-		if( targetIds is not null )
-		{
+		if( targetIds is not null ) {
 			foreach( int id in targetIds.Distinct().Order() )
 				sb.Append( id.ToString( CultureInfo.InvariantCulture ) ).Append( ',' );
 		}
 		sb.Append( '|' );
-		if( dependencyIds is not null )
-		{
+		if( dependencyIds is not null ) {
 			foreach( int id in dependencyIds.Distinct().Order() )
 				sb.Append( id.ToString( CultureInfo.InvariantCulture ) ).Append( ',' );
 		}
 		sb.Append( '|' );
-		if( pathsOrStates is not null )
-		{
+		if( pathsOrStates is not null ) {
 			foreach( string item in pathsOrStates.Where( static s => !string.IsNullOrEmpty( s ) ).Distinct( StringComparer.OrdinalIgnoreCase ).Order( StringComparer.OrdinalIgnoreCase ) )
 				sb.Append( item ).Append( ';' );
 		}
@@ -81,7 +78,7 @@ public sealed record SessionStatusDto(
 
 public sealed record LookupTablesQuery( bool ForceReload = false );
 
-public sealed record EntryFilterDto( int Id, string Name, string? Regex, bool Ignored );
+public sealed record EntryFilterDto( int Id, string Name, string? Regex, bool Ignored, string? Description = null );
 public sealed record FileTypeDto( int Id, string Name, string? Extension, string? IconName, int? CategoryId, bool Ignored, string? TypeRegex = null );
 public sealed record PropertyDefDto( int Id, string Name, string PropType );
 public sealed record CategoryDto( int Id, string Name );
@@ -90,7 +87,10 @@ public sealed record LookupTablesDto(
 	IReadOnlyList<EntryFilterDto> EntryFilters,
 	IReadOnlyList<FileTypeDto> FileTypes,
 	IReadOnlyList<PropertyDefDto> Properties,
-	IReadOnlyList<CategoryDto> Categories );
+	IReadOnlyList<CategoryDto> Categories,
+	bool? RestrictTypes = null,
+	bool? RestrictProperties = null,
+	bool IsComplete = true );
 
 // --- Vault Tree & Directory Entries ---
 
@@ -299,7 +299,8 @@ public sealed record DownloadResumeDto(
 	IReadOnlyList<int> CompletedVersionIds,
 	int TotalCount,
 	long DownloadedBytes,
-	bool IsValid );
+	bool IsValid,
+	string? Summary = null );
 
 // --- Session Commands ---
 

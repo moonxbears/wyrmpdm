@@ -82,28 +82,20 @@ internal static class OdooRpc
 		};
 
 		int maxAttempts = retryTransient && IsIdempotentCall( service, method, args ) ? 3 : 1;
-		for( int attempt = 1; attempt <= maxAttempts; attempt++ )
-		{
-			try
-			{
+		for( int attempt = 1; attempt <= maxAttempts; attempt++ ) {
+			try {
 				return await request.SendJsonAsync(
 					conn.OdooUrl + JsonRpcEndpoint,
 					root => OdooTransport.ParseRpcResult( root, parse ),
 					timeoutMs ?? ObjectTimeout,
 					token: token ).ConfigureAwait( false );
-			}
-			catch( OperationCanceledException ) when( token.IsCancellationRequested )
-			{
+			} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
 				throw;
-			}
-			catch( Exception e ) when( attempt < maxAttempts && IsTransientTransportError( e, token ) )
-			{
+			} catch( Exception e ) when( attempt < maxAttempts && IsTransientTransportError( e, token ) ) {
 				int delayMs = attempt == 1 ? 250 : 750;
 				HackLogger.Warn( nameof( OdooRpc ), $"Transient RPC error on {service}.{method} (attempt {attempt}/{maxAttempts}), retrying in {delayMs}ms: {Describe( e )}" );
 				await Task.Delay( delayMs, token ).ConfigureAwait( false );
-			}
-			catch( Exception e )
-			{
+			} catch( Exception e ) {
 				string detail = Describe( e );
 				HackLogger.Error( nameof( OdooRpc ), $"RPC transport error on {service}.{method}: {detail}", e );
 				return Result<T>.Fail( detail );
@@ -180,8 +172,7 @@ internal static class OdooRpc
 	internal static string Describe( Exception exc )
 	{
 		List<string> parts = [];
-		for( Exception? e = exc; e is not null; e = e.InnerException )
-		{
+		for( Exception? e = exc; e is not null; e = e.InnerException ) {
 			if( parts.Count == 0 || parts[ ^1 ] != e.Message )
 				parts.Add( e.Message );
 		}
@@ -260,8 +251,7 @@ internal static class OdooRpc
 			return [];
 		T[] all = new T[ total ];
 		int pos = 0;
-		foreach( T[]? page in pages )
-		{
+		foreach( T[]? page in pages ) {
 			if( page is not { Length: > 0 } )
 				continue;
 			Array.Copy( page, 0, all, pos, page.Length );
@@ -324,14 +314,15 @@ internal static class OdooRpc
 	internal static Result<T> Convert<T>( JsonElement json )
 	{
 		static Result<T> Ok<TVal>( TVal val ) => Result<T>.Success( Unsafe.As<TVal, T>( ref val ) );
-		try
-		{
+		try {
 			if( typeof( T ) == typeof( JsonElement ) )
 				return Ok( json.ValueKind == JsonValueKind.Undefined ? default : json.Clone() );
 			if( typeof( T ) == typeof( bool ) )
 				return Ok( json.ValueKind == JsonValueKind.True );
 			if( typeof( T ) == typeof( int ) )
 				return Ok( json.ValueKind == JsonValueKind.Number ? json.GetInt32() : 0 );
+			if( typeof( T ) == typeof( long ) )
+				return Ok( json.ValueKind == JsonValueKind.Number ? json.GetInt64() : 0L );
 			if( typeof( T ) == typeof( string ) )
 				return Ok( json.ValueKind == JsonValueKind.String ? json.GetString() : null );
 			if( typeof( T ) == typeof( IReadOnlyList<int> ) )
@@ -341,11 +332,9 @@ internal static class OdooRpc
 			if( typeof( T ) == typeof( OdooRow ) )
 				return Ok( json.ValueKind == JsonValueKind.Object ? Row( json ) : null );
 			if( typeof( T ) == typeof( object ) )
-				return Result<T>.Success( (T)OdooValues.FromJson( json )! );
+				return Result<T>.Success( ( T )OdooValues.FromJson( json )! );
 			return Result<T>.Fail( $"unsupported RPC result type {typeof( T ).Name}" );
-		}
-		catch( Exception e ) when( e is JsonException or InvalidOperationException or FormatException or InvalidCastException )
-		{
+		} catch( Exception e ) when( e is JsonException or InvalidOperationException or FormatException or InvalidCastException ) {
 			return Result<T>.Fail( $"unexpected result for {typeof( T ).Name}: {e.Message}" );
 		}
 	}
@@ -355,8 +344,7 @@ internal static class OdooRpc
 		if( json.ValueKind != JsonValueKind.Array || json.GetArrayLength() == 0 )
 			return [];
 		List<int> ids = new( json.GetArrayLength() );
-		foreach( JsonElement item in json.EnumerateArray() )
-		{
+		foreach( JsonElement item in json.EnumerateArray() ) {
 			if( item.ValueKind == JsonValueKind.Number && item.TryGetInt32( out int id ) )
 				ids.Add( id );
 		}
@@ -383,8 +371,7 @@ internal static class OdooRpc
 		{
 			Params = new() { Service = "common", Method = "version", Args = [] },
 		};
-		try
-		{
+		try {
 			return await request.SendJsonAsync(
 				normalized + JsonRpcEndpoint,
 				static root => OdooTransport.ParseRpcPdmResult(
@@ -392,13 +379,9 @@ internal static class OdooRpc
 					static el => PdmResult<JsonElement>.Success( el.ValueKind == JsonValueKind.Undefined ? default : el.Clone() ) ),
 				timeoutMs ?? CommonTimeout,
 				token: token ).ConfigureAwait( false );
-		}
-		catch( OperationCanceledException ) when( token.IsCancellationRequested )
-		{
+		} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
 			throw;
-		}
-		catch( Exception e )
-		{
+		} catch( Exception e ) {
 			return PdmResult<JsonElement>.Failure( OdooTransport.ClassifyException( e, token ) );
 		}
 	}
@@ -419,10 +402,8 @@ internal static class OdooRpc
 		};
 
 		int maxAttempts = IsIdempotentCall( "object", "execute", rpcArgs ) ? 3 : 1;
-		for( int attempt = 1; attempt <= maxAttempts; attempt++ )
-		{
-			try
-			{
+		for( int attempt = 1; attempt <= maxAttempts; attempt++ ) {
+			try {
 				return await request.SendJsonAsync(
 					conn.OdooUrl + JsonRpcEndpoint,
 					static root => OdooTransport.ParseRpcPdmResult(
@@ -430,18 +411,12 @@ internal static class OdooRpc
 						static el => PdmResult<JsonElement>.Success( el.ValueKind == JsonValueKind.Undefined ? default : el.Clone() ) ),
 					timeoutMs ?? ObjectTimeout,
 					token: token ).ConfigureAwait( false );
-			}
-			catch( OperationCanceledException ) when( token.IsCancellationRequested )
-			{
+			} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
 				throw;
-			}
-			catch( Exception e ) when( attempt < maxAttempts && IsTransientTransportError( e, token ) )
-			{
+			} catch( Exception e ) when( attempt < maxAttempts && IsTransientTransportError( e, token ) ) {
 				int delayMs = attempt == 1 ? 250 : 750;
 				await Task.Delay( delayMs, token ).ConfigureAwait( false );
-			}
-			catch( Exception e )
-			{
+			} catch( Exception e ) {
 				return PdmResult<JsonElement>.Failure( OdooTransport.ClassifyException( e, token ) );
 			}
 		}

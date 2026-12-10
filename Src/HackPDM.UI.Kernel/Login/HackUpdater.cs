@@ -38,16 +38,14 @@ internal static class HackUpdater
 	{
 		token.ThrowIfCancellationRequested();
 		VersionCheckResult check = ClientUpdate.CheckVersion( ClientUpdate.Current, RequiredVersionRequirement );
-		if( !check.IsAllowed )
-		{
+		if( !check.IsAllowed ) {
 			HackLogger.Warn( LogCategory, $"Client version check denied access: {check.Reason}" );
 			if( showOutdatedUpdater )
 				await NotifyVersionDeniedAsync( check.Reason, token );
 			return false;
 		}
 
-		if( showOutdatedUpdater && !_promptedRecommendedThisSession && GetServerUpdateInfo( isMandatory: false ) is { } serverUpdate )
-		{
+		if( showOutdatedUpdater && !_promptedRecommendedThisSession && GetServerUpdateInfo( isMandatory: false ) is { } serverUpdate ) {
 			_promptedRecommendedThisSession = true;
 			HackLogger.Info(
 				LogCategory,
@@ -81,8 +79,7 @@ internal static class HackUpdater
 		Result<string> installer = await Task.Run(
 			() => ClientUpdate.DownloadInstallerAsync( update.DownloadUrl, update.Sha256, token: token ), token );
 		token.ThrowIfCancellationRequested();
-		if( !installer.Ok )
-		{
+		if( !installer.Ok ) {
 			HackLogger.Error( LogCategory, $"Client update aborted: {installer.Error}" );
 			await dialogs.ShowMessageAsync(
 				UpdateRules.FormatDownloadFailedMessage( installer.Error, update.DownloadUrl ),
@@ -96,11 +93,9 @@ internal static class HackUpdater
 		HackLogger.Info( LogCategory, $"Verified update package ready at '{installerPath}'" );
 		UpdateDownloadAction action = UpdateRules.GetDownloadAction( installerPath );
 
-		if( action == UpdateDownloadAction.LaunchWindowsInstaller )
-		{
+		if( action == UpdateDownloadAction.LaunchWindowsInstaller ) {
 			bool started = await Task.Run( () => LaunchWindowsInstaller( installerPath ), token );
-			if( !started )
-			{
+			if( !started ) {
 				HackLogger.Warn( LogCategory, $"Could not launch verified update at '{installerPath}'" );
 				await dialogs.ShowMessageAsync(
 					UpdateRules.FormatLaunchFailedMessage( installerPath ),
@@ -119,8 +114,7 @@ internal static class HackUpdater
 		string? folderPath = UpdateRules.ResolveDownloadFolderPath( installerPath );
 		bool folderOpened = !string.IsNullOrWhiteSpace( folderPath )
 			&& await Task.Run( () => Shell.OpenFolder( folderPath ), token );
-		if( !folderOpened )
-		{
+		if( !folderOpened ) {
 			HackLogger.Warn(
 				LogCategory,
 				$"Could not open download folder '{folderPath ?? "(unresolved)"}' for verified archive '{installerPath}'." );
@@ -164,9 +158,6 @@ internal static class HackUpdater
 		UpdateInfo? info = UpdateRules.ResolveServerUpdateInfo(
 			ClientUpdate.Current,
 			RequiredVersionRequirement,
-			LatestServerVersion,
-			Setting( PdmConstants.ClientDownloadUrlKey ),
-			Setting( PdmConstants.ClientDownloadSha256Key ),
 			Setting( ClientReleasesJsonKey ),
 			isMandatory,
 			out string? rejectionReason );
@@ -177,16 +168,12 @@ internal static class HackUpdater
 
 	private static bool LaunchWindowsInstaller( string path )
 	{
-		try
-		{
-			if( path.EndsWith( ".exe", StringComparison.OrdinalIgnoreCase ) )
-			{
+		try {
+			if( path.EndsWith( ".exe", StringComparison.OrdinalIgnoreCase ) ) {
 				using Process? _ = Process.Start( new ProcessStartInfo( path ) { Arguments = "/CLOSEAPPLICATIONS", UseShellExecute = true } );
 				return true;
 			}
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( LogCategory, $"Direct Windows installer launch failed for '{path}': {ex.Message}", ex );
 		}
 		return Shell.OpenFile( path );

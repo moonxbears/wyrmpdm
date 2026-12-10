@@ -16,16 +16,17 @@ public abstract class LiveVaultTests
 	private readonly string _previousPwa = HackDefaults.Instance.PwaPathAbsolute;
 	private protected readonly TempDir _temp;
 	private protected readonly RecordingReporter _reporter = new();
-	private protected readonly PdmWorkflowService _service;
+	private protected readonly IPdmWorkflowService _service;
+	private protected readonly IPdmReadClient _reads = new PdmReadClient();
 	private protected readonly QueryEntryList _list = new();
 	private protected readonly StringBuilder _steps = new();
 	protected readonly string _folder;
 
 	protected LiveVaultTests( string tempPrefix = "vault", string? folderPrefix = null )
 	{
-		_temp = new TempDir( tempPrefix );
-		_folder = NewFolder( folderPrefix ?? tempPrefix );
-		_service = new PdmWorkflowService( _reporter );
+		this._temp = new TempDir( tempPrefix );
+		this._folder = NewFolder( folderPrefix ?? tempPrefix );
+		this._service = PdmWorkflowService.Create( this._reporter );
 	}
 
 	protected static string NewFolder( string prefix ) => $"{prefix}{Guid.NewGuid():N}"[ ..14 ];
@@ -159,16 +160,42 @@ public abstract class LiveVaultTests
 			values[ "password" ] = password;
 		int id = ( await OdooRpc.CreateAsync( "res.users", values ) ).Unwrap();
 		Assert.True( id > 0 );
-		return ( login, id );
+		return (login, id);
 	}
+
+	protected Task<PdmResult<CommitOutcomeDto>> ExecuteCommitPathsAsync( IReadOnlyList<string> localPaths, bool skipBrokenDependencies = false )
+		=> this._service.ExecuteCommitAsync( new ExecuteCommitCommand( LocalPaths: localPaths, SkipBrokenDependencies: skipBrokenDependencies ) );
+
+	protected Task<PdmResult<DownloadOutcomeDto>> ExecuteGetLatestIdsAsync( IReadOnlyList<int> ids, bool overwriteLocalModified = false )
+		=> this._service.ExecuteGetLatestAsync( new ExecuteGetLatestCommand( EntryIds: ids, OverwriteLocalModified: overwriteLocalModified ) );
+
+	protected Task<PdmResult<CheckoutOutcomeDto>> ExecuteCheckoutIdsAsync(
+		IReadOnlyList<int> ids, bool downloadLatestFirst = false, bool includeDependencies = false )
+		=> this._service.ExecuteCheckoutAsync( new ExecuteCheckoutCommand(
+			EntryIds: ids, DownloadLatestFirst: downloadLatestFirst, IncludeDependencies: includeDependencies ) );
+
+	protected Task<PdmResult<UnCheckoutOutcomeDto>> ExecuteUnCheckoutIdsAsync(
+		IReadOnlyList<int> ids, bool includeDependencies = false, bool revertLocalChanges = false )
+		=> this._service.ExecuteUnCheckoutAsync( new ExecuteUnCheckoutCommand(
+			ids, IncludeDependencies: includeDependencies, RevertLocalChanges: revertLocalChanges ) );
+
+	protected Task<PdmResult<DeleteOutcomeDto>> ExecuteLogicalDeleteIdsAsync( IReadOnlyList<int> ids )
+		=> this._service.ExecuteLogicalDeleteAsync( new ExecuteLogicalDeleteCommand( ids ) );
+
+	protected Task<PdmResult<DeleteOutcomeDto>> ExecutePermanentDeleteIdsAsync( IReadOnlyList<int> ids )
+		=> this._service.ExecutePermanentDeleteAsync( new ExecutePermanentDeleteCommand( ids, ConfirmPermanentDeletion: true ) );
+
+	protected Task<PdmResult<RestoreOutcomeDto>> ExecuteRestoreDirectoryAsync( int directoryId, bool recursive = false )
+		=> this._service.ExecuteRestoreDeletedAsync( new ExecuteRestoreCommand( DirectoryId: directoryId, Recursive: recursive ) );
 
 	protected async Task DeleteFolderEntriesAsync()
 	{
-		if( await DirectoryIdAsync( _folder ) is int dir )
-		{
-			var ids = await _service.GetDirectoryEntryIdsAsync( dir, withSubdirectories: true, withDeleted: true );
+		if( await DirectoryIdAsync( this._folder ) is int dir ) {
+			Result<IReadOnlyList<int>> idsRes = await HpDirectory.GetDirectoryEntryIDsAsync(
+				dir, true, true );
+			IReadOnlyList<int> ids = idsRes.ValueOr( [] );
 			if( ids.Count > 0 )
-				await _service.PermanentDeleteAsync( ids );
+				_ = await this.ExecutePermanentDeleteIdsAsync( ids );
 		}
 	}
 
@@ -181,8 +208,7 @@ public abstract class LiveVaultTests
 		var rows = ( await _list.LoadAsync(
 			dirId, treePath, includeDeleted: true, filterUnknownTypes: false, CancellationToken.None ) ).Rows;
 		string prefix = subFolder is null ? "" : $"{subFolder}/";
-		foreach( string name in names )
-		{
+		foreach( string name in names ) {
 			FileStatus? actual = rows
 				.FirstOrDefault( r => string.Equals( r.Name, name, StringComparison.OrdinalIgnoreCase ) )?.Status;
 			string actualText = actual?.ToString() ?? "no row";

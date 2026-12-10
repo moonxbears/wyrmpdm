@@ -51,8 +51,7 @@ public static class HackAppHost
 	public static IEditionServiceProvider Build( Action<HackAppHostBuilder> configure )
 	{
 		ArgumentNullException.ThrowIfNull( configure );
-		lock( BuildGate )
-		{
+		lock( BuildGate ) {
 			HackAppHostBuilder builder = new();
 			builder.AddModule( new KernelModule() );
 			configure( builder );
@@ -81,8 +80,7 @@ public static class HackAppHost
 
 	internal static bool TryGetWorkflow( out IPdmWorkflowService? workflow )
 	{
-		if( Volatile.Read( ref _current ) is { } host && host.Pdm.IsWorkflowCreated )
-		{
+		if( Volatile.Read( ref _current ) is { } host && host.Pdm.IsWorkflowCreated ) {
 			workflow = host.Pdm.Workflow;
 			return true;
 		}
@@ -98,8 +96,7 @@ public static class HackAppHost
 		if( !TryGetServices( out IEditionServiceProvider? sp ) || sp is null )
 			return Task.CompletedTask;
 
-		UiDispatcher.RunOrPost( () =>
-		{
+		UiDispatcher.RunOrPost( () => {
 			EntryIcons.ClearServerCache();
 			sp.GetOptional<StatusDialogViewModel>()?.RefreshResumableDownloadState();
 		} );
@@ -118,8 +115,7 @@ public static class HackAppHost
 	{
 		if( !TryGetServices( out IEditionServiceProvider? sp ) || sp is null )
 			return Task.CompletedTask;
-		return UiDispatcher.RunAsync( () =>
-		{
+		return UiDispatcher.RunAsync( () => {
 			Task located = sp.GetRequired<FileManagerState>().RequestLocateAsync( segments, fileName, notifyOnFailure );
 			sp.GetRequired<INavigationService>().NavigateTo( NavPageId.FileManager );
 			return located;
@@ -207,14 +203,13 @@ internal sealed class SealedPdmServices : ISealedPdmServices
 		_reporterProxy.Attach( () => provider.GetOptional<StatusWindowReporter>() );
 	}
 
-	internal PdmWorkflowService GetOrCreateWorkflow()
-		=> GetOrCreate( ref _workflow, _workflowLock, CreateWorkflow );
+	private PdmWorkflowService GetOrCreateWorkflow()
+		=> GetOrCreate( ref this._workflow, this._workflowLock, this.CreateWorkflow );
 
 	public void DisposeLocalFilesIfCreated()
 	{
 		LocalFileWatcher? watcher;
-		lock( _localFilesLock )
-		{
+		lock( _localFilesLock ) {
 			watcher = _localFiles;
 			_localFiles = null;
 		}
@@ -223,16 +218,15 @@ internal sealed class SealedPdmServices : ISealedPdmServices
 
 	private PdmWorkflowService CreateWorkflow()
 	{
-		PdmWorkflowService workflow = new(
-			_reporterProxy,
-			LocalFiles,
-			operationLock: OperationLock,
-			sessionContext: Session,
-			eventStream: _eventStream );
-		workflow.ResumableDownloadChanged += () =>
-		{
-			if( _provider is not null )
-				UiDispatcher.RunOrPost( () => _provider.GetOptional<StatusDialogViewModel>()?.RefreshResumableDownloadState() );
+		PdmWorkflowService workflow = PdmWorkflowService.Create(
+			this._reporterProxy,
+			this.LocalFiles,
+			this.OperationLock,
+			this.Session,
+			this._eventStream );
+		workflow.ResumableDownloadChanged += () => {
+			if( this._provider is not null )
+				UiDispatcher.RunOrPost( () => this._provider.GetOptional<StatusDialogViewModel>()?.RefreshResumableDownloadState() );
 		};
 		return workflow;
 	}
@@ -240,15 +234,13 @@ internal sealed class SealedPdmServices : ISealedPdmServices
 	private LocalFileWatcher CreateLocalFileWatcher()
 	{
 		LocalFileWatcher watcher = new();
-		watcher.Changed += batch =>
-		{
+		watcher.Changed += batch => {
 			if( _provider?.GetOptional<FileManagerState>() is { } state )
 				UiDispatcher.Post( () => state.LocalFilesChanged( batch ) );
 		};
-		watcher.Overflowed += () =>
-		{
+		watcher.Overflowed += () => {
 			if( _provider?.GetOptional<FileManagerState>() is { } state )
-				UiDispatcher.Post( () => state.LocalFilesChanged( (IReadOnlyList<LocalFileChange>?)null ) );
+				UiDispatcher.Post( () => state.LocalFilesChanged( ( IReadOnlyList<LocalFileChange>? )null ) );
 		};
 		return watcher;
 	}
@@ -256,8 +248,7 @@ internal sealed class SealedPdmServices : ISealedPdmServices
 	private static LoginSession CreateLoginSession( ISettingsProvider settings )
 	{
 		LoginSession session = new();
-		if( settings is JsonFileSettingsProvider json )
-		{
+		if( settings is JsonFileSettingsProvider json ) {
 			foreach( string error in json.Errors )
 				session.LogError( ProfileStatusCategory.Settings, error );
 			json.ErrorOccurred += error => session.LogError( ProfileStatusCategory.Settings, error );
@@ -350,12 +341,11 @@ internal sealed class OverridableUiServices : IOverridableUiServices
 	{
 		ArgumentNullException.ThrowIfNull( decorator );
 		EnsureNotSealed<TService>();
-		if( !_decorators.TryGetValue( typeof( TService ), out List<Func<object, IEditionServiceProvider, object>>? list ) )
-		{
+		if( !_decorators.TryGetValue( typeof( TService ), out List<Func<object, IEditionServiceProvider, object>>? list ) ) {
 			list = [];
 			_decorators[ typeof( TService ) ] = list;
 		}
-		list.Add( ( inner, sp ) => decorator( (TService)inner, sp ) );
+		list.Add( ( inner, sp ) => decorator( ( TService )inner, sp ) );
 	}
 
 	public void RegisterSectionSerializer<TSection>( string sectionKey, JsonTypeInfo<TSection> typeInfo ) where TSection : class, new()
@@ -374,8 +364,7 @@ internal sealed class OverridableUiServices : IOverridableUiServices
 
 	private static void EnsureNotSealed<TService>()
 	{
-		if( SealedPdmTypes.Contains( typeof( TService ) ) )
-		{
+		if( SealedPdmTypes.Contains( typeof( TService ) ) ) {
 			throw new InvalidOperationException(
 				$"Service '{typeof( TService ).Name}' is a sealed PDM contract and cannot be overridden by an edition module." );
 		}
@@ -406,19 +395,17 @@ internal sealed class EditionServiceProvider(
 		if( !factories.TryGetValue( serviceType, out Func<IEditionServiceProvider, object>? factory ) )
 			return null;
 
-		lock( _cacheGate )
-		{
+		lock( _cacheGate ) {
 			if( _singletons.TryGetValue( serviceType, out object? cached ) )
-				return (TService)cached;
+				return ( TService )cached;
 
 			object instance = factory( this );
-			if( decorators.TryGetValue( serviceType, out List<Func<object, IEditionServiceProvider, object>>? list ) )
-			{
+			if( decorators.TryGetValue( serviceType, out List<Func<object, IEditionServiceProvider, object>>? list ) ) {
 				foreach( Func<object, IEditionServiceProvider, object> dec in list )
 					instance = dec( instance, this );
 			}
 			_singletons[ serviceType ] = instance;
-			return (TService)instance;
+			return ( TService )instance;
 		}
 	}
 }
@@ -432,10 +419,8 @@ internal sealed class UiSlotRegistry : IUiSlotRegistry, IUiSlotReader
 	{
 		ArgumentException.ThrowIfNullOrEmpty( slotKey );
 		ArgumentNullException.ThrowIfNull( item );
-		lock( _gate )
-		{
-			if( !_slots.TryGetValue( slotKey, out List<IUiSlotContribution>? list ) )
-			{
+		lock( _gate ) {
+			if( !_slots.TryGetValue( slotKey, out List<IUiSlotContribution>? list ) ) {
 				list = [];
 				_slots[ slotKey ] = list;
 			}
@@ -449,10 +434,8 @@ internal sealed class UiSlotRegistry : IUiSlotRegistry, IUiSlotReader
 		ArgumentException.ThrowIfNullOrEmpty( slotKey );
 		ArgumentException.ThrowIfNullOrEmpty( contributionId );
 		ArgumentNullException.ThrowIfNull( replacement );
-		lock( _gate )
-		{
-			if( !_slots.TryGetValue( slotKey, out List<IUiSlotContribution>? list ) )
-			{
+		lock( _gate ) {
+			if( !_slots.TryGetValue( slotKey, out List<IUiSlotContribution>? list ) ) {
 				list = [];
 				_slots[ slotKey ] = list;
 			}
@@ -468,8 +451,7 @@ internal sealed class UiSlotRegistry : IUiSlotRegistry, IUiSlotReader
 	{
 		ArgumentException.ThrowIfNullOrEmpty( slotKey );
 		ArgumentException.ThrowIfNullOrEmpty( contributionId );
-		lock( _gate )
-		{
+		lock( _gate ) {
 			if( !_slots.TryGetValue( slotKey, out List<IUiSlotContribution>? list ) )
 				return false;
 			return list.RemoveAll( item => string.Equals( item.ContributionId, contributionId, StringComparison.Ordinal ) ) > 0;
@@ -479,8 +461,7 @@ internal sealed class UiSlotRegistry : IUiSlotRegistry, IUiSlotReader
 	public IReadOnlyList<TContribution> Get<TContribution>( string slotKey ) where TContribution : IUiSlotContribution
 	{
 		ArgumentException.ThrowIfNullOrEmpty( slotKey );
-		lock( _gate )
-		{
+		lock( _gate ) {
 			if( !_slots.TryGetValue( slotKey, out List<IUiSlotContribution>? list ) || list.Count == 0 )
 				return [];
 			return [ .. list.OfType<TContribution>().OrderBy( static x => x.Order ) ];
@@ -509,10 +490,8 @@ internal sealed class WindowPresetRegistry : IWindowPresetRegistry, IWindowPrese
 	public string ResolveKeyForPage( Type pageType )
 	{
 		ArgumentNullException.ThrowIfNull( pageType );
-		lock( _gate )
-		{
-			foreach( WindowPresetRegistration reg in _presets.Values )
-			{
+		lock( _gate ) {
+			foreach( WindowPresetRegistration reg in _presets.Values ) {
 				if( reg.AssociatedPageType == pageType )
 					return reg.Key;
 			}
@@ -522,18 +501,15 @@ internal sealed class WindowPresetRegistry : IWindowPresetRegistry, IWindowPrese
 
 	public (int MinWidth, int MinHeight) ResolveMinDimensions( string key, bool isWindows )
 	{
-		if( TryGetDefault( key, out WindowPresetRegistration preset ) )
-		{
+		if( TryGetDefault( key, out WindowPresetRegistration preset ) ) {
 			int minH = !isWindows && preset.LinuxMinHeight is { } linuxMinH ? linuxMinH : preset.MinHeight;
-			return ( preset.MinWidth, minH );
+			return (preset.MinWidth, minH);
 		}
-		return ( 480, 320 );
+		return (480, 320);
 	}
 
-	public IReadOnlyCollection<WindowPresetRegistration> AllDefaults
-	{
-		get
-		{
+	public IReadOnlyCollection<WindowPresetRegistration> AllDefaults {
+		get {
 			lock( _gate )
 				return [ .. _presets.Values ];
 		}

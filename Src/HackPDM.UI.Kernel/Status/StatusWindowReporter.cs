@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
+using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Primitives;
 using HackPDM.Core.Services;
@@ -84,11 +85,11 @@ public sealed class StatusWindowReporter( IDialogService dialogs, IDockablePanel
 
 	public void Log( StatusMessage statusMessage, string message )
 	{
-		try
-		{
-			Logged?.Invoke( statusMessage, message );
+		try {
+			this.Logged?.Invoke( statusMessage, message );
+		} catch( Exception ex ) {
+			HackLogger.Debug( "StatusReporter", $"Status log subscriber threw: {ex.Message}", ex );
 		}
-		catch { }
 		if( statusMessage == StatusMessage.ERROR )
 			( _currentOp.Value?.Scope ?? _currentScope.Value )?.RecordError();
 		status()?.AddLog( new BasicStatusMessage { Status = statusMessage, Message = message } );
@@ -101,20 +102,17 @@ public sealed class StatusWindowReporter( IDialogService dialogs, IDockablePanel
 	{
 		OperationPauseController? pause = canPause ? new OperationPauseController() : null;
 		OperationState op;
-		lock( _gate )
-		{
+		lock( _gate ) {
 			long token = ++_nextToken;
 			op = new OperationState( token, _currentScope.Value, pause );
-			if( pause is not null )
-			{
+			if( pause is not null ) {
 				op.PauseHandler = state => status()?.SetPauseState( canPause: true, state, token );
 				pause.StateChanged += op.PauseHandler;
 			}
-			op.CancelRegistration = op.Cts.Token.Register( static s =>
-			{
+			op.CancelRegistration = op.Cts.Token.Register( static s => {
 				var (reporter, operation) = ( (StatusWindowReporter, OperationState) )s!;
 				reporter.OnOperationCancelled( operation );
-			}, ( this, op ) );
+			}, (this, op) );
 			_activeOps.Add( op );
 		}
 		_currentOp.Value = op;
@@ -152,8 +150,7 @@ public sealed class StatusWindowReporter( IDialogService dialogs, IDockablePanel
 		bool wasCancelled;
 		bool hasErrors;
 		CancellationTokenRegistration registration;
-		lock( _gate )
-		{
+		lock( _gate ) {
 			op ??= _activeOps.Count > 0 ? _activeOps[ ^1 ] : null;
 			if( op is null || op.HasCompleted )
 				return;
@@ -185,24 +182,19 @@ public sealed class StatusWindowReporter( IDialogService dialogs, IDockablePanel
 	{
 		OperationState? op = _currentOp.Value;
 		OperationScope? scope = op?.Scope ?? _currentScope.Value;
-		if( message.StartsWith( "Cancelled", StringComparison.OrdinalIgnoreCase ) )
-		{
+		if( message.StartsWith( "Cancelled", StringComparison.OrdinalIgnoreCase ) ) {
 			if( op is not null )
 				op.WasCancelled = true;
 			scope?.RecordCancelled();
 			status()?.RecordCancelled( op?.Token );
 			if( scope is not null && !scope.TryClaimCancelDialog() )
 				return Task.CompletedTask;
-		}
-		else if( message.StartsWith( "Download failed", StringComparison.OrdinalIgnoreCase )
-			|| message.StartsWith( "Commit failed", StringComparison.OrdinalIgnoreCase ) )
-		{
+		} else if( message.StartsWith( "Download failed", StringComparison.OrdinalIgnoreCase )
+			  || message.StartsWith( "Commit failed", StringComparison.OrdinalIgnoreCase ) ) {
 			scope?.RecordError();
-		}
-		else if( message.StartsWith( "Completed!", StringComparison.OrdinalIgnoreCase )
-			&& scope is not null
-			&& !scope.TryClaimCompletionDialog() )
-		{
+		} else if( message.StartsWith( "Completed!", StringComparison.OrdinalIgnoreCase )
+			  && scope is not null
+			  && !scope.TryClaimCompletionDialog() ) {
 			return Task.CompletedTask;
 		}
 		return dialogs.ShowMessageAsync( message, caption, MessageBoxButtons.OK );
@@ -210,24 +202,19 @@ public sealed class StatusWindowReporter( IDialogService dialogs, IDockablePanel
 
 	private void CancelCore()
 	{
-		foreach( OperationState op in SnapshotOps( static o => !o.HasCompleted && !o.Cts.IsCancellationRequested ) )
-		{
+		foreach( OperationState op in SnapshotOps( static o => !o.HasCompleted && !o.Cts.IsCancellationRequested ) ) {
 			CleanupPause( op );
-			try
-			{
+			try {
 				op.Cts.Cancel();
-			}
-			catch( ObjectDisposedException ) { }
+			} catch( ObjectDisposedException ) { }
 		}
 	}
 
 	private List<OperationState> SnapshotOps( Func<OperationState, bool> predicate )
 	{
 		List<OperationState> matches = [];
-		lock( _gate )
-		{
-			foreach( OperationState op in _activeOps )
-			{
+		lock( _gate ) {
+			foreach( OperationState op in _activeOps ) {
 				if( predicate( op ) )
 					matches.Add( op );
 			}
@@ -238,8 +225,7 @@ public sealed class StatusWindowReporter( IDialogService dialogs, IDockablePanel
 	private void OnOperationCancelled( OperationState op )
 	{
 		OperationState? nextActiveOp;
-		lock( _gate )
-		{
+		lock( _gate ) {
 			if( !op.IsActive )
 				return;
 			MarkCancelledLocked( op );
@@ -248,8 +234,7 @@ public sealed class StatusWindowReporter( IDialogService dialogs, IDockablePanel
 
 		Log( StatusMessage.WARNING, "Operation cancelled" );
 		status()?.RecordCancelled( op.Token );
-		UiDispatcher.RunOrPost( () =>
-		{
+		UiDispatcher.RunOrPost( () => {
 			if( status() is not { } vm )
 				return;
 			vm.TryClearInProcess( op.Token );
@@ -266,8 +251,7 @@ public sealed class StatusWindowReporter( IDialogService dialogs, IDockablePanel
 
 	private OperationState? FindLatestActiveOpLocked()
 	{
-		for( int i = _activeOps.Count - 1; i >= 0; i-- )
-		{
+		for( int i = _activeOps.Count - 1; i >= 0; i-- ) {
 			if( _activeOps[ i ].IsActive )
 				return _activeOps[ i ];
 		}
@@ -278,8 +262,7 @@ public sealed class StatusWindowReporter( IDialogService dialogs, IDockablePanel
 	{
 		if( op.Pause is not { } pause )
 			return;
-		if( op.PauseHandler is { } handler )
-		{
+		if( op.PauseHandler is { } handler ) {
 			pause.StateChanged -= handler;
 			op.PauseHandler = null;
 		}

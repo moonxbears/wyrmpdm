@@ -64,8 +64,11 @@ jobs:
           set -a
           source .github/odoo-image.env
           set +a
-          if [[ "$ODOO_IMAGE_REF" == *"@sha256:0000000000000000000000000000000000000000000000000000000000000000" ]]; then
-            RESOLVED="${ODOO_IMAGE_REF%@sha256:*}-ci"
+          if [[ -n "${HACKPDM_E2E_ODOO_IMAGE:-}" ]]; then
+            RESOLVED="$HACKPDM_E2E_ODOO_IMAGE"
+          elif [[ "$ODOO_IMAGE_REF" == *"@sha256:0000000000000000000000000000000000000000000000000000000000000000" ]]; then
+            echo "::error::.github/odoo-image.env still contains the placeholder all-zero digest. Pin a real immutable wyrmpdm-odoo CI image digest or set HACKPDM_E2E_ODOO_IMAGE."
+            exit 1
           else
             RESOLVED="$ODOO_IMAGE_REF"
           fi
@@ -134,7 +137,7 @@ jobs:
           HACKPDM_SMOKE_TIMEOUT: "240"
           HACKPDM_CONFIG_DIR: ${{ runner.temp }}/hackpdm/config
           HACKPDM_DATA_DIR: ${{ runner.temp }}/hackpdm/data
-          HACKPDM_CREDENTIAL_STORE: file
+          HACKPDM_CREDENTIAL_STORE: memory
         run: |
           command -v xvfb-run >/dev/null || { sudo apt-get update && sudo apt-get install -y xvfb; }
           mkdir -p TestResults

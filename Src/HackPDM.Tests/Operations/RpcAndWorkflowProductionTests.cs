@@ -96,7 +96,8 @@ public sealed class RpcAndWorkflowProductionTests
 		{
 			Params = new()
 			{
-				Service = "object", Method = "execute",
+				Service = "object",
+				Method = "execute",
 				Args = [ "db", 1, "pw", "hp.entry", "search_read",
 					OdooDomain.Where( "name", Operators.Unset, null ).ToRpc(),
 					new Dictionary<string, object?> { [ "k" ] = new[] { 1, 2 } } ],
@@ -268,8 +269,11 @@ public sealed class RpcAndWorkflowProductionTests
 		string expectedPathway = Path.Combine( "Projects", "Parts" );
 		HpVersion toTemp = new()
 		{
-			id = 25, name = "part.txt", WinPathway = expectedPathway,
-			dir_id = new Many2One { id = 3, name = "root / Projects / Parts" }, file_contents = "abc"u8.ToArray(),
+			id = 25,
+			name = "part.txt",
+			WinPathway = expectedPathway,
+			dir_id = new Many2One { id = 3, name = "root / Projects / Parts" },
+			file_contents = "abc"u8.ToArray(),
 		};
 		EntryFileService files = new();
 		string writtenTempDir = await files.DownloadVersionAsync( toTemp, toTemp: true );
@@ -308,74 +312,77 @@ public sealed class RpcAndWorkflowProductionTests
 			.Host().WithNode();
 		RecordingReporter reporter = new();
 
-		await new PdmWorkflowService( reporter ).CheckoutLatestAsync( [ 10 ] );
+		PdmResult<CheckoutOutcomeDto> res = await new PdmWorkflowService( reporter ).ExecuteCheckoutAsync(
+			new ExecuteCheckoutCommand( EntryIds: [ 10 ], DownloadLatestFirst: true, IncludeDependencies: false ) );
+		Assert.False( res.IsSuccess );
 		Assert.DoesNotContain( host.Calls, c => c.ModelMethod == "checkout_entry" );
 		Assert.Contains( reporter.Notices, n => n.Message.Contains( "NOT downloaded" ) );
 	}
 
 	[Fact]
-	public async Task PdmWorkflowService_ChangeCheckoutAsync_LogsErrorAndNotifies_WhenEntrySearchReadFails()
+	public async Task PdmWorkflowService_CheckoutAndUnCheckout_LogsErrorAndNotifies_WhenEntrySearchReadFails()
 	{
-		bool failFirst = true;
-		bool failOthers = false;
 		await using OdooTestHost host = OdooMock.Create()
 			.On( HpEntry.ModelName, "get_recursive_dependency_entries_by_entries", new[] { 10 } )
-			.On( HpEntry.ModelName, "search_read", call => failFirst
-				? JsonRpc.Error( "AccessError", "entry lookup denied" )
-				: failOthers && call.DomainJson.Contains( "\"!=\"" )
-					? JsonRpc.Error( "UserError", "holder lookup failed" )
-					: Array.Empty<object>() )
+			.On( HpEntry.ModelName, "search_read", _ => JsonRpc.Error( "AccessError", "entry lookup denied" ) )
 			.Host();
 
 		async Task RunCaseAsync(
-			Func<PdmWorkflowService, Task> invoke, string caption, string snippet, Predicate<RpcCall> forbidden )
+			Func<PdmWorkflowService, Task<bool>> invoke, string caption, string snippet, Predicate<RpcCall> forbidden )
 		{
 			RecordingReporter rep = new();
-			await invoke( new PdmWorkflowService( rep ) );
+			Assert.False( await invoke( new PdmWorkflowService( rep ) ) );
 			Assert.DoesNotContain( host.Calls, forbidden );
 			Assert.Contains( rep.Logs, l => l.Status == StatusMessage.ERROR && l.Message.Contains( snippet ) );
 			Assert.Contains( rep.Notices, n => n.Caption == caption && n.Message.Contains( snippet ) );
 		}
 
-		await RunCaseAsync( s => s.CheckoutAsync( [ 10 ] ), "Checkout Files", "entry lookup denied",
+		await RunCaseAsync(
+			async s => ( await s.ExecuteCheckoutAsync( new ExecuteCheckoutCommand( EntryIds: [ 10 ], DownloadLatestFirst: false, IncludeDependencies: false ) ) ).IsSuccess,
+			"Checkout Files",
+			"entry lookup denied",
 			c => c.Is( HpEntry.ModelName, "read" ) || c.ModelMethod == "checkout_entry" );
 		Assert.Contains( host.Calls, c => c.Is( HpEntry.ModelName, "search_read" ) );
-		await RunCaseAsync( s => s.UnCheckoutAsync( [ 10 ] ), "UnCheckout Files", "entry lookup denied",
-			c => c.ModelMethod == "write" );
-		failFirst = false;
-		failOthers = true;
-		await RunCaseAsync( s => s.UnCheckoutAsync( [ 10 ] ), "UnCheckout Files", "holder lookup failed",
+		await RunCaseAsync(
+			async s => ( await s.ExecuteUnCheckoutAsync( new ExecuteUnCheckoutCommand( [ 10 ], IncludeDependencies: false ) ) ).IsSuccess,
+			"UnCheckout Files",
+			"entry lookup denied",
 			c => c.ModelMethod == "write" );
 	}
 
 	[Fact]
-	public async Task PdmWorkflowService_CommitAsync_CatchesOdooException_AndNotifiesOnFailure()
+	public async Task PdmWorkflowService_ExecuteCommitAsync_CatchesOdooException_AndNotifiesOnFailure()
 	{
 		await using OdooTestHost host = OdooMock.Create()
 			.OnError( HpPDMCommit.ModelName, "create", "AccessError", "cannot create commit" ).Host();
 		string path = host.WriteVaultText( "file.txt", "content" );
 		RecordingReporter reporter = new();
 
-		await new PdmWorkflowService( reporter ).CommitAsync( [ HackFile.GetFromPath( path )! ] );
+		PdmResult<CommitOutcomeDto> res = await new PdmWorkflowService( reporter ).ExecuteCommitAsync(
+			new ExecuteCommitCommand( LocalPaths: [ path ] ) );
+		Assert.False( res.IsSuccess );
 		Assert.Contains( reporter.Logs, l => l.Status == StatusMessage.ERROR && l.Message.Contains( "cannot create commit" ) );
 		Assert.Contains( reporter.Notices, n => n.Message.Contains( "Commit failed" ) );
 	}
 
 	[Fact]
-	public async Task PdmWorkflowService_CollectCommitFilesAsync_TerminatesAll_WhenAnySolidWorksFileBroken()
+	public async Task PdmWorkflowService_CommitPlanAndExecute_RejectsBrokenSolidWorksFile()
 	{
 		using ScopedOdooEnvironment env = new();
 		string goodTxt = env.WriteVaultText( "good.txt", "ok" );
 		string brokenAsm = env.WriteVaultText( "broken.SLDASM", "corrupt sldasm" );
 		RecordingReporter reporter = new();
+		PdmWorkflowService service = new( reporter );
 
-		HashSet<HackFile> files = await new PdmWorkflowService( reporter ).CollectCommitFilesAsync(
-		[
-			new EntryRow { Name = "good.txt", FullName = goodTxt, Type = "txt", ReprType = EntryReprType.Local },
-			new EntryRow { Name = "broken.SLDASM", FullName = brokenAsm, Type = "sldasm", ReprType = EntryReprType.Local },
-		] );
-		Assert.Empty( files );
-		Assert.Contains( reporter.Logs, l => l.Status == StatusMessage.ERROR && l.Message == "Commit Terminated" );
+		PdmResult<CommitPlanDto> plan = await service.PlanCommitAsync(
+			new PlanCommitRequest( LocalPaths: [ goodTxt, brokenAsm ] ) );
+		Assert.True( plan.IsSuccess, plan.Error?.Message );
+		Assert.NotEmpty( plan.Value!.BrokenDependencies );
+
+		PdmResult<CommitOutcomeDto> exec = await service.ExecuteCommitAsync(
+			new ExecuteCommitCommand( LocalPaths: [ goodTxt, brokenAsm ], SkipBrokenDependencies: false ) );
+		Assert.False( exec.IsSuccess );
+		Assert.Equal( PdmErrorCode.ValidationFailed, exec.Error?.Code );
 	}
 
 	[Fact]
@@ -467,16 +474,13 @@ public sealed class RpcAndWorkflowProductionTests
 			.Default( true ).Host();
 		int[] savedDelays = HpPDMCommit.OutcomeRetryDelaysMs;
 		HpPDMCommit.OutcomeRetryDelaysMs = [ 1, 1 ];
-		try
-		{
+		try {
 			HpPDMCommit commit = new() { id = 900 };
 			(bool committed, string? error) = await commit.ServerCommit();
 			Assert.True( committed, error );
 			Assert.True( commit.committed );
 			Assert.Equal( 2, starts );
-		}
-		finally
-		{
+		} finally {
 			HpPDMCommit.OutcomeRetryDelaysMs = savedDelays;
 		}
 	}
@@ -515,7 +519,7 @@ public sealed class RpcAndWorkflowProductionTests
 	public void HpVersionProperty_GetValueType_HandlesZeroAndFalse_AndExtToPropIsCaseInsensitive()
 	{
 		using ScopedOdooEnvironment env = new();
-		OdooDefaults.Instance.Lookups = TestKit.PropCache( ( 1, "Mass", "number" ), ( 2, "Approved", "yesno" ) );
+		OdooDefaults.Instance.Lookups = TestKit.PropCache( (1, "Mass", "number"), (2, "Approved", "yesno") );
 
 		Assert.True( OdooDefaults.Instance.ExtToProp.ContainsKey( "MASS" ) );
 		Assert.Equal( PropertyType.Number, new HpVersionProperty { prop_id = 1, number_value = 0d, yesno_value = false }.GetValueType() );
@@ -662,8 +666,14 @@ public sealed class RpcAndWorkflowProductionTests
 		string profilePath = Path.Combine( env.TempDir, "nested", "profile.json" );
 		SavedProfileData saved = new()
 		{
-			OdooAddress = "10.0.0.99", OdooPort = "", OdooDb = "newdb", OdooUseHttps = true,
-			OdooCredentialTarget = "CustomTarget", PWAPathAbsolute = env.Vault, Username = "bob", Password = "pw",
+			OdooAddress = "10.0.0.99",
+			OdooPort = "",
+			OdooDb = "newdb",
+			OdooUseHttps = true,
+			OdooCredentialTarget = "CustomTarget",
+			PWAPathAbsolute = env.Vault,
+			Username = "bob",
+			Password = "pw",
 		};
 		await ProfileStore.WriteAsync( profilePath, saved );
 		Assert.Empty( Directory.GetFiles( Path.GetDirectoryName( profilePath )!, "*.tmp" ) );
@@ -690,8 +700,7 @@ public sealed class RpcAndWorkflowProductionTests
 		Assert.Throws<ArgumentNullException>( () => ring.AddRange( null! ) );
 		ring.AddRange( [ 1, 2, 3, 4 ] );
 		int? countDuringResize = null;
-		ring.PropertyChanged += ( _, e ) =>
-		{
+		ring.PropertyChanged += ( _, e ) => {
 			if( e.PropertyName == nameof( ring.Capacity ) )
 				countDuringResize = ring.Count;
 		};
@@ -701,8 +710,7 @@ public sealed class RpcAndWorkflowProductionTests
 		Assert.Equal( 2, ring.Count );
 
 		TransferRateTracker tracker = new();
-		Parallel.For( 0, 100, _ =>
-		{
+		Parallel.For( 0, 100, _ => {
 			tracker.BeginTransfer();
 			tracker.AddBytes( 1024 );
 		} );
@@ -730,8 +738,7 @@ public sealed class RpcAndWorkflowProductionTests
 		using TempDir root2 = new( "w2", create: false );
 		ConcurrentQueue<LocalFileChange> seen = new();
 		using LocalFileWatcher watcher = new();
-		watcher.Changed += batch =>
-		{
+		watcher.Changed += batch => {
 			foreach( LocalFileChange c in batch )
 				seen.Enqueue( c );
 		};
@@ -776,6 +783,72 @@ public sealed class RpcAndWorkflowProductionTests
 		await using( MemoryStream s2 = new( content ) )
 			Assert.True( ( await ContentTransfer.UploadAsync( s2, precomputedSha1: "not-a-valid-sha" ) ).Ok );
 		Assert.Equal( TestKit.Sha1Hex( content ), sentHashes[ 1 ] );
+	}
+
+	[Fact]
+	public async Task ContentTransfer_UploadAsync_ParsesInt64ChunkOffsetsAboveIntMaxValue()
+	{
+		const long totalSize = (long)int.MaxValue + 1024L;
+		const long firstAckOffset = (long)int.MaxValue + 512L;
+		List<long> seenOffsets = [];
+		await using OdooTestHost host = OdooMock.Create()
+			.On( "hp.upload", "upload_begin", new { id = 42, received = 0L } )
+			.On( "hp.upload", "upload_chunk", call =>
+			{
+				long sentOffset = call.Args[ 6 ].GetInt64();
+				seenOffsets.Add( sentOffset );
+				return sentOffset == 0L ? firstAckOffset : totalSize;
+			} )
+			.On( "hp.upload", "upload_finish", true )
+			.Host();
+
+		using IDisposable _ = TestKit.TransferLimits( chunkBytes: 512 );
+		using VirtualSizedStream stream = new( totalSize );
+		Result<int> result = await ContentTransfer.UploadAsync(
+			stream,
+			precomputedSha1: new string( 'a', 40 ) );
+
+		Assert.True( result.Ok, result.Error );
+		Assert.Equal( 42, result.Value );
+		Assert.Equal<long>( [ 0L, firstAckOffset ], seenOffsets );
+	}
+
+	private sealed class VirtualSizedStream( long length ) : Stream
+	{
+		public override bool CanRead => true;
+		public override bool CanSeek => true;
+		public override bool CanWrite => false;
+		public override long Length => length;
+		public override long Position { get; set; }
+
+		public override int Read( byte[] buffer, int offset, int count )
+		{
+			long remaining = length - this.Position;
+			if( remaining <= 0 )
+				return 0;
+			int take = (int)Math.Min( count, remaining );
+			buffer.AsSpan( offset, take ).Fill( 0x5A );
+			this.Position += take;
+			return take;
+		}
+
+		public override long Seek( long offset, SeekOrigin origin )
+		{
+			this.Position = origin switch {
+				SeekOrigin.Begin => offset,
+				SeekOrigin.Current => this.Position + offset,
+				SeekOrigin.End => length + offset,
+				_ => throw new ArgumentOutOfRangeException( nameof( origin ) ),
+			};
+			return this.Position;
+		}
+
+		public override void Flush()
+		{
+		}
+
+		public override void SetLength( long value ) => throw new NotSupportedException();
+		public override void Write( byte[] buffer, int offset, int count ) => throw new NotSupportedException();
 	}
 
 	[Fact]
@@ -860,8 +933,7 @@ public sealed class RpcAndWorkflowProductionTests
 		Assert.Single( await details.GetVersionInfoAsync( withoutLatest ) );
 
 		Assert.Equal( 6, requestedFieldLists.Count );
-		foreach( string[] fields in requestedFieldLists )
-		{
+		foreach( string[] fields in requestedFieldLists ) {
 			Assert.NotEmpty( fields );
 			Assert.DoesNotContain( nameof( HpVersion.file_contents ), fields );
 			Assert.DoesNotContain( nameof( HpVersion.preview_image ), fields );

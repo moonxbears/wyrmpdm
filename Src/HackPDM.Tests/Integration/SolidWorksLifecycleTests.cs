@@ -36,14 +36,13 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 	public async Task DisposeAsync()
 	{
 		output.WriteLine( _steps.ToString() );
-		if( OdooTestServer.IsConfigured && SwSamples.HasKitBot )
-		{
+		if( OdooTestServer.IsConfigured && SwSamples.HasKitBot ) {
 			List<int> leftovers = [];
 			foreach( string name in AllFiles )
 				if( await EntryIdAsync( name, includeDeleted: true ) is int id )
 					leftovers.Add( id );
 			if( leftovers.Count > 0 )
-				await _service.PermanentDeleteAsync( leftovers );
+				_ = await this.ExecutePermanentDeleteIdsAsync( leftovers );
 		}
 		RestoreAndDispose();
 	}
@@ -54,15 +53,15 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 
 	private async Task<int> CommitAssemblyAsync()
 	{
-		int? dirId = await DirectoryIdAsync( _folder );
-		var rows = ( await _list.LoadAsync(
-			dirId, $@"root\{_folder}", includeDeleted: true, filterUnknownTypes: false, CancellationToken.None ) ).Rows;
-		HashSet<HackFile> files = await _service.CollectCommitFilesAsync( [ rows.Single( r => r.Name == Assembly ) ] );
-		Note( $"commit picked up {files.Count} file(s): {string.Join( ", ", files.Select( f => Short( f.Name ?? "" ) ) )}" );
+		string asmPath = Path.Combine( this.Folder, Assembly );
+		PdmResult<CommitPlanDto> planRes = await this._service.PlanCommitAsync( new PlanCommitRequest( LocalPaths: [ asmPath ] ) );
+		Assert.True( planRes.IsSuccess, planRes.Error?.Message );
+		IReadOnlyList<string> files = planRes.Value!.LocalPaths;
+		this.Note( $"commit picked up {files.Count} file(s): {string.Join( ", ", files.Select( f => Short( Path.GetFileName( f ) ) ) )}" );
 
-		var existingCommits = ( await OdooRpc.SearchAsync( "hp.pdm.commit", OdooDomain.Where( "id", ">", 0 ) ) ).Unwrap();
+		IReadOnlyList<int> existingCommits = ( await OdooRpc.SearchAsync( "hp.pdm.commit", OdooDomain.Where( "id", ">", 0 ) ) ).Unwrap();
 		int before = existingCommits.Count == 0 ? 0 : existingCommits.Max();
-		await _service.CommitAsync( files );
+		_ = await this.ExecuteCommitPathsAsync( [ asmPath ] );
 		AssertNoErrors();
 
 		var commits = ( await OdooRpc.SearchAsync( "hp.pdm.commit", OdooDomain.Where( "id", ">", before ) ) ).Unwrap();
@@ -80,8 +79,7 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 
 	private static async Task<(string Entry, string Version)> CheckoutFieldsAsync( int entryId, int versionId )
 	{
-		static string Value( object? v ) => v switch
-		{
+		static string Value( object? v ) => v switch {
 			null or false => "-",
 			IEnumerable<object?> m2o when OdooValues.Many2OneId( m2o ) is int id => id.ToString(),
 			_ => v.ToString() ?? "-",
@@ -92,7 +90,7 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 		string[] versionFields = [ "checkout_user", "checkout_node", "checkout_date", "is_checked_out", "is_checkout_version", "node_id" ];
 		OdooRow entry = ( await OdooRpc.ReadAsync( "hp.entry", [ entryId ], entryFields ) ).Unwrap()[ 0 ];
 		OdooRow version = ( await OdooRpc.ReadAsync( "hp.version", [ versionId ], versionFields ) ).Unwrap()[ 0 ];
-		return ( Show( entry, entryFields ), Show( version, versionFields ) );
+		return (Show( entry, entryFields ), Show( version, versionFields ));
 	}
 
 	[OdooFact]
@@ -127,11 +125,10 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 		await ExpectAsync( AllFiles, FileStatus.Ro );
 
 		Step( "4. get latest of the assembly (downloads its parts too)" );
-		_reporter.Logs.Clear();
-		await _service.GetLatestAsync( [ asmId ] );
+		this._reporter.Logs.Clear();
+		_ = await this.ExecuteGetLatestIdsAsync( [ asmId ] );
 		AssertNoErrors();
-		foreach( string name in AllFiles )
-		{
+		foreach( string name in AllFiles ) {
 			string downloaded = Path.Combine( Folder, name );
 			Assert.True( File.Exists( downloaded ), $"{name} was not downloaded to {Folder}\n{_reporter.Dump()}" );
 			Assert.Equal( Sha1( Path.Combine( OriginalsOutside, name ) ), Sha1( downloaded ) );
@@ -158,8 +155,8 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 		await ExpectAsync( Parts, FileStatus.Ok );
 
 		Step( "8. check out the remote-only assembly" );
-		_reporter.Logs.Clear();
-		await _service.CheckoutLatestAsync( [ asmId ], includeDependencies: true );
+		this._reporter.Logs.Clear();
+		_ = await this.ExecuteCheckoutIdsAsync( [ asmId ], downloadLatestFirst: true, includeDependencies: true );
 		AssertNoErrors();
 		Assert.True( File.Exists( asm ), "checkout did not get the latest first" );
 		Assert.Equal( v1Row[ "checksum" ], Sha1( asm ) );
@@ -205,17 +202,17 @@ public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveV
 		await ExpectAsync( Assembly, FileStatus.Ok );
 
 		Step( "11. logically delete the assembly" );
-		_reporter.Logs.Clear();
-		await _service.LogicalDeleteAsync( [ asmId ] );
-		AssertNoErrors();
-		entry = await RequireEntryAsync( Assembly, includeDeleted: true );
+		this._reporter.Logs.Clear();
+		_ = await this.ExecuteLogicalDeleteIdsAsync( [ asmId ] );
+		this.AssertNoErrors();
+		entry = await this.RequireEntryAsync( Assembly, includeDeleted: true );
 		Assert.True( entry[ "deleted" ] is true );
-		await ExpectAsync( Assembly, FileStatus.Dt );
-		await ExpectAsync( Parts, FileStatus.Ok );
+		await this.ExpectAsync( Assembly, FileStatus.Dt );
+		await this.ExpectAsync( Parts, FileStatus.Ok );
 
-		Step( "12. permanently delete the assembly" );
-		_reporter.Logs.Clear();
-		Assert.True( await _service.PermanentDeleteAsync( [ asmId ] ), _reporter.Dump() );
+		this.Step( "12. permanently delete the assembly" );
+		this._reporter.Logs.Clear();
+		Assert.True( ( await this.ExecutePermanentDeleteIdsAsync( [ asmId ] ) ).IsSuccess, this._reporter.Dump() );
 		Assert.Null( await EntryAsync( Assembly, includeDeleted: true ) );
 		Assert.Empty( ( await OdooRpc.SearchAsync( "hp.version", OdooDomain.Where( "id", "in", new[] { v1, v2 } ) ) ).Unwrap() );
 		Assert.True( File.Exists( asm ), "the local file must stay" );

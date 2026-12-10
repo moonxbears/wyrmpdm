@@ -186,13 +186,16 @@ public sealed class M4_2FileManagerPolicyTests
 		Assert.Null( ActionRules.BuildOperationOutcomeMessage( wasCancelled: true, hasErrors: false ) );
 		Assert.Equal( "Completed!", ActionRules.BuildOperationOutcomeMessage( wasCancelled: false, hasErrors: false ) );
 
-		CheckoutPlan emptyPlan = new( [ 1 ], [], [] );
-		Assert.Null( ActionRules.BuildDependencyPrompt( emptyPlan, checkout: true ) );
-		Assert.Null( ActionRules.BuildUncheckoutRevertPrompt( emptyPlan ) );
+		CheckoutPlanDto emptyCheckoutPlan = new( "d1", [ 1 ], [ 1 ], [], [], [] );
+		UnCheckoutPlanDto emptyUncheckoutPlan = new( "d2", [ 1 ], [], [] );
+		Assert.Null( ActionRules.BuildDependencyPrompt( emptyCheckoutPlan ) );
+		Assert.Null( ActionRules.BuildDependencyPrompt( emptyUncheckoutPlan ) );
+		Assert.Null( ActionRules.BuildUncheckoutRevertPrompt( emptyUncheckoutPlan ) );
 
-		CheckoutPlan planWithDepsAndEdits = new( [ 1 ], [ 2, 3 ], [ "/vault/a.sldprt" ] );
-		Assert.Contains( "2 additional dependency", ActionRules.BuildDependencyPrompt( planWithDepsAndEdits, checkout: true )!.Message );
-		Assert.Contains( "a.sldprt", ActionRules.BuildUncheckoutRevertPrompt( planWithDepsAndEdits )!.Message );
+		CheckoutPlanDto checkoutPlanWithDeps = new( "d3", [ 1 ], [ 1, 2, 3 ], [ 2, 3 ], [], [] );
+		UnCheckoutPlanDto uncheckoutPlanWithEdits = new( "d4", [ 1 ], [ 2, 3 ], [ "/vault/a.sldprt" ] );
+		Assert.Contains( "2 additional dependency", ActionRules.BuildDependencyPrompt( checkoutPlanWithDeps )!.Message );
+		Assert.Contains( "a.sldprt", ActionRules.BuildUncheckoutRevertPrompt( uncheckoutPlanWithEdits )!.Message );
 		Assert.Equal( [ "/v/b.sldprt" ], ActionRules.FindRemainingFiles(
 			[ "/v/a.sldprt", "/v/b.sldprt" ], p => p.EndsWith( "b.sldprt", StringComparison.Ordinal ) ) );
 
@@ -213,12 +216,16 @@ public sealed class M4_2FileManagerPolicyTests
 			{ Id = 1, LatestId = 100, Name = "a.sldprt", ReprType = EntryReprType.Both, Status = FileStatus.Ok };
 		EntryRow checkedOutByMe = new()
 		{
-			Id = 2, LatestId = 101, Name = "b.sldprt", ReprType = EntryReprType.Both,
-			Status = FileStatus.Cm, Checkout = new HpUser { id = 5 },
+			Id = 2,
+			LatestId = 101,
+			Name = "b.sldprt",
+			ReprType = EntryReprType.Both,
+			Status = FileStatus.Cm,
+			Checkout = new HpUser { id = 5 },
 		};
 		EntryRow[] selection = [ availableRemote, checkedOutByMe ];
 
-		foreach( Func<bool, bool> check in (Func<bool, bool>[])[
+		foreach( Func<bool, bool> check in ( Func<bool, bool>[] )[
 			b => ActionRules.CanRunRemoteDirectoryOp( syncedDir, b ),
 			b => ActionRules.CanCommitDirectory( syncedDir, b ),
 			b => ActionRules.CanOpenDirectory( syncedDir, b ),
@@ -238,8 +245,7 @@ public sealed class M4_2FileManagerPolicyTests
 			b => ActionRules.CanRunHistoryAction( b ),
 			b => ActionRules.CanResumeSavedDownload( hasResumableDownload: true, b ),
 			b => ActionRules.CanClearSavedDownload( hasResumableDownload: true, b ),
-		] )
-		{
+		] ) {
 			Assert.True( check( false ) );
 			Assert.False( check( true ) );
 		}
@@ -248,7 +254,7 @@ public sealed class M4_2FileManagerPolicyTests
 	[Fact]
 	public void WorkspaceLayoutPolicy_SanitizesNonFiniteInputsAndSplitterDeltas()
 	{
-		foreach( var (clamp, min, max) in ((Func<double, double>, double, double)[])[
+		foreach( var (clamp, min, max) in ( (Func<double, double>, double, double)[] )[
 			( LayoutRules.ClampFoldersWidth, LayoutRules.MinFoldersWidth, LayoutRules.MaxFoldersWidth ),
 			( LayoutRules.ClampDetailsHeight, LayoutRules.MinDetailsHeight, LayoutRules.MaxDetailsHeight ),
 			( LayoutRules.ClampDetailsRightWidth, LayoutRules.MinDetailsRightWidth, LayoutRules.MaxDetailsRightWidth ),

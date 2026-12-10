@@ -4,7 +4,6 @@ using System.Linq;
 
 using HackPDM.Controls;
 using HackPDM.Core.Configuration;
-using HackPDM.Core.Ops;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Primitives;
 using HackPDM.Core.Queries;
@@ -101,10 +100,10 @@ public sealed class KernelModule : IFeatureModule
 		services.Ui.TryAdd<IDialogService>( _ => new DialogService() );
 
 		// Shared session & view-model backing services
-		services.Ui.TryAdd( sp => ( (SealedPdmServices)sp.Pdm ).LoginSession );
+		services.Ui.TryAdd( sp => ( ( SealedPdmServices )sp.Pdm ).LoginSession );
 		services.Ui.TryAdd( _ => new FileManagerState() );
 		services.Ui.TryAdd<IEntryFileService>( sp => new EntryFileService( sp.Pdm.OperationLock ) );
-		services.Ui.TryAdd<IQueryEntryDetails>( sp => new QueryEntryDetails( sp.Pdm.OperationLock ) );
+		services.Ui.TryAdd<IQueryEntryDetails>( _ => new QueryEntryDetails() );
 		services.Ui.TryAdd<IQueryTree>( _ => new QueryTree() );
 		services.Ui.TryAdd<IQueryEntryList>( _ => new QueryEntryList() );
 		services.Ui.TryAdd<IQuerySearch>( _ => new QuerySearch() );
@@ -126,10 +125,11 @@ public sealed class KernelModule : IFeatureModule
 
 	internal static HackFileManagerViewModel CreateFileManager( IEditionServiceProvider sp )
 	{
-		SealedPdmServices sealedPdm = (SealedPdmServices)sp.Pdm;
 		return new HackFileManagerViewModel(
 			sp.GetRequired<FileManagerState>(),
-			sealedPdm.GetOrCreateWorkflow(),
+			sp.Pdm.Workflow,
+			sp.Pdm.Reads,
+			sp.Pdm.Events,
 			sp.GetRequired<IEntryFileService>(),
 			sp.GetRequired<IQueryEntryDetails>(),
 			sp.GetRequired<IDialogService>(),
@@ -180,7 +180,8 @@ public sealed class KernelModule : IFeatureModule
 			sp.GetRequired<StatusDialogViewModel>(),
 			sp.GetRequired<IDialogService>(),
 			sp.GetRequired<LoginSession>(),
-			( (SealedPdmServices)sp.Pdm ).GetOrCreateWorkflow(),
+			sp.Pdm.Workflow,
+			sp.Pdm.Reads,
 			sp.Pdm.OperationLock );
 
 	internal static AboutUpdatesViewModel CreateAboutUpdates( IEditionServiceProvider sp )
@@ -191,7 +192,6 @@ public sealed class KernelModule : IFeatureModule
 
 	private static StatusDialogViewModel CreateStatusLog( IEditionServiceProvider sp )
 	{
-		SealedPdmServices sealedPdm = (SealedPdmServices)sp.Pdm;
 		StatusWindowReporter reporter = sp.GetRequired<StatusWindowReporter>();
 		StatusDialogViewModel vm = new(
 			sp.GetRequired<IDialogService>(),
@@ -202,19 +202,15 @@ public sealed class KernelModule : IFeatureModule
 			{
 				using IDisposable operationLease = sp.Pdm.OperationLock.AcquireOrThrow( "Resume Download" );
 				reporter.ShowWindow();
-				await sealedPdm.GetOrCreateWorkflow().ResumeDownloadAsync();
+				_ = await sp.Pdm.Workflow.ExecuteResumeDownloadAsync();
 				sp.GetRequired<FileManagerState>().MarkStale( FileManagerRefresh.All );
 			},
-			() =>
+			async () => _ = await sp.Pdm.Workflow.ClearResumableDownloadAsync(),
+			async () =>
 			{
-				if( sealedPdm.IsWorkflowCreated )
-					sealedPdm.GetOrCreateWorkflow().ClearResumableDownload();
-				else
-					OpDownloadResume.Default.Clear();
+				PdmResult<DownloadResumeDto?> result = await sp.Pdm.Reads.GetResumableDownloadAsync();
+				return result.IsSuccess ? result.Value : null;
 			},
-			() => sealedPdm.IsWorkflowCreated
-				? sealedPdm.GetOrCreateWorkflow().GetResumableDownload()
-				: PdmWorkflowService.GetStoredResumableDownload(),
 			sp.Pdm.OperationLock );
 		UiDispatcher.Post( vm.RefreshResumableDownloadState );
 		return vm;
@@ -222,18 +218,16 @@ public sealed class KernelModule : IFeatureModule
 
 	private static SearchOdooViewModel CreateSearchOdoo( IEditionServiceProvider sp )
 	{
-		SealedPdmServices sealedPdm = (SealedPdmServices)sp.Pdm;
 		StatusWindowReporter reporter = sp.GetRequired<StatusWindowReporter>();
 		FileManagerState fmState = sp.GetRequired<FileManagerState>();
 		return new SearchOdooViewModel(
 			sp.GetRequired<IQuerySearch>(),
-			sealedPdm.GetOrCreateWorkflow(),
+			sp.Pdm.Workflow,
 			sp.GetRequired<IEntryFileService>(),
 			sp.GetRequired<IDialogService>(),
 			reporter,
 			HackAppHost.LocateInFileManagerAsync,
-			async operation =>
-			{
+			async operation => {
 				using StatusWindowReporter.OperationScope scope = reporter.BeginTrackingScope();
 				await operation();
 				fmState.MarkStale( FileManagerRefresh.All );
@@ -243,14 +237,13 @@ public sealed class KernelModule : IFeatureModule
 
 	private static IReadOnlyList<(StatusMessage Status, string Category, string Message)> InspectSettingsStatus( ISettingsProvider settings )
 	{
-		if( settings is JsonFileSettingsProvider json )
-		{
+		if( settings is JsonFileSettingsProvider json ) {
 			if( json.Errors.Count > 0 )
-				return [ .. json.Errors.Select( err => ( StatusMessage.ERROR, ProfileStatusCategory.Settings, err ) ) ];
+				return [ .. json.Errors.Select( err => (StatusMessage.ERROR, ProfileStatusCategory.Settings, err) ) ];
 			string source = json.Existed ? json.FilePath : "defaults (not yet saved)";
-			return [ ( StatusMessage.INFO, ProfileStatusCategory.Settings, $"App settings active from {source}." ) ];
+			return [ (StatusMessage.INFO, ProfileStatusCategory.Settings, $"App settings active from {source}.") ];
 		}
-		return [ ( StatusMessage.INFO, ProfileStatusCategory.Settings, "App settings active." ) ];
+		return [ (StatusMessage.INFO, ProfileStatusCategory.Settings, "App settings active.") ];
 	}
 
 	private static void RegisterKernelWindowPresets( IWindowPresetRegistry presets )
@@ -311,19 +304,15 @@ internal sealed class DefaultKernelThemeController : IThemeController
 
 	public void Attach( Window window )
 	{
-		if( window.Content is FrameworkElement fe )
-		{
+		if( window.Content is FrameworkElement fe ) {
 			bool dark = fe.ActualTheme == ElementTheme.Dark;
-			if( dark != IsDarkActive )
-			{
+			if( dark != IsDarkActive ) {
 				IsDarkActive = dark;
 				ThemeChanged?.Invoke();
 			}
-			fe.ActualThemeChanged += ( s, _ ) =>
-			{
+			fe.ActualThemeChanged += ( s, _ ) => {
 				bool next = s.ActualTheme == ElementTheme.Dark;
-				if( next != IsDarkActive )
-				{
+				if( next != IsDarkActive ) {
 					IsDarkActive = next;
 					ThemeChanged?.Invoke();
 				}

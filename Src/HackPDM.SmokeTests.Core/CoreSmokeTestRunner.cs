@@ -23,6 +23,7 @@ using HackPDM.Infrastructure;
 using HackPDM.Login;
 using HackPDM.Presentation.Configuration;
 using HackPDM.Presentation.Contracts;
+using HackPDM.Presentation.Imaging;
 using HackPDM.Presentation.Navigation;
 using HackPDM.Presentation.State;
 using HackPDM.Search;
@@ -814,7 +815,7 @@ internal static class CoreSmokeTestRunner
 			await Task.Run( async () =>
 			{
 				Directory.CreateDirectory( Path.GetDirectoryName( Path.GetFullPath( path ) )! );
-				await File.WriteAllBytesAsync( path, SmokePngEncoder.FromBgra( bgra, width, height ) );
+				await File.WriteAllBytesAsync( path, PngEncoder.FromBgra( bgra, width, height ) );
 			} );
 			return $"; screenshot {width}x{height} at {path}";
 		}

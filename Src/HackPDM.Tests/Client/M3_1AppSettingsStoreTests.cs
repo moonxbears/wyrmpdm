@@ -6,9 +6,8 @@ namespace HackPDM.Tests.Client;
 public sealed class M3_1AppSettingsStoreTests : IDisposable
 {
 	private readonly TempDir _temp = new( "m31-settings" );
-	private string SettingsPath => _temp.Combine( "settings.json" );
-	private string LegacyPath => _temp.Combine( "AppConfig.json" );
-	public void Dispose() => _temp.Dispose();
+	private string SettingsPath => this._temp.Combine( "settings.json" );
+	public void Dispose() => this._temp.Dispose();
 
 	private static Task RunInlineAsync( Action action, CancellationToken ct )
 	{
@@ -21,24 +20,14 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 		bool isConfigOverridden = true, Action<JsonFileSettingsProvider>? importPackagedSettings = null,
 		Func<bool>? hasUiThreadAccess = null,
 		Func<Action, CancellationToken, Task>? runOnUiThreadAsync = null, int debounceMs = 15 )
-		=> new( SettingsPath, LegacyPath, () => isConfigOverridden, hasUiThreadAccess ?? ( static () => true ),
+		=> new( this.SettingsPath, () => isConfigOverridden, hasUiThreadAccess ?? ( static () => true ),
 			runOnUiThreadAsync ?? RunInlineAsync, importPackagedSettings, debounceMs: debounceMs );
 
 	private async Task<AppSettingsBackend> PreloadNewBackendAsync()
 	{
-		AppSettingsBackend backend = CreateBackend();
+		AppSettingsBackend backend = this.CreateBackend();
 		await backend.PreloadAsync();
 		return backend;
-	}
-
-	private Task WriteLegacyConfigAsync( double? foldersWidth = null, bool? searchMinimalMode = null )
-	{
-		AppUiConfig config = new();
-		if( foldersWidth is double w )
-			config.WorkspaceLayout.FoldersPaneWidth = w;
-		if( searchMinimalMode is bool sm )
-			config.WorkspaceLayout.SearchMinimalMode = sm;
-		return File.WriteAllTextAsync( LegacyPath, JsonSerializer.Serialize( config, AppUiConfig.JsonOptions ) );
 	}
 
 	private sealed class GatedBackend : IDisposable
@@ -50,8 +39,7 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 		public GatedBackend( M3_1AppSettingsStoreTests owner, string key )
 		{
 			_key = key;
-			Backend = owner.CreateBackend( isConfigOverridden: false, importPackagedSettings: p =>
-			{
+			Backend = owner.CreateBackend( isConfigOverridden: false, importPackagedSettings: p => {
 				Gate.Enter( waitSeconds: 5 );
 				p.Set( key, "ok" );
 			} );
@@ -76,8 +64,7 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 		AppUiConfig seed = new();
 		seed.WorkspaceLayout.FoldersPaneWidth = 345;
 		seed.WorkspaceLayout.SearchMinimalMode = true;
-		await File.WriteAllTextAsync( SettingsPath, JsonSerializer.Serialize( new Dictionary<string, JsonElement>
-		{
+		await File.WriteAllTextAsync( SettingsPath, JsonSerializer.Serialize( new Dictionary<string, JsonElement> {
 			[ AppSettingsBackend.UiConfigKey ] = JsonSerializer.SerializeToElement( seed, AppUiConfig.JsonOptions ),
 		} ) );
 
@@ -190,15 +177,13 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 			return;
 
 		const string originalContent = "{\"OdooServer\":\"keep-me\"}";
-		await File.WriteAllTextAsync( SettingsPath, originalContent );
-		await WriteLegacyConfigAsync();
-		File.SetUnixFileMode( SettingsPath, UnixFileMode.None );
+		await File.WriteAllTextAsync( this.SettingsPath, originalContent );
+		File.SetUnixFileMode( this.SettingsPath, UnixFileMode.None );
 
-		AppSettingsBackend backend = CreateBackend();
+		AppSettingsBackend backend = this.CreateBackend();
 		JsonFileSettingsProvider settings = backend.GetOrOpen();
 		Assert.NotEmpty( settings.Errors );
 		Assert.True( backend.IsUnreadableFileProtected );
-		Assert.True( File.Exists( LegacyPath ) );
 
 		backend.GlobalData.WorkspaceLayout.FoldersPaneWidth = 420;
 		await backend.FlushUiConfigAsync( backend.GlobalData );
@@ -232,27 +217,35 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 	}
 
 	[Fact]
-	public async Task Open_MigratesLegacyAppConfigOnlyOnFirstRun_AndRenamesToMigrated()
+	public async Task Open_StartsWithDefaultsOnFreshConfigDir_AndRoundTripsCanonicalSettingsJson()
 	{
-		await WriteLegacyConfigAsync( foldersWidth: 333, searchMinimalMode: true );
+		AppSettingsBackend first = await this.PreloadNewBackendAsync();
+		Assert.False( first.GlobalData.IsLoadedFromFile );
 
-		AppSettingsBackend backend = await PreloadNewBackendAsync();
-		Assert.True( backend.GlobalData.WorkspaceLayout.SearchMinimalMode );
-		Assert.Equal( 333, backend.GlobalData.WorkspaceLayout.FoldersPaneWidth );
-		Assert.False( File.Exists( LegacyPath ) );
-		Assert.True( File.Exists( LegacyPath + ".migrated" ) );
+		first.GlobalData.WorkspaceLayout.FoldersPaneWidth = 333;
+		first.GlobalData.WorkspaceLayout.SearchMinimalMode = true;
+		await first.SaveUiConfigAsync( first.GlobalData );
+
+		Assert.True( File.Exists( this.SettingsPath ) );
+		AppSettingsBackend reloaded = await this.PreloadNewBackendAsync();
+		Assert.True( reloaded.GlobalData.IsLoadedFromFile );
+		Assert.Equal( 333, reloaded.GlobalData.WorkspaceLayout.FoldersPaneWidth );
+		Assert.True( reloaded.GlobalData.WorkspaceLayout.SearchMinimalMode );
 	}
 
 	[Fact]
-	public async Task Open_DoesNotMigrateLegacyAppConfig_WhenSettingsJsonAlreadyExists()
+	public async Task Open_IgnoresUnrelatedAppConfigJson_AndReadsOnlyCanonicalSettingsJson()
 	{
-		await File.WriteAllTextAsync( SettingsPath, "{\"OdooServer\":\"https://example.invalid\"}" );
-		await WriteLegacyConfigAsync( foldersWidth: 333 );
+		string stalePath = this._temp.Combine( "AppConfig.json" );
+		AppUiConfig stale = new();
+		stale.WorkspaceLayout.FoldersPaneWidth = 333;
+		await File.WriteAllTextAsync( stalePath, JsonSerializer.Serialize( stale, AppUiConfig.JsonOptions ) );
 
-		AppSettingsBackend backend = await PreloadNewBackendAsync();
+		AppSettingsBackend backend = await this.PreloadNewBackendAsync();
 		Assert.NotEqual( 333, backend.GlobalData.WorkspaceLayout.FoldersPaneWidth );
 		Assert.False( backend.GlobalData.IsLoadedFromFile );
-		Assert.True( File.Exists( LegacyPath ) );
+		Assert.True( File.Exists( stalePath ) );
+		Assert.False( File.Exists( stalePath + ".migrated" ) );
 	}
 
 	[Theory]
@@ -309,8 +302,7 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 		AppUiConfig external = new();
 		external.WorkspaceLayout.FoldersPaneWidth = 515;
 		external.WorkspaceLayout.SearchMinimalMode = true;
-		await File.WriteAllTextAsync( SettingsPath, JsonSerializer.Serialize( new Dictionary<string, JsonElement>
-		{
+		await File.WriteAllTextAsync( SettingsPath, JsonSerializer.Serialize( new Dictionary<string, JsonElement> {
 			[ "ExternalKey" ] = JsonSerializer.SerializeToElement( "from-disk" ),
 			[ AppSettingsBackend.UiConfigKey ] = JsonSerializer.SerializeToElement( external, AppUiConfig.JsonOptions ),
 		} ) );
@@ -378,8 +370,7 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 		public UiThreadHost()
 		{
 			using ManualResetEventSlim started = new();
-			_thread = new Thread( () =>
-			{
+			_thread = new Thread( () => {
 				_threadId = Environment.CurrentManagedThreadId;
 				started.Set();
 				foreach( Action work in _queue.GetConsumingEnumerable() )
@@ -393,26 +384,20 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 
 		public Task RunAsync( Action action, CancellationToken ct )
 		{
-			if( HasAccess() )
-			{
+			if( HasAccess() ) {
 				action();
 				return Task.CompletedTask;
 			}
 			TaskCompletionSource tcs = TestKit.Tcs();
-			_queue.Add( () =>
-			{
-				if( ct.IsCancellationRequested )
-				{
+			_queue.Add( () => {
+				if( ct.IsCancellationRequested ) {
 					tcs.TrySetCanceled( ct );
 					return;
 				}
-				try
-				{
+				try {
 					action();
 					tcs.TrySetResult();
-				}
-				catch( Exception ex )
-				{
+				} catch( Exception ex ) {
 					tcs.TrySetException( ex );
 				}
 			} );

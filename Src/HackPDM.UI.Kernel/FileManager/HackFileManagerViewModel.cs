@@ -4,12 +4,14 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
 using HackPDM.Controls;
 using HackPDM.Core.Application;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Contracts;
 using HackPDM.Core.Odoo;
-using HackPDM.Core.Ops;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Primitives;
 using HackPDM.Core.Queries;
@@ -19,9 +21,6 @@ using HackPDM.Presentation.Contracts;
 using HackPDM.Presentation.FileManager;
 using HackPDM.Status;
 using HackPDM.UI.Kernel.Hosting;
-
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
 
 using Microsoft.UI.Xaml.Data;
 
@@ -38,7 +37,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	private static readonly Func<EntryRow, IComparable?> GroupByStatus = static row => row.Status;
 
 	private readonly FileManagerState _state;
-	private readonly PdmWorkflowService _workflow;
+	private readonly IPdmWorkflowService _workflow;
+	private readonly IPdmReadClient _reads;
+	private readonly IPdmEventStream _events;
 	private readonly IEntryFileService _files;
 	private readonly IQueryEntryDetails _details;
 	private readonly IQueryTree _directoryTree;
@@ -55,6 +56,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	private readonly bool _restoring;
 	private readonly string? _selectionFolder;
 
+	private CancellationTokenSource? _eventsSubscriptionCancellation;
 	private CancellationTokenSource? _treeLoadCancellation;
 	private CancellationTokenSource? _sortCancellation;
 	private CancellationTokenSource? _flatSyncCancellation;
@@ -76,7 +78,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	public HackFileManagerViewModel(
 		FileManagerState state,
-		PdmWorkflowService workflow,
+		IPdmWorkflowService workflow,
+		IPdmReadClient reads,
+		IPdmEventStream events,
 		IEntryFileService files,
 		IQueryEntryDetails details,
 		IDialogService dialogs,
@@ -90,9 +94,11 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		IPdmSessionContext? session = null,
 		StatusDialogViewModel? statusLog = null ) : base( dialogs, reporter, workflow.OperationLock )
 	{
-		_state = state;
-		_workflow = workflow;
-		_files = files;
+		this._state = state;
+		this._workflow = workflow;
+		this._reads = reads;
+		this._events = events;
+		this._files = files;
 		_details = details;
 		_directoryTree = directoryTree;
 		_entryList = entryList;
@@ -105,15 +111,14 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		DetailStore = new EntryDetailStore( details );
 
 		_settingsSaveTimer = new Timer(
-			static s => UiDispatcher.Post( ( (HackFileManagerViewModel)s! ).FlushPendingSettingsSave ),
+			static s => UiDispatcher.Post( ( ( HackFileManagerViewModel )s! ).FlushPendingSettingsSave ),
 			this,
 			Timeout.Infinite,
 			Timeout.Infinite );
 		InitializeWatcher();
 
 		_restoring = true;
-		if( state.GroupField is null )
-		{
+		if( state.GroupField is null ) {
 			state.IsGroupingEnabled = _configStore.GlobalData.ColumnsSettings.GroupingEnabled;
 			string? configuredGroup = _configStore.GlobalData.ColumnsSettings.GroupBy?.FieldName;
 			state.GroupField = !string.IsNullOrWhiteSpace( configuredGroup ) && EntryRowKeys.TryGetGroupKey( configuredGroup, out _ )
@@ -224,8 +229,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	partial void OnPreviewChanged( EntryPreview? value )
 	{
-		if( value is null )
-		{
+		if( value is null ) {
 			HasPreviewImage = false;
 			IsPreviewDecoding = false;
 		}
@@ -283,8 +287,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		if( _restoring )
 			return;
 		_state.GroupField = value;
-		if( !string.IsNullOrWhiteSpace( value ) )
-		{
+		if( !string.IsNullOrWhiteSpace( value ) ) {
 			_configStore.GlobalData.ColumnsSettings.GroupBy.FieldName = value;
 			ScheduleSettingsSave();
 		}
@@ -307,21 +310,17 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	public IReadOnlySet<string> ExpandedPaths => _state.ExpandedPaths;
 	public (string Field, bool Descending)? EntrySort => _state.Sort;
 
-	public HistoryRow? SelectedHistory
-	{
+	public HistoryRow? SelectedHistory {
 		get;
-		set
-		{
+		set {
 			field = value;
 			UploadPreviewImageCommand.NotifyCanExecuteChanged();
 		}
 	}
 
-	public DirectoryRef? SelectedDirectory
-	{
+	public DirectoryRef? SelectedDirectory {
 		get => _state.SelectedDirectory;
-		set
-		{
+		set {
 			_state.SelectedDirectory = value;
 			LastSelectedNodePath = value?.TreePath;
 			NotifyDirectoryCommandsChanged();
@@ -329,14 +328,12 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		}
 	}
 
-	public string? LastSelectedNodePath
-	{
+	public string? LastSelectedNodePath {
 		get => _state.SelectedPath;
 		set => _state.SelectedPath = value;
 	}
 
-	public string? SelectedDetailTab
-	{
+	public string? SelectedDetailTab {
 		get => _state.SelectedDetailTab;
 		set => _state.SelectedDetailTab = value;
 	}
@@ -363,12 +360,10 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	internal Task<(TreePlanNode? Plan, int ShownCount, int TotalCount)> BuildTreePlanAsync(
 		DirectoryNode root, string query, CancellationToken token = default )
-		=> Task.Run( () =>
-		{
+		=> Task.Run( () => {
 			if( token.IsCancellationRequested )
 				return (null, 0, 0);
-			lock( _treeLock )
-			{
+			lock( _treeLock ) {
 				HashSet<string> expandedSnapshot = new( _state.ExpandedPaths, StringComparer.OrdinalIgnoreCase );
 				return TreeRules.TryFilterAndBuildPlan( root, query, expandedSnapshot, token );
 			}
@@ -376,8 +371,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	public (IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? Activate()
 	{
-		if( !_active && !IsDisposed )
-		{
+		if( !_active && !IsDisposed ) {
 			SetActiveSubscriptions( true );
 			StartWatchingVault( PwaPaths.Vault );
 		}
@@ -387,16 +381,20 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	public void RefreshResumableDownload()
 	{
-		if( IsDisposed )
+		if( this.IsDisposed )
 			return;
-		_ = RunGuardedAsync( async ct =>
-		{
-			DownloadResumeState? state = await Task.Run( () => _workflow.GetResumableDownload(), ct );
-			if( IsDisposed || ct.IsCancellationRequested )
+		_ = RunGuardedAsync( async ct => {
+			PdmResult<DownloadResumeDto?> result = await this._reads.GetResumableDownloadAsync( ct );
+			if( this.IsDisposed || ct.IsCancellationRequested )
 				return;
-			HasResumableDownload = state is { HasRemainingWork: true };
-			ResumableDownloadSummary = HasResumableDownload ? state!.FormatSummary() : string.Empty;
-		}, _pageCancellation.Token, "Checking resumable download state" );
+			DownloadResumeDto? state = result.IsSuccess ? result.Value : null;
+			this.HasResumableDownload = state is { IsValid: true };
+			this.ResumableDownloadSummary = this.HasResumableDownload
+				? ( !string.IsNullOrWhiteSpace( state!.Summary )
+					? state.Summary!
+					: $"{state.OperationName}: {state.RemainingVersionIds.Count} file(s) remaining" )
+				: string.Empty;
+		}, this._pageCancellation.Token, "Checking resumable download state" );
 	}
 
 	internal void ScheduleSettingsSave()
@@ -404,14 +402,12 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		if( IsDisposed )
 			return;
 		Interlocked.Exchange( ref _settingsSaveDirty, 1 );
-		try { _settingsSaveTimer.Change( SettingsSaveDebounceMs, Timeout.Infinite ); }
-		catch( ObjectDisposedException ) { }
+		try { _settingsSaveTimer.Change( SettingsSaveDebounceMs, Timeout.Infinite ); } catch( ObjectDisposedException ) { }
 	}
 
 	internal void FlushPendingSettingsSave()
 	{
-		try { _settingsSaveTimer.Change( Timeout.Infinite, Timeout.Infinite ); }
-		catch( ObjectDisposedException ) { }
+		try { _settingsSaveTimer.Change( Timeout.Infinite, Timeout.Infinite ); } catch( ObjectDisposedException ) { }
 		if( Interlocked.Exchange( ref _settingsSaveDirty, 0 ) != 0 )
 			_configStore.SaveSafe();
 	}
@@ -422,9 +418,10 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 			return;
 		FlushPendingSettingsSave();
 		IsDisposed = true;
-		if( _active )
-			SetActiveSubscriptions( false );
-		CtsHelper.CancelAndDispose( _pageCancellation );
+		if( this._active )
+			this.SetActiveSubscriptions( false );
+		CtsHelper.CancelAndDispose( ref this._eventsSubscriptionCancellation );
+		CtsHelper.CancelAndDispose( this._pageCancellation );
 		_settingsSaveTimer.Dispose();
 		_treeLoadedTcs.TrySetCanceled();
 		_listLoadedTcs.TrySetCanceled();
@@ -443,10 +440,8 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		if( IsDisposed )
 			return;
 		ClearLoadError();
-		await RunGuardedAsync( async token =>
-		{
-			if( _session.Current.IsAuthenticated )
-			{
+		await RunGuardedAsync( async token => {
+			if( _session.Current.IsAuthenticated ) {
 				Result<OdooLookupCache> refreshed = await OdooDefaults.Instance.RefreshLookupsAsync( token );
 				if( !refreshed.Ok )
 					HackLogger.Warn( "FileManager", $"Refreshing Odoo lookup tables failed: {refreshed.Error}" );
@@ -472,8 +467,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	{
 		if( string.IsNullOrEmpty( treePath ) || IsDisposed )
 			return;
-		lock( _treeLock )
-		{
+		lock( _treeLock ) {
 			if( expanded )
 				_state.ExpandedPaths.Add( treePath );
 			else
@@ -495,8 +489,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	{
 		if( IsDisposed )
 			return;
-		if( _isTreeLoadRunning )
-		{
+		if( _isTreeLoadRunning ) {
 			_pendingTreeReload = true;
 			_pendingTreeReloadFromServer |= fromServer;
 			CtsHelper.CancelAndDispose( ref _treeLoadCancellation );
@@ -504,11 +497,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		}
 
 		_isTreeLoadRunning = true;
-		try
-		{
+		try {
 			bool nextFromServer = fromServer;
-			while( !IsDisposed )
-			{
+			while( !IsDisposed ) {
 				_pendingTreeReload = false;
 				_pendingTreeReloadFromServer = false;
 				IsTreeLoaded = false;
@@ -517,8 +508,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 				TreeLoadingStatus = !nextFromServer && HasKeptTree ? "Restoring folder tree…" : "Fetching folder structure from Odoo…";
 
 				CancellationTokenSource iterCts = CtsHelper.Replace( ref _treeLoadCancellation );
-				await RunLinkedLoadAsync( iterCts.Token, async token =>
-				{
+				await RunLinkedLoadAsync( iterCts.Token, async token => {
 					IProgress<string> progress = new UiThreadProgress<string>( status =>
 					{
 						if( !IsDisposed && IsTreeLoading )
@@ -545,12 +535,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 					break;
 				nextFromServer = _pendingTreeReloadFromServer;
 			}
-		}
-		finally
-		{
+		} finally {
 			CtsHelper.CancelAndDispose( ref _treeLoadCancellation );
-			if( !IsDisposed )
-			{
+			if( !IsDisposed ) {
 				IsTreeLoading = false;
 				IsTreeLoaded = true;
 			}
@@ -572,31 +559,23 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 			BeginEntriesLoadingBanner( $"Opening {target.Name}…", resetPercent: true );
 
 		bool wasCancelled = true;
-		try
-		{
+		try {
 			wasCancelled = await RunLinkedLoadAsync(
 				token,
 				linkedToken => LoadEntriesCoreAsync( generation, linkedToken ),
-				ex =>
-				{
+				ex => {
 					if( generation == Volatile.Read( ref _entriesLoadGeneration ) )
 						SetLoadError( "Loading entries", ex, "Could not load folder entries" );
 				} );
-		}
-		finally
-		{
-			if( !IsDisposed )
-			{
+		} finally {
+			if( !IsDisposed ) {
 				bool currentGen = generation == Volatile.Read( ref _entriesLoadGeneration );
 				if( currentGen )
 					IsEntriesLoading = false;
-				if( !wasCancelled )
-				{
+				if( !wasCancelled ) {
 					IsListLoaded = true;
 					ReplayPendingDuringLoadIfAny();
-				}
-				else if( currentGen )
-				{
+				} else if( currentGen ) {
 					_pendingChangesDuringLoad.Clear();
 				}
 			}
@@ -606,8 +585,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	private async Task LoadEntriesCoreAsync( int generation, CancellationToken linkedToken )
 	{
 		await WaitForTreeLoadedAsync( linkedToken );
-		if( SelectedDirectory is not { } directory )
-		{
+		if( SelectedDirectory is not { } directory ) {
 			Entries.ClearIfNonEmpty();
 			SelectedEntries = [];
 			ClearDetails();
@@ -619,8 +597,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		}
 
 		bool includeDeleted = ShowInactive;
-		if( !_state.TryGetEntries( directory.TreePath, includeDeleted, out EntryListResult? result ) )
-		{
+		if( !_state.TryGetEntries( directory.TreePath, includeDeleted, out EntryListResult? result ) ) {
 			Entries.ClearIfNonEmpty();
 			BeginEntriesLoadingBanner( $"Fetching {directory.Name}…", resetPercent: false );
 
@@ -715,16 +692,14 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		int generation = Volatile.Read( ref _entriesLoadGeneration );
 		List<EntryRow> snapshot = [ .. Entries ];
 
-		return RunSlotLoadAsync( ref _sortCancellation, async token =>
-		{
+		return RunSlotLoadAsync( ref _sortCancellation, async token => {
 			List<EntryRow>? sorted = await Task.Run( () =>
 				token.IsCancellationRequested ? null : EntryListRules.SortRows( snapshot, key!, descending ) );
 			if( sorted is null || IsDisposed || token.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) )
 				return;
 
 			LiveBatchApplying?.Invoke( true );
-			try
-			{
+			try {
 				await ApplyEntriesSlicedAsync( sorted, generation, token );
 				if( IsDisposed || token.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) )
 					return;
@@ -732,9 +707,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 					RowsReplaced?.Invoke( new Dictionary<EntryRow, EntryRow?>() );
 				if( IsGroupingEnabled )
 					GroupingChanged?.Invoke();
-			}
-			finally
-			{
+			} finally {
 				LiveBatchApplying?.Invoke( false );
 			}
 		}, $"Sorting entries by '{fieldName}'" );
@@ -744,29 +717,40 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	{
 		_active = attach;
 		_state.LivePages += attach ? 1 : -1;
-		if( attach )
-		{
-			_state.LocateWithOptionsRequested += ForwardLocateAsync;
-			_workflow.ResumableDownloadChanged += OnWorkflowResumableDownloadChanged;
-			_session.Changed += OnSessionChanged;
-			if( _statusLog is not null )
-				_statusLog.OperationCompleted += OnStatusOperationCompleted;
+		if( attach ) {
+			this._state.LocateWithOptionsRequested += this.ForwardLocateAsync;
+			this.StartEventStreamSubscription();
+			this._session.Changed += this.OnSessionChanged;
+			if( this._statusLog is not null )
+				this._statusLog.OperationCompleted += this.OnStatusOperationCompleted;
+		} else {
+			this._state.LocateWithOptionsRequested -= this.ForwardLocateAsync;
+			CtsHelper.CancelAndDispose( ref this._eventsSubscriptionCancellation );
+			this._session.Changed -= this.OnSessionChanged;
+			if( this._statusLog is not null )
+				this._statusLog.OperationCompleted -= this.OnStatusOperationCompleted;
 		}
-		else
-		{
-			_state.LocateWithOptionsRequested -= ForwardLocateAsync;
-			_workflow.ResumableDownloadChanged -= OnWorkflowResumableDownloadChanged;
-			_session.Changed -= OnSessionChanged;
-			if( _statusLog is not null )
-				_statusLog.OperationCompleted -= OnStatusOperationCompleted;
-		}
+	}
+
+	private void StartEventStreamSubscription()
+	{
+		CancellationToken ct = CtsHelper.Replace( ref this._eventsSubscriptionCancellation ).Token;
+		_ = Task.Run( async () => {
+			try {
+				PdmEventFilter filter = new( Kinds: new HashSet<PdmDomainEventKind> { PdmDomainEventKind.ResumableDownloadChanged } );
+				await foreach( PdmDomainEvent _ in this._events.SubscribeAsync( filter, ct ).ConfigureAwait( false ) )
+					this.OnWorkflowResumableDownloadChanged();
+			} catch( OperationCanceledException ) {
+			} catch( Exception ex ) {
+				HackLogger.Warn( "FileManager", $"Event stream subscription terminated: {ex.Message}", ex );
+			}
+		}, ct );
 	}
 
 	private void OnSessionChanged( PdmSessionSnapshot _ )
 	{
 		if( !IsDisposed )
-			UiDispatcher.RunOrPost( () =>
-			{
+			UiDispatcher.RunOrPost( () => {
 				if( !IsDisposed )
 					NotifySelectionCommandsChanged();
 			} );
@@ -810,8 +794,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	private void DispatchPendingStaleRefresh()
 	{
-		if( !IsDisposed && _active && _state.Stale != FileManagerRefresh.None && _state.StaleVersion != _dispatchedStaleVersion )
-		{
+		if( !IsDisposed && _active && _state.Stale != FileManagerRefresh.None && _state.StaleVersion != _dispatchedStaleVersion ) {
 			_dispatchedStaleVersion = _state.StaleVersion;
 			RefreshRequested?.Invoke( _state.Stale );
 		}
@@ -836,8 +819,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	private void SetLoadError( string logPrefix, Exception ex, string userPrefix )
 	{
 		HackLogger.Error( "FileManager", $"{logPrefix} failed: {ex.Message}", ex );
-		if( !IsDisposed )
-		{
+		if( !IsDisposed ) {
 			HasLoadError = true;
 			LoadErrorMessage = $"{userPrefix}: {ex.Message}";
 		}
@@ -866,14 +848,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		string? warnContext = null,
 		Action<Exception>? onError = null )
 	{
-		try
-		{
+		try {
 			await work( token );
-		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
-		catch( Exception ex ) when( onError is not null || warnContext is not null )
-		{
+		} catch( OperationCanceledException ) { } catch( ObjectDisposedException ) { } catch( Exception ex ) when( onError is not null || warnContext is not null ) {
 			if( onError is not null )
 				onError( ex );
 			else
@@ -955,14 +932,11 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		_pendingLocalChanges = localPending;
 		_pendingRemoteChanges = remotePending;
 		_pendingChangesGeneration = generation;
-		if( !IsChangesTabSelected )
-		{
+		if( !IsChangesTabSelected ) {
 			_changesListsPopulated = false;
 			LocalChanges.ClearIfNonEmpty();
 			RemoteChanges.ClearIfNonEmpty();
-		}
-		else if( immediate )
-		{
+		} else if( immediate ) {
 			LocalChanges.ReplaceAll( localPending );
 			RemoteChanges.ReplaceAll( remotePending );
 			_changesListsPopulated = true;

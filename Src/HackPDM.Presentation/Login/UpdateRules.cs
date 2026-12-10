@@ -28,8 +28,7 @@ public static class UpdateRules
 			return false;
 		if( ( !string.Equals( uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase )
 				&& !string.Equals( uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase ) )
-			|| string.IsNullOrWhiteSpace( uri.Host ) )
-		{
+			|| string.IsNullOrWhiteSpace( uri.Host ) ) {
 			return false;
 		}
 		safeUrl = uri.AbsoluteUri;
@@ -61,13 +60,11 @@ public static class UpdateRules
 		if( string.IsNullOrWhiteSpace( packagePath ) )
 			return null;
 		string trimmed = packagePath.Trim();
-		if( trimmed.StartsWith( '/' ) && !trimmed.Contains( '\\' ) )
-		{
+		if( trimmed.StartsWith( '/' ) && !trimmed.Contains( '\\' ) ) {
 			int lastSlash = trimmed.LastIndexOf( '/' );
 			return lastSlash <= 0 ? "/" : trimmed[ ..lastSlash ];
 		}
-		if( OperatingSystem.IsWindows() || !trimmed.Contains( '\\' ) )
-		{
+		if( OperatingSystem.IsWindows() || !trimmed.Contains( '\\' ) ) {
 			string? dir = Path.GetDirectoryName( trimmed );
 			return string.IsNullOrWhiteSpace( dir ) ? null : dir;
 		}
@@ -126,8 +123,7 @@ public static class UpdateRules
 		string trimmed = packagePath.Trim();
 		string fileName = ExtractPackageFileName( trimmed );
 		string? folder = ResolveDownloadFolderPath( trimmed );
-		if( folderOpened )
-		{
+		if( folderOpened ) {
 			return $"The verified update archive ({fileName}) was saved to:\n{trimmed}\n\n"
 				+ "The download folder has been opened. Close HackPDM, extract the .tar.gz archive, and replace your existing HackPDM installation files.";
 		}
@@ -144,8 +140,7 @@ public static class UpdateRules
 	public static string FormatPostUpdateStatus( bool succeeded, string? packageUrlOrPath = null, bool? isWindows = null )
 	{
 		UpdateDownloadAction action = GetDownloadAction( packageUrlOrPath, isWindows );
-		if( succeeded )
-		{
+		if( succeeded ) {
 			return action == UpdateDownloadAction.LaunchWindowsInstaller
 				? "Update package downloaded."
 				: "Verified update archive downloaded. Close HackPDM and extract the .tar.gz archive to update.";
@@ -191,16 +186,13 @@ public static class UpdateRules
 
 		string? latest = latestVersion?.Trim();
 		string? resolvedRequirement = requiredRequirement;
-		if( !string.IsNullOrWhiteSpace( latest ) )
-		{
-			if( latest.Any( char.IsWhiteSpace ) || !Version.TryParse( latest, out Version? latestVer ) )
-			{
+		if( !string.IsNullOrWhiteSpace( latest ) ) {
+			if( latest.Any( char.IsWhiteSpace ) || !Version.TryParse( latest, out Version? latestVer ) ) {
 				rejectionReason = $"Server client_latest_version '{latest}' is not a valid version.";
 				return null;
 			}
 			VersionCheckResult compat = ClientUpdate.CheckVersion( latestVer, resolvedRequirement );
-			if( !compat.IsAllowed )
-			{
+			if( !compat.IsAllowed ) {
 				rejectionReason = $"Server published version '{latest}' does not satisfy required client_version '{resolvedRequirement}': {compat.Reason}";
 				return null;
 			}
@@ -216,40 +208,23 @@ public static class UpdateRules
 	public static UpdateInfo? ResolveServerUpdateInfo(
 		Version current,
 		string? requiredRequirement,
-		string? latestVersion,
-		string? downloadUrl,
-		string? rawSha256,
 		string? clientReleasesJson,
 		bool isMandatory,
 		out string? rejectionReason,
 		string? edition = null,
-		string? runtimeIdentifier = null,
-		bool? allowLegacyScalarFallback = null,
-		bool? isWindows = null )
+		string? runtimeIdentifier = null )
 	{
 		rejectionReason = null;
 		string effectiveEdition = string.IsNullOrWhiteSpace( edition ) ? ClientUpdate.Edition.Edition : edition.Trim();
 		string effectiveRid = string.IsNullOrWhiteSpace( runtimeIdentifier ) ? CurrentRuntimeIdentifier() : runtimeIdentifier.Trim();
-		bool allowLegacy = allowLegacyScalarFallback ?? ClientUpdate.Edition.AllowLegacyScalarFallback;
-		bool windows = isWindows ?? OperatingSystem.IsWindows();
 
 		if( TryResolveFromManifest(
 			current, requiredRequirement, clientReleasesJson, effectiveEdition, effectiveRid, isMandatory,
-			out UpdateInfo? manifestInfo, out string? manifestRejection ) )
-		{
+			out UpdateInfo? manifestInfo, out string? manifestRejection ) ) {
 			return manifestInfo;
 		}
-		if( manifestRejection is not null )
-		{
-			rejectionReason = manifestRejection;
-			return null;
-		}
-
-		if( !allowLegacy || !windows )
-			return null;
-
-		return ResolveServerUpdateInfo(
-			current, requiredRequirement, latestVersion, downloadUrl, rawSha256, isMandatory, out rejectionReason );
+		rejectionReason = manifestRejection;
+		return null;
 	}
 
 	private static bool TryResolveFromManifest(
@@ -267,8 +242,7 @@ public static class UpdateRules
 		if( string.IsNullOrWhiteSpace( clientReleasesJson ) )
 			return false;
 
-		try
-		{
+		try {
 			using JsonDocument doc = JsonDocument.Parse( clientReleasesJson );
 			JsonElement root = doc.RootElement;
 			if( root.ValueKind != JsonValueKind.Object )
@@ -301,9 +275,7 @@ public static class UpdateRules
 			if( rejectionReason is not null )
 				return false;
 			return info is not null || hasValidPackage;
-		}
-		catch( JsonException ex )
-		{
+		} catch( JsonException ex ) {
 			rejectionReason = $"Server client_releases_json is invalid JSON: {ex.Message}";
 			return false;
 		}
@@ -313,10 +285,8 @@ public static class UpdateRules
 	{
 		if( obj.TryGetProperty( name, out value ) )
 			return true;
-		foreach( JsonProperty prop in obj.EnumerateObject() )
-		{
-			if( string.Equals( prop.Name, name, StringComparison.OrdinalIgnoreCase ) )
-			{
+		foreach( JsonProperty prop in obj.EnumerateObject() ) {
+			if( string.Equals( prop.Name, name, StringComparison.OrdinalIgnoreCase ) ) {
 				value = prop.Value;
 				return true;
 			}

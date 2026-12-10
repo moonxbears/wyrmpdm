@@ -2,16 +2,15 @@ using System;
 using System.ComponentModel;
 using System.Threading.Tasks;
 
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
 using HackPDM.Core.Configuration;
-using HackPDM.Core.Ops;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.Infrastructure;
 using HackPDM.Presentation.Contracts;
 using HackPDM.Status;
-
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
 
 namespace HackPDM.Settings;
 
@@ -25,23 +24,26 @@ public sealed partial class StatusSettingsViewModel : OperationLockedViewModelBa
 	private readonly StatusDialogViewModel _statusLog;
 	private readonly IDialogService _dialogs;
 	private readonly LoginSession? _session;
-	private readonly PdmWorkflowService? _workflow;
+	private readonly IPdmWorkflowService? _workflow;
+	private readonly IPdmReadClient? _reads;
 
 	public StatusSettingsViewModel(
 		StatusDialogViewModel statusLog,
 		IDialogService dialogs,
 		LoginSession? session = null,
-		PdmWorkflowService? workflow = null,
+		IPdmWorkflowService? workflow = null,
+		IPdmReadClient? reads = null,
 		IPdmOperationLock? operationLock = null )
 		: base( operationLock ?? workflow?.OperationLock )
 	{
-		_statusLog = statusLog;
-		_dialogs = dialogs;
-		_session = session;
-		_workflow = workflow;
-		HistoryLengthText = StatusDialogViewModel.HistoryLength.ToString();
-		AutoClose = statusLog.AutoClose;
-		Attach();
+		this._statusLog = statusLog;
+		this._dialogs = dialogs;
+		this._session = session;
+		this._workflow = workflow;
+		this._reads = reads;
+		this.HistoryLengthText = StatusDialogViewModel.HistoryLength.ToString();
+		this.AutoClose = statusLog.AutoClose;
+		this.Attach();
 	}
 
 	[ObservableProperty] public partial string HistoryLengthText { get; set; } = string.Empty;
@@ -83,10 +85,9 @@ public sealed partial class StatusSettingsViewModel : OperationLockedViewModelBa
 
 	private void OnStatusLogPropertyChanged( object? sender, PropertyChangedEventArgs e )
 	{
-		if( e.PropertyName is not (null or "" or nameof( StatusDialogViewModel.IsInProcess ) or nameof( StatusDialogViewModel.HasResumableDownload )) )
+		if( e.PropertyName is not ( null or "" or nameof( StatusDialogViewModel.IsInProcess ) or nameof( StatusDialogViewModel.HasResumableDownload ) ) )
 			return;
-		UiDispatcher.RunOrPost( () =>
-		{
+		UiDispatcher.RunOrPost( () => {
 			if( !LockGate.IsAttached )
 				return;
 			NotifyOperationCommands();
@@ -100,8 +101,7 @@ public sealed partial class StatusSettingsViewModel : OperationLockedViewModelBa
 	{
 		if( !await EnsureIdleAsync( "Save Status Settings", "Cannot change status settings while an operation is in progress." ) )
 			return;
-		if( !int.TryParse( HistoryLengthText, out int historyLength ) || historyLength < MinHistoryLength || historyLength > MaxHistoryLength )
-		{
+		if( !int.TryParse( HistoryLengthText, out int historyLength ) || historyLength < MinHistoryLength || historyLength > MaxHistoryLength ) {
 			_session?.LogError(
 				ProfileStatusCategory.Settings,
 				$"Invalid Status History Length '{HistoryLengthText}': must be between 10 and 1,000,000." );
@@ -110,16 +110,16 @@ public sealed partial class StatusSettingsViewModel : OperationLockedViewModelBa
 		}
 		bool autoClose = AutoClose;
 		bool persist = PersistDownloadResume;
-		bool saved = await RunWithLockAsync( _dialogs, "Save Status Settings", async () =>
+		bool saved = await this.RunWithLockAsync( this._dialogs, "Save Status Settings", async () =>
 		{
-			_statusLog.AutoClose = autoClose;
+			this._statusLog.AutoClose = autoClose;
 			await Task.Run( () =>
 			{
-				_statusLog.SetHistoryLength( historyLength );
+				this._statusLog.SetHistoryLength( historyLength );
 				HackDefaults.Instance.PersistDownloadResume = persist;
-				if( !persist )
-					ClearStoredDownload();
 			} );
+			if( !persist )
+				await this.ClearStoredDownloadAsync();
 		} );
 		if( !saved )
 			return;
@@ -140,7 +140,7 @@ public sealed partial class StatusSettingsViewModel : OperationLockedViewModelBa
 			"Could not clear saved download state while an operation is in progress.",
 			"Cannot clear saved download state while an operation is in progress." ) )
 			return;
-		if( !await RunWithLockAsync( _dialogs, "Clear Saved Download", () => Task.Run( ClearStoredDownload ) ) )
+		if( !await this.RunWithLockAsync( this._dialogs, "Clear Saved Download", this.ClearStoredDownloadAsync ) )
 			return;
 		await RefreshDownloadCheckpointAsync();
 		_session?.LogInfo( ProfileStatusCategory.Settings, "Cleared saved download resume state." );
@@ -176,29 +176,30 @@ public sealed partial class StatusSettingsViewModel : OperationLockedViewModelBa
 		return RefreshSavedDownloadStateAsync();
 	}
 
-	private void ClearStoredDownload()
+	private async Task ClearStoredDownloadAsync()
 	{
-		if( _workflow is not null )
-			_workflow.ClearResumableDownload();
-		else
-			OpDownloadResume.Default.Clear();
+		if( this._workflow is not null )
+			_ = await this._workflow.ClearResumableDownloadAsync().ConfigureAwait( false );
 	}
 
 	private async Task RefreshSavedDownloadStateAsync()
 	{
-		try
-		{
-			DownloadResumeState? saved = await Task.Run( OpDownloadResume.Default.Load ).ConfigureAwait( false );
-			bool hasSaved = saved is { HasRemainingWork: true };
-			string summary = hasSaved ? saved!.FormatSummary() : "No unfinished download checkpoint is currently saved.";
-			UiDispatcher.RunOrPost( () =>
-			{
-				HasSavedDownload = hasSaved;
-				SavedDownloadStatusText = summary;
+		try {
+			PdmResult<DownloadResumeDto?> result = this._reads is not null
+				? await this._reads.GetResumableDownloadAsync().ConfigureAwait( false )
+				: PdmResult<DownloadResumeDto?>.Success( null );
+			DownloadResumeDto? saved = result.IsSuccess ? result.Value : null;
+			bool hasSaved = saved is { IsValid: true };
+			string summary = hasSaved
+				? ( !string.IsNullOrWhiteSpace( saved!.Summary )
+					? saved.Summary!
+					: $"{saved.OperationName}: {saved.RemainingVersionIds.Count} file(s) remaining" )
+				: "No unfinished download checkpoint is currently saved.";
+			UiDispatcher.RunOrPost( () => {
+				this.HasSavedDownload = hasSaved;
+				this.SavedDownloadStatusText = summary;
 			} );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			HackLogger.Warn( "StatusSettings", $"Could not inspect saved download checkpoint: {ex.Message}", ex );
 		}
 	}

@@ -36,8 +36,7 @@ public class EntryListServiceTests
 	public void ShapeLocalRow_UsesTypeRegexForMultiPartExtensions_AndPopulatesDirectoryId()
 	{
 		OdooLookupCache previous = OdooDefaults.Instance.Lookups;
-		try
-		{
+		try {
 			HpCategory creoCat = new() { id = 11, name = "Creo" };
 			HpType creoType = new() { id = 1, file_ext = "prt", type_regex = @"\.prt\.\d+$", cat_id = 11 };
 			OdooDefaults defaults = new()
@@ -72,9 +71,7 @@ public class EntryListServiceTests
 				defaults,
 				directoryId: 42 );
 			Assert.Equal( FileStatus.If, ignoredRow.Status );
-		}
-		finally
-		{
+		} finally {
 			OdooDefaults.Instance.Lookups = previous;
 		}
 	}
@@ -218,9 +215,8 @@ public class EntryListServiceTests
 		string asmPath = host.WriteVaultText( "Assemblies/main.sldasm", "dummy" );
 		string childPath = host.WriteVaultText( "Parts/bolt.sldprt", "dummy" );
 		ISwDocumentReader prevDocMgr = SolidWorksUtil.DocMgr;
-		try
-		{
-			SolidWorksUtil.DocMgr = new StubSwReader( [ [ "bolt.sldprt", childPath ] ] );
+		try {
+			SolidWorksUtil.DocMgr = new StubSwReader( [[ "bolt.sldprt", childPath ] ] );
 			EntryRow localAsm = new()
 			{
 				Id = null,
@@ -232,9 +228,7 @@ public class EntryListServiceTests
 			ChildrenRow child = Assert.Single( await details.GetChildrenAsync( localAsm ) );
 			Assert.Equal( "bolt.sldprt", child.Name );
 			Assert.Equal( "Parts", child.BasePath );
-		}
-		finally
-		{
+		} finally {
 			SolidWorksUtil.DocMgr = prevDocMgr;
 		}
 	}
@@ -247,7 +241,10 @@ public class EntryListServiceTests
 			.OnRows( HpNode.ModelName, "search_read", new { id = 3, name = Environment.MachineName.ToLowerInvariant() } )
 			.OnRows( HpDirectory.ModelName, "search_read", new { id = 1, name = "root", parent_id = false, deleted = false } )
 			.OnRows( HpSetting.ModelName, "search_read",
-				new { id = 1, name = PdmConstants.RestrictTypesKey, type = "bool", bool_value = true } )
+				new { id = 1, name = PdmConstants.RestrictTypesKey, type = "bool", bool_value = true },
+				new { id = 2, name = PdmConstants.RestrictPropKey, type = "bool", bool_value = false } )
+			.OnRows( HpEntryNameFilter.ModelName, "search_read",
+				new { id = 7, name_proto = "~$*", name_regex = @"^~\$", description = "SolidWorks lock file" } )
 			.OnRows( HpType.ModelName, "search_read",
 				new { id = 5, description = "Creo Part", file_ext = "prt", type_regex = @"\.prt\.\d+$" } )
 			.On( "res.users", "has_group", _ =>
@@ -276,6 +273,14 @@ public class EntryListServiceTests
 		Assert.True( lookupsRes.IsSuccess );
 		FileTypeDto ft = Assert.Single( lookupsRes.Value!.FileTypes );
 		Assert.Equal( @"\.prt\.\d+$", ft.TypeRegex );
+		EntryFilterDto filter = Assert.Single( lookupsRes.Value.EntryFilters );
+		Assert.Equal( "~$*", filter.Name );
+		Assert.Equal( @"^~\$", filter.Regex );
+		Assert.True( filter.Ignored );
+		Assert.Equal( "SolidWorks lock file", filter.Description );
+		Assert.True( lookupsRes.Value.RestrictTypes );
+		Assert.False( lookupsRes.Value.RestrictProperties );
+		Assert.True( lookupsRes.Value.IsComplete );
 		Assert.Equal( 1, hasGroupCalls );
 
 		// Cached admin status should not issue another has_group RPC
@@ -293,9 +298,34 @@ public class EntryListServiceTests
 		Assert.Equal( "WS-CAD-02", dto.CheckoutNodeName );
 	}
 
+	[Fact]
+	public async Task PdmReadClient_GetLookupTablesAsync_MarksIncomplete_WhenSettingsRpcFails()
+	{
+		await using OdooTestHost host = OdooMock.Create()
+			.OnError( HpSetting.ModelName, "search_read", "AccessError", "settings denied" )
+			.OnRows( HpType.ModelName, "search_read",
+				new { id = 5, description = "STEP", file_ext = "step" } )
+			.Host();
+
+		PdmReadClient client = new();
+
+		// Authenticated ForceReload fails closed on settings error
+		PdmResult<LookupTablesDto> refreshRes = await client.GetLookupTablesAsync( new LookupTablesQuery( ForceReload: true ) );
+		Assert.False( refreshRes.IsSuccess );
+		Assert.Equal( PdmErrorCode.UpstreamError, refreshRes.Error?.Code );
+
+		// Read-only / cached partial lookup load surfaces IsComplete=false with null restriction flags
+		OdooDefaults.Instance.OdooId = 0;
+		PdmResult<LookupTablesDto> partialRes = await client.GetLookupTablesAsync( new LookupTablesQuery( ForceReload: true ) );
+		Assert.True( partialRes.IsSuccess, partialRes.Error?.Message );
+		Assert.False( partialRes.Value!.IsComplete );
+		Assert.Null( partialRes.Value.RestrictTypes );
+		Assert.Null( partialRes.Value.RestrictProperties );
+	}
+
 	private sealed class StubSwReader( List<string[]> dependencies ) : ISwDocumentReader
 	{
-		public List<string[]>? GetDependencies( string fileName, bool deep = false, bool noInterrupt = false ) => dependencies;
+		public List<string[]>? GetDependencies( string fileName, bool noInterrupt = false ) => dependencies;
 		public List<Tuple<string, string, string, object>>? GetProperties( string fileName ) => [];
 		public byte[]? GetPreviewPng( string fileName ) => null;
 	}

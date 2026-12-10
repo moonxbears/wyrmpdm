@@ -1,4 +1,8 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Reflection;
+
+using HackPDM.Presentation.Imaging;
 
 namespace HackPDM.Tests.Core;
 
@@ -90,8 +94,11 @@ public sealed class CoreRefactorContractsTests : IDisposable
 
 		HpVersion version = new()
 		{
-			id = 42, name = "part.sldprt", checksum = "abc",
-			preview_image = [ 1, 2, 3 ], file_contents = [ 4, 5, 6 ],
+			id = 42,
+			name = "part.sldprt",
+			checksum = "abc",
+			preview_image = [ 1, 2, 3 ],
+			file_contents = [ 4, 5, 6 ],
 		};
 		Dictionary<string, object?> withoutBlobs = HpVersion.FieldMap.ToOdoo( version, HpVersion.UsualExcludedFields );
 		Assert.False( withoutBlobs.ContainsKey( nameof( HpVersion.preview_image ) ) );
@@ -224,24 +231,19 @@ public sealed class CoreRefactorContractsTests : IDisposable
 			await Task.WhenAll( tasks );
 		}
 
-		await RunAllAtOnceAsync( payloads.Length, i =>
-		{
+		await RunAllAtOnceAsync( payloads.Length, i => {
 			string distinctTarget = Path.Combine( concurrentDir, $"distinct-{i}.txt" );
 			AtomicFileStore.WriteAtomic( distinctTarget, payloads[ i ] );
 			Assert.Equal( payloads[ i ], File.ReadAllText( distinctTarget ) );
 		} );
 
 		int successes = 0;
-		await RunAllAtOnceAsync( payloads.Length, i =>
-		{
-			for( int round = 0; round < 5; round++ )
-			{
-				try
-				{
+		await RunAllAtOnceAsync( payloads.Length, i => {
+			for( int round = 0; round < 5; round++ ) {
+				try {
 					AtomicFileStore.WriteAtomic( target, payloads[ i ] );
 					Interlocked.Increment( ref successes );
-				}
-				catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException ) { }
+				} catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException ) { }
 			}
 		} );
 
@@ -287,8 +289,7 @@ public sealed class CoreRefactorContractsTests : IDisposable
 
 		Assert.Equal( "secret-sync", File.ReadAllText( syncPath ) );
 		Assert.Equal( "secret-async", File.ReadAllText( asyncPath ) );
-		if( !OperatingSystem.IsWindows() )
-		{
+		if( !OperatingSystem.IsWindows() ) {
 			Assert.Equal( mode0600, File.GetUnixFileMode( syncPath ) );
 			Assert.Equal( mode0600, File.GetUnixFileMode( asyncPath ) );
 		}
@@ -314,8 +315,7 @@ public sealed class CoreRefactorContractsTests : IDisposable
 	}
 
 	private static ProbeOp CreateCancellableOp( TaskCompletionSource entered, List<string> rolledBack ) => new(
-		execute: async ( _, ctx ) =>
-		{
+		execute: async ( _, ctx ) => {
 			entered.SetResult();
 			await Task.Delay( Timeout.InfiniteTimeSpan, ctx.Token );
 			return 1;
@@ -358,8 +358,7 @@ public sealed class CoreRefactorContractsTests : IDisposable
 		Assert.Equal( 1, reporter.CompletedCount );
 		Assert.Contains( reporter.Logs, l => l.Message == "step" );
 
-		await using( await TestKit.HoldLockAsync( opLock, "OtherOp" ) )
-		{
+		await using( await TestKit.HoldLockAsync( opLock, "OtherOp" ) ) {
 			RecordingReporter busyReporter = new();
 			int prepCalls = 0;
 			ProbeOp rejectedOp = new( prep: _ =>
@@ -440,8 +439,7 @@ public sealed class CoreRefactorContractsTests : IDisposable
 
 			if( expectThrow )
 				await Assert.ThrowsAnyAsync<OperationCanceledException>( () => runTask.Wait5s() );
-			else
-			{
+			else {
 				OpRunResult<string> result = await runTask.Wait5s();
 				Assert.False( result.Completed );
 				Assert.Null( result.Value );
@@ -578,7 +576,11 @@ public sealed class CoreRefactorContractsTests : IDisposable
 
 		HpVersion v1 = new()
 		{
-			id = 101, name = "part.sldprt", checksum = "sha1", file_size = 512, file_modify_stamp = new DateTime( 2025, 1, 1 ),
+			id = 101,
+			name = "part.sldprt",
+			checksum = "sha1",
+			file_size = 512,
+			file_modify_stamp = new DateTime( 2025, 1, 1 ),
 			dir_id = new Many2One { id = 4, name = "root / Parts" },
 			HashedValues = { [ "create_uid" ] = new object[] { 7, "Alice" } },
 		};
@@ -788,6 +790,80 @@ public sealed class CoreRefactorContractsTests : IDisposable
 
 		Assert.True( catalog.TryGet( "pdm.execute_download_versions", out OperationDescriptor dlDesc ) );
 		Assert.Contains( dlDesc.Parameters, static p => p.Name == "expectedPlanDigest" );
+
+		Assert.True( catalog.TryGet( "pdm.execute_resume_download", out OperationDescriptor resumeDesc ) );
+		Assert.Equal( OperationKind.Mutation, resumeDesc.Kind );
+		Assert.True( resumeDesc.Capabilities.HasFlag( PdmOperationCapabilities.RequiresAuth ) );
+		Assert.True( resumeDesc.Capabilities.HasFlag( PdmOperationCapabilities.RequiresWorkspaceLock ) );
+		Assert.True( resumeDesc.Capabilities.HasFlag( PdmOperationCapabilities.SupportsProgress ) );
+		Assert.True( resumeDesc.Capabilities.HasFlag( PdmOperationCapabilities.SupportsPause ) );
+		Assert.Equal( typeof( DownloadOutcomeDto ), resumeDesc.ResponseClrType );
+
+		Assert.True( catalog.TryGet( "pdm.clear_resumable_download", out OperationDescriptor clearDesc ) );
+		Assert.Equal( OperationKind.Mutation, clearDesc.Kind );
+		Assert.True( clearDesc.Capabilities.HasFlag( PdmOperationCapabilities.Idempotent ) );
+		Assert.True( clearDesc.Capabilities.HasFlag( PdmOperationCapabilities.RequiresWorkspaceLock ) );
+		Assert.Equal( typeof( PdmResult ), clearDesc.ResponseClrType );
+	}
+
+	[Fact]
+	public void LookupTablesDto_AndEntryFilterDto_RoundTripEnrichedFieldsThroughSourceGenJson()
+	{
+		LookupTablesDto input = new(
+			EntryFilters: [ new EntryFilterDto( 7, "~$*", @"^~\$", Ignored: true, Description: "SolidWorks lock file" ) ],
+			FileTypes: [ new FileTypeDto( 5, "Creo Part", "prt", null, 11, Ignored: false, TypeRegex: @"\.prt\.\d+$" ) ],
+			Properties: [ new PropertyDefDto( 3, "Material", "text" ) ],
+			Categories: [ new CategoryDto( 11, "Creo" ) ],
+			RestrictTypes: true,
+			RestrictProperties: false,
+			IsComplete: false );
+
+		string json = JsonSerializer.Serialize( input, PdmContractsJsonContext.Default.LookupTablesDto );
+		LookupTablesDto? output = JsonSerializer.Deserialize( json, PdmContractsJsonContext.Default.LookupTablesDto );
+
+		Assert.NotNull( output );
+		EntryFilterDto filter = Assert.Single( output.EntryFilters );
+		Assert.Equal( "SolidWorks lock file", filter.Description );
+		Assert.True( output.RestrictTypes );
+		Assert.False( output.RestrictProperties );
+		Assert.False( output.IsComplete );
+	}
+
+	[Fact]
+	public void PdmWorkflowService_Create_ExposesOpsFreePublicFactory_WithZeroPublicOpsConstructors()
+	{
+		ConstructorInfo[] publicCtors = typeof( PdmWorkflowService ).GetConstructors( BindingFlags.Public | BindingFlags.Instance );
+		Assert.Empty( publicCtors );
+
+		MethodInfo? factory = typeof( PdmWorkflowService ).GetMethod(
+			nameof( PdmWorkflowService.Create ),
+			BindingFlags.Public | BindingFlags.Static );
+		Assert.NotNull( factory );
+		foreach( ParameterInfo param in factory.GetParameters() )
+			Assert.DoesNotContain( "HackPDM.Core.Ops", param.ParameterType.FullName ?? string.Empty, StringComparison.Ordinal );
+
+		IPdmWorkflowService created = PdmWorkflowService.Create();
+		Assert.NotNull( created );
+		Assert.NotNull( created.OperationLock );
+	}
+
+	[Fact]
+	public void PngEncoder_FromBgra_EncodesValidPngChunks_AndValidatesArguments()
+	{
+		byte[] bgra = [ 0x10, 0x20, 0x40, 0x80, 0x00, 0xFF, 0x00, 0xFF ];
+		byte[] png = PngEncoder.FromBgra( bgra, width: 2, height: 1 );
+
+		Assert.True( PreviewImageValidator.IsPng( png ) );
+		Assert.Equal( 13u, BinaryPrimitives.ReadUInt32BigEndian( png.AsSpan( 8, 4 ) ) );
+		Assert.Equal( "IHDR"u8.ToArray(), png.AsSpan( 12, 4 ).ToArray() );
+		Assert.Equal( 2u, BinaryPrimitives.ReadUInt32BigEndian( png.AsSpan( 16, 4 ) ) );
+		Assert.Equal( 1u, BinaryPrimitives.ReadUInt32BigEndian( png.AsSpan( 20, 4 ) ) );
+		Assert.Equal( "IEND"u8.ToArray(), png.AsSpan( png.Length - 8, 4 ).ToArray() );
+
+		Assert.Throws<ArgumentNullException>( () => PngEncoder.FromBgra( null!, 1, 1 ) );
+		Assert.Throws<ArgumentOutOfRangeException>( () => PngEncoder.FromBgra( bgra, 0, 1 ) );
+		Assert.Throws<ArgumentOutOfRangeException>( () => PngEncoder.FromBgra( bgra, 1, 0 ) );
+		Assert.Throws<ArgumentException>( () => PngEncoder.FromBgra( new byte[ 3 ], 1, 1 ) );
 	}
 
 	[Fact]
@@ -939,7 +1015,7 @@ public sealed class CoreRefactorContractsTests : IDisposable
 	public void PdmEnums_RemovedDeadFileStatusDs_AndExposeSandboxSettingKey()
 	{
 		Assert.DoesNotContain( "Ds", Enum.GetNames<FileStatus>() );
-		Assert.Equal( 64, (ushort)HackResult.SandboxedDependency );
+		Assert.Equal( 64, ( ushort )HackResult.SandboxedDependency );
 		Assert.Equal( "enforce_sandbox_isolation", PdmConstants.EnforceSandboxIsolationKey );
 	}
 }

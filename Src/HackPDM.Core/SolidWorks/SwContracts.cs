@@ -59,7 +59,7 @@ public interface ISwDocumentReader
 	/// Lists the files this document references (assembly components, derived/base parts, drawing models),
 	/// excluding virtual components.
 	/// </summary>
-	List<string[]>? GetDependencies( string fileName, bool deep = false, bool noInterrupt = false );
+	List<string[]>? GetDependencies( string fileName, bool noInterrupt = false );
 
 	/// <summary>Reads the document's custom properties: file-level ones first, then each configuration's.</summary>
 	List<Tuple<string, string, string, object>>? GetProperties( string fileName );
@@ -145,8 +145,7 @@ public static class SwDependencies
 		if( SolidWorksUtil.DocMgr?.GetDependencies( file ) is not { Count: > 0 } dependencies )
 			return [];
 		List<Reference> resolved = new( dependencies.Count );
-		for( int i = 0; i < dependencies.Count; i++ )
-		{
+		for( int i = 0; i < dependencies.Count; i++ ) {
 			token.ThrowIfCancellationRequested();
 			string stored = dependencies[ i ][ 1 ];
 			resolved.Add( new Reference( stored, resolver.ResolveDetailed( stored, file, token ) ) );

@@ -16,17 +16,18 @@ public sealed class PauseAndDownloadResumeTests
 		OdooTestHost host, RecordingReporter reporter, Action<PdmWorkflowService>? beforeCancel = null )
 	{
 		PdmWorkflowService service = host.Workflow( reporter );
-		Task downloadTask = service.GetLatestAsync( [ 1, 2, 3, 4 ] );
+		Task<PdmResult<DownloadOutcomeDto>> downloadTask = service.ExecuteGetLatestAsync(
+			new ExecuteGetLatestCommand( EntryIds: [ 1, 2, 3, 4 ] ) );
 		await TestKit.WaitUntilAsync( () => reporter.PauseController?.State == OperationPauseState.Paused );
 		beforeCancel?.Invoke( service );
 		reporter.Cancel();
-		await downloadTask.Wait5s();
+		_ = await downloadTask.Wait5s();
 		return service;
 	}
 
-	private static void AssertNoResumeCheckpoint( OdooTestHost host, PdmWorkflowService workflow )
+	private static void AssertNoResumeCheckpoint( OdooTestHost host )
 	{
-		Assert.Null( workflow.GetResumableDownload() );
+		Assert.Null( OpDownloadResume.GetStoredForCurrentAccount( host.ResumeStore ) );
 		Assert.Null( host.ResumeStore.Load() );
 		Assert.False( File.Exists( host.ResumeStore.FilePath ) );
 	}
@@ -76,10 +77,14 @@ public sealed class PauseAndDownloadResumeTests
 
 		OpDownloadResume store = env.ResumeStore;
 		string accountKey = OpDownloadResume.BuildAccountKey( "http://127.0.0.1:8069", "testdb", "alice", env.Vault );
-		store.Save( new DownloadResumeState
-		{
-			AccountKey = accountKey, VaultPath = env.Vault, OperationKind = DownloadResumeKind.GetLatest,
-			Label = "Get Latest", TotalCount = 4, CompletedCount = 1, DownloadedBytes = 128,
+		store.Save( new DownloadResumeState {
+			AccountKey = accountKey,
+			VaultPath = env.Vault,
+			OperationKind = DownloadResumeKind.GetLatest,
+			Label = "Get Latest",
+			TotalCount = 4,
+			CompletedCount = 1,
+			DownloadedBytes = 128,
 			RemainingVersionIds = [ 102, 103, 104 ],
 		} );
 		Assert.True( File.Exists( store.FilePath ) );
@@ -93,8 +98,7 @@ public sealed class PauseAndDownloadResumeTests
 		string otherKey = OpDownloadResume.BuildAccountKey( "http://other-host:8069", "testdb", "alice", env.Vault );
 		Assert.Null( store.LoadForAccount( otherKey ) );
 
-		store.Save( new DownloadResumeState
-			{ AccountKey = accountKey, VaultPath = env.Vault, RemainingVersionIds = [], PendingEntryIds = [] } );
+		store.Save( new DownloadResumeState { AccountKey = accountKey, VaultPath = env.Vault, RemainingVersionIds = [], PendingEntryIds = [] } );
 		Assert.Null( store.LoadForAccount( accountKey ) );
 
 		File.WriteAllText( store.FilePath, "{ not valid json" );
@@ -187,8 +191,7 @@ public sealed class PauseAndDownloadResumeTests
 				firstReporter.PauseController?.RequestPause();
 		} );
 
-		await RunPausedShutdownDownloadAsync( host, firstReporter, wf =>
-		{
+		await RunPausedShutdownDownloadAsync( host, firstReporter, wf => {
 			Thread.Sleep( 50 );
 			Assert.Equal( 1, Volatile.Read( ref phase1ContentReads ) );
 			Assert.False( wf.PrepareForShutdown() );
@@ -209,10 +212,11 @@ public sealed class PauseAndDownloadResumeTests
 		host.ClearCalls();
 
 		PdmWorkflowService secondWorkflow = host.Workflow( new RecordingReporter( pausable: true ) );
-		DownloadResumeState? discovered = secondWorkflow.GetResumableDownload();
+		DownloadResumeState? discovered = OpDownloadResume.GetStoredForCurrentAccount( host.ResumeStore );
 		Assert.NotNull( discovered );
 		Assert.Equal<int[]>( expectedRemaining, [ .. discovered!.RemainingVersionIds.Order() ] );
-		Assert.True( await secondWorkflow.ResumeDownloadAsync().Wait5s() );
+		PdmResult<DownloadOutcomeDto> resumed = await secondWorkflow.ExecuteResumeDownloadAsync().Wait5s();
+		Assert.True( resumed.IsSuccess, resumed.Error?.Message );
 
 		int[] resumedReadIds = [ .. host.Calls.Where( c => c.Is( HpVersion.ModelName, "read" ) ).SelectMany( c => c.IntArrayArg( 5 ) ) ];
 		Assert.All( completedPhase1, doneId => Assert.DoesNotContain( doneId, resumedReadIds ) );
@@ -220,7 +224,7 @@ public sealed class PauseAndDownloadResumeTests
 		foreach( var (vid, expected) in payloads )
 			Assert.Equal( expected, File.ReadAllBytes( Path.Combine( host.Vault, $"f{vid}.txt" ) ) );
 
-		AssertNoResumeCheckpoint( host, secondWorkflow );
+		AssertNoResumeCheckpoint( host );
 	}
 
 	[Fact]
@@ -237,8 +241,8 @@ public sealed class PauseAndDownloadResumeTests
 		} );
 		HackDefaults.Instance.PersistDownloadResume = false;
 
-		PdmWorkflowService service = await RunPausedShutdownDownloadAsync( host, reporter, wf => wf.PrepareForShutdown() );
-		AssertNoResumeCheckpoint( host, service );
+		_ = await RunPausedShutdownDownloadAsync( host, reporter, wf => wf.PrepareForShutdown() );
+		AssertNoResumeCheckpoint( host );
 	}
 
 	[Fact]
@@ -257,11 +261,11 @@ public sealed class PauseAndDownloadResumeTests
 			RecordingReporter rep = new( pausable: true );
 			activeReporter = rep;
 			PdmWorkflowService svc = host.Workflow( rep );
-			Task task = svc.CommitAsync( [ commitFile ] );
+			Task task = svc.ExecuteCommitAsync( new ExecuteCommitCommand( LocalPaths: [ commitFile.FullPath! ] ) );
 			await TestKit.WaitUntilAsync( () => rep.PauseController?.State == OperationPauseState.Paused );
 			Assert.True( svc.HasActiveCommit );
 			Assert.DoesNotContain( host.Calls, c => c.Is( HpPDMCommit.ModelName, "start_commit" ) );
-			return ( svc, rep, task );
+			return (svc, rep, task);
 		}
 
 		var (svcA, repA, commitA) = await StartPausedCommitAsync();
@@ -329,11 +333,13 @@ public sealed class PauseAndDownloadResumeTests
 			.Host();
 
 		string accountKey = OpDownloadResume.CurrentAccountKey();
-		host.ResumeStore.Save( new DownloadResumeState
-		{
-			AccountKey = accountKey, VaultPath = host.Vault,
-			OperationKind = DownloadResumeKind.DownloadVersions, Label = "Download Versions",
-			TotalCount = 1, RemainingVersionIds = [ 301 ],
+		host.ResumeStore.Save( new DownloadResumeState {
+			AccountKey = accountKey,
+			VaultPath = host.Vault,
+			OperationKind = DownloadResumeKind.DownloadVersions,
+			Label = "Download Versions",
+			TotalCount = 1,
+			RemainingVersionIds = [ 301 ],
 		} );
 
 		PdmWorkflowService wf = host.Workflow();
@@ -341,19 +347,21 @@ public sealed class PauseAndDownloadResumeTests
 		Assert.True( histRes.IsSuccess, histRes.Error?.Message );
 		Assert.Equal( 1, histRes.Value!.DownloadedCount );
 		Assert.Equal( histBytes, File.ReadAllBytes( Path.Combine( host.Vault, "hist.txt" ) ) );
-		AssertNoResumeCheckpoint( host, wf );
+		AssertNoResumeCheckpoint( host );
 
-		host.ResumeStore.Save( new DownloadResumeState
-		{
-			AccountKey = accountKey, VaultPath = host.Vault,
-			OperationKind = DownloadResumeKind.GetLatest, Label = "Get Latest",
-			PendingEntryIds = [ 41 ], RemainingVersionIds = [],
+		host.ResumeStore.Save( new DownloadResumeState {
+			AccountKey = accountKey,
+			VaultPath = host.Vault,
+			OperationKind = DownloadResumeKind.GetLatest,
+			Label = "Get Latest",
+			PendingEntryIds = [ 41 ],
+			RemainingVersionIds = [],
 		} );
 		PdmResult<DownloadOutcomeDto> pendingRes = await wf.ExecuteResumeDownloadAsync();
 		Assert.True( pendingRes.IsSuccess, pendingRes.Error?.Message );
 		Assert.Equal( 1, pendingRes.Value!.DownloadedCount );
 		Assert.Equal( pendingBytes, File.ReadAllBytes( Path.Combine( host.Vault, "pending.txt" ) ) );
-		AssertNoResumeCheckpoint( host, wf );
+		AssertNoResumeCheckpoint( host );
 	}
 
 	[Fact]
@@ -374,18 +382,20 @@ public sealed class PauseAndDownloadResumeTests
 			} )
 			.Host();
 
-		host.ResumeStore.Save( new DownloadResumeState
-		{
-			AccountKey = OpDownloadResume.CurrentAccountKey(), VaultPath = host.Vault,
-			OperationKind = DownloadResumeKind.GetLatest, Label = "Get Latest",
-			TotalCount = 1, RemainingVersionIds = [ 201 ],
+		host.ResumeStore.Save( new DownloadResumeState {
+			AccountKey = OpDownloadResume.CurrentAccountKey(),
+			VaultPath = host.Vault,
+			OperationKind = DownloadResumeKind.GetLatest,
+			Label = "Get Latest",
+			TotalCount = 1,
+			RemainingVersionIds = [ 201 ],
 		} );
 
 		PdmWorkflowService wf = host.Workflow();
 		PdmResult<DownloadOutcomeDto> resumed = await wf.ExecuteResumeDownloadAsync();
 		Assert.True( resumed.IsSuccess, resumed.Error?.Message );
 		Assert.Equal( freshBytes, File.ReadAllBytes( Path.Combine( host.Vault, "part.txt" ) ) );
-		AssertNoResumeCheckpoint( host, wf );
+		AssertNoResumeCheckpoint( host );
 	}
 
 	[Fact]
@@ -409,7 +419,7 @@ public sealed class PauseAndDownloadResumeTests
 		Assert.Equal( 0, res.Value.FailedCount );
 		Assert.Empty( res.Value.FailedVersionIds );
 		Assert.False( res.Value.ResumeSaved );
-		AssertNoResumeCheckpoint( host, wf );
+		AssertNoResumeCheckpoint( host );
 		Assert.Equal( "uncommitted-local-edit", File.ReadAllText( Path.Combine( host.Vault, "edited.txt" ) ) );
 	}
 }

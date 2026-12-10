@@ -27,17 +27,11 @@ public static class ActionRules
 	public static bool GetLatestDirectoryWithDeleted() => false;
 	public static FileManagerRefresh RefreshScopeForSelectionAction() => FileManagerRefresh.All;
 
-	public static PromptSpec? BuildDependencyPrompt( CheckoutPlan plan, bool checkout )
-		=> BuildDependencyPromptCore( plan.DependencyEntryIds.Count, checkout );
-
 	public static PromptSpec? BuildDependencyPrompt( CheckoutPlanDto plan )
 		=> BuildDependencyPromptCore( plan.DependencyEntryIds.Count, checkout: true );
 
 	public static PromptSpec? BuildDependencyPrompt( UnCheckoutPlanDto plan )
 		=> BuildDependencyPromptCore( plan.DependencyEntryIds.Count, checkout: false );
-
-	public static PromptSpec? BuildUncheckoutRevertPrompt( CheckoutPlan plan )
-		=> BuildUncheckoutRevertPromptCore( plan.ModifiedLocalPaths );
 
 	public static PromptSpec? BuildUncheckoutRevertPrompt( UnCheckoutPlanDto plan )
 		=> BuildUncheckoutRevertPromptCore( plan.ModifiedLocalPaths );
@@ -247,8 +241,7 @@ public static class ActionRules
 	{
 		if( isOperationBusy )
 			return false;
-		for( int i = 0; i < rows.Count; i++ )
-		{
+		for( int i = 0; i < rows.Count; i++ ) {
 			if( predicate( rows[ i ] ) )
 				return true;
 		}

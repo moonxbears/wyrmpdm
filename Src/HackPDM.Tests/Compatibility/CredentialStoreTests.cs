@@ -75,7 +75,7 @@ public sealed class CredentialStoreTests : IDisposable
 		Assert.Null( ReadSess( "HackPDM-OdooUser" ) );
 		Assert.False( CrossPlatformCredentialManager.IsDegraded );
 		Assert.Null( CrossPlatformCredentialManager.DegradedWarning );
-		Assert.Equal( ( "engineer", "s3cret" ), ReadCred( "HackPDM-OdooUser" ) );
+		Assert.Equal( ("engineer", "s3cret"), ReadCred( "HackPDM-OdooUser" ) );
 	}
 
 	[Fact]
@@ -87,13 +87,13 @@ public sealed class CredentialStoreTests : IDisposable
 		CrossPlatformCredentialManager.PlatformStore = keychain;
 
 		Assert.True( CrossPlatformCredentialManager.IsDegraded );
-		Assert.Equal( ( "engineer", "old-pass" ), ReadCred( "HackPDM-OdooUser" ) );
+		Assert.Equal( ("engineer", "old-pass"), ReadCred( "HackPDM-OdooUser" ) );
 		Assert.Equal( new StoredCredential( "engineer", "old-pass" ), keychain.Items[ "HackPDM-OdooUser" ] );
 		Assert.Null( ReadSess( "HackPDM-OdooUser" ) );
 		Assert.NotNull( ReadSess( "other-target" ) );
 		Assert.True( CrossPlatformCredentialManager.IsDegraded );
 
-		Assert.Equal( ( "someone", "x" ), ReadCred( "other-target" ) );
+		Assert.Equal( ("someone", "x"), ReadCred( "other-target" ) );
 		Assert.Null( ReadSess( "other-target" ) );
 		Assert.False( CrossPlatformCredentialManager.IsDegraded );
 		Assert.Null( CrossPlatformCredentialManager.DegradedWarning );
@@ -111,8 +111,8 @@ public sealed class CredentialStoreTests : IDisposable
 		Assert.NotNull( CrossPlatformCredentialManager.DegradedWarning );
 		Assert.Contains( "fake keychain", CrossPlatformCredentialManager.DegradedWarning );
 		Assert.Contains( "session only", CrossPlatformCredentialManager.DegradedWarning, StringComparison.OrdinalIgnoreCase );
-		Assert.Equal( ( "engineer", "s3cret" ), ReadSess( "HackPDM-OdooUser" ) );
-		Assert.Equal( ( "engineer", "s3cret" ), ReadCred( "HackPDM-OdooUser" ) );
+		Assert.Equal( ("engineer", "s3cret"), ReadSess( "HackPDM-OdooUser" ) );
+		Assert.Equal( ("engineer", "s3cret"), ReadCred( "HackPDM-OdooUser" ) );
 		Assert.Empty( Directory.GetFiles( _temp.Path ) );
 	}
 
@@ -124,7 +124,7 @@ public sealed class CredentialStoreTests : IDisposable
 
 		WriteCred( "t", "u", "p" );
 
-		Assert.Equal( ( "u", "p" ), ReadCred( "t" ) );
+		Assert.Equal( ("u", "p"), ReadCred( "t" ) );
 		Assert.Equal( "in-memory (session only)", CrossPlatformCredentialManager.StoreName );
 		Assert.True( CrossPlatformCredentialManager.IsDegraded );
 		Assert.NotNull( CrossPlatformCredentialManager.DegradedWarning );
@@ -141,15 +141,12 @@ public sealed class CredentialStoreTests : IDisposable
 			return;
 		SecretServiceStore store = new();
 		string target = $"hackpdm-test-{Guid.NewGuid():N}";
-		try
-		{
+		try {
 			Assert.True( store.Write( target, "engineer", "pässwörd \"quoted\"" ) );
 			Assert.Equal( new StoredCredential( "engineer", "pässwörd \"quoted\"" ), store.Read( target ) );
 			Assert.True( store.Write( target, "engineer", "changed" ) );
 			Assert.Equal( "changed", store.Read( target )?.Password );
-		}
-		finally
-		{
+		} finally {
 			Assert.True( store.Delete( target ) );
 		}
 		Assert.Null( store.Read( target ) );
@@ -160,10 +157,9 @@ public sealed class CredentialStoreTests : IDisposable
 	public void CredentialStores_GuardNullAndEmptyInputsWithoutThrowing()
 	{
 		ICredentialStore[] stores = [ new MacKeychainStore(), new SecretServiceStore(), new WindowsCredentialStore() ];
-		foreach( ICredentialStore store in stores )
-		{
+		foreach( ICredentialStore store in stores ) {
 			Assert.All( new[] { null!, "" }, bad => Assert.Null( store.Read( bad ) ) );
-			Assert.All( new[] { ( null!, "u", "p" ), ( "", "u", "p" ), ( "t", null!, "p" ), ( "t", "u", null! ) },
+			Assert.All( new[] { (null!, "u", "p"), ("", "u", "p"), ("t", null!, "p"), ("t", "u", null!) },
 				t => Assert.False( store.Write( t.Item1, t.Item2, t.Item3 ) ) );
 			Assert.All( new[] { null!, "" }, bad => Assert.False( store.Delete( bad ) ) );
 		}
@@ -192,14 +188,31 @@ public sealed class CredentialStoreTests : IDisposable
 	}
 
 	[Fact]
+	public void CreatePlatformStore_HonorsOnlyMemoryOverride_AndRejectsLegacyFileAlias()
+	{
+		using( TestKit.WithEnvVar( CrossPlatformCredentialManager.StoreVariable, "memory" ) )
+			Assert.Null( CrossPlatformCredentialManager.CreatePlatformStore() );
+
+		using( TestKit.WithEnvVar( CrossPlatformCredentialManager.StoreVariable, "MEMORY" ) )
+			Assert.Null( CrossPlatformCredentialManager.CreatePlatformStore() );
+
+		if( OperatingSystem.IsWindowsVersionAtLeast( 5, 1, 2600 )
+			|| OperatingSystem.IsMacOS()
+			|| OperatingSystem.IsLinux()
+			|| OperatingSystem.IsFreeBSD() ) {
+			using( TestKit.WithEnvVar( CrossPlatformCredentialManager.StoreVariable, "file" ) )
+				Assert.NotNull( CrossPlatformCredentialManager.CreatePlatformStore() );
+		}
+	}
+
+	[Fact]
 	public async Task SessionStore_ConcurrentWritesAndReads_AreThreadSafe()
 	{
-		await Task.WhenAll( Enumerable.Range( 0, 12 ).Select( i => Task.Run( () =>
-		{
+		await Task.WhenAll( Enumerable.Range( 0, 12 ).Select( i => Task.Run( () => {
 			WriteSess( $"worker-{i}", $"user-{i}", $"pass-{i}" );
-			Assert.Equal( ( $"user-{i}", $"pass-{i}" ), ReadSess( $"worker-{i}" ) );
+			Assert.Equal( ($"user-{i}", $"pass-{i}"), ReadSess( $"worker-{i}" ) );
 		} ) ) );
 		for( int i = 0; i < 12; i++ )
-			Assert.Equal( ( $"user-{i}", $"pass-{i}" ), ReadSess( $"worker-{i}" ) );
+			Assert.Equal( ($"user-{i}", $"pass-{i}"), ReadSess( $"worker-{i}" ) );
 	}
 }

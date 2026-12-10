@@ -25,10 +25,13 @@ jobs:
         include:
           - os: ubuntu-latest
             rid: linux-x64
+            platform: x64
           - os: macos-14
             rid: osx-arm64
-          - os: macos-13
+            platform: ARM64
+          - os: macos-15-intel
             rid: osx-x64
+            platform: x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -63,7 +66,7 @@ jobs:
       - name: Publish (Release, self-contained ${{ matrix.rid }})
         run: >-
           dotnet publish Src/HackPDM.Lite/HackPDM.Lite.csproj -c Release -f net10.0-desktop
-          -p:Platform=x64 -r ${{ matrix.rid }} --self-contained true
+          -p:Platform=${{ matrix.platform }} -r ${{ matrix.rid }} --self-contained true
           -p:HackPdmVersion=${{ env.HACKPDM_VERSION }}
           -o publish/HackPDM-Lite
 

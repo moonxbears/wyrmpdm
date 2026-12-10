@@ -14,14 +14,14 @@ namespace HackPDM.Core.Credentials;
 /// <item>macOS: the login keychain via Security.framework SecItem APIs.</item>
 /// </list>
 /// When there is no keychain (headless machines, CI, no Secret Service running), or
-/// <c>HACKPDM_CREDENTIAL_STORE=memory</c> (also accepting legacy <c>file</c> as an alias for CI),
+/// <c>HACKPDM_CREDENTIAL_STORE=memory</c>,
 /// the manager fails closed to an in-memory session-only store and sets <see cref="IsDegraded"/> and
 /// <see cref="DegradedWarning"/> instead of writing credentials to disk.
 /// <para>A login held in the in-memory session store while a keychain becomes available is migrated into the keychain on read.</para>
 /// </summary>
 public static class CrossPlatformCredentialManager
 {
-	/// <summary>"memory" (or legacy alias "file") uses the in-memory session-only store; anything else, or unset, uses the OS keychain.</summary>
+	/// <summary>"memory" uses the in-memory session-only store; anything else, or unset, uses the OS keychain.</summary>
 	public const string StoreVariable = "HACKPDM_CREDENTIAL_STORE";
 
 	private const string DisabledStoreWarning =
@@ -34,19 +34,14 @@ public static class CrossPlatformCredentialManager
 	private static string? _platformFailureWarning;
 
 	/// <summary>The keychain of this platform; null when running in session-only memory mode.</summary>
-	internal static ICredentialStore? PlatformStore
-	{
-		get
-		{
-			lock( SessionGate )
-			{
+	internal static ICredentialStore? PlatformStore {
+		get {
+			lock( SessionGate ) {
 				return _platformStore;
 			}
 		}
-		set
-		{
-			lock( SessionGate )
-			{
+		set {
+			lock( SessionGate ) {
 				_platformStore = value;
 				_platformStoreFailed = false;
 				_platformFailureWarning = null;
@@ -61,12 +56,9 @@ public static class CrossPlatformCredentialManager
 	/// True when credentials cannot be persisted to an OS keychain (either disabled/unsupported or the last keychain write failed)
 	/// and are instead held in memory for the current session only.
 	/// </summary>
-	public static bool IsDegraded
-	{
-		get
-		{
-			lock( SessionGate )
-			{
+	public static bool IsDegraded {
+		get {
+			lock( SessionGate ) {
 				return _platformStore is null || _platformStoreFailed || SessionStore.Count > 0;
 			}
 		}
@@ -75,12 +67,9 @@ public static class CrossPlatformCredentialManager
 	/// <summary>
 	/// User-facing warning when <see cref="IsDegraded"/> is true; null when credentials are persisted in the OS keychain.
 	/// </summary>
-	public static string? DegradedWarning
-	{
-		get
-		{
-			lock( SessionGate )
-			{
+	public static string? DegradedWarning {
+		get {
+			lock( SessionGate ) {
 				if( _platformFailureWarning is not null )
 					return _platformFailureWarning;
 				if( _platformStore is null || _platformStoreFailed || SessionStore.Count > 0 )
@@ -90,11 +79,10 @@ public static class CrossPlatformCredentialManager
 		}
 	}
 
-	private static ICredentialStore? CreatePlatformStore()
+	internal static ICredentialStore? CreatePlatformStore()
 	{
 		string? configured = Environment.GetEnvironmentVariable( StoreVariable );
-		if( string.Equals( configured, "memory", StringComparison.OrdinalIgnoreCase )
-			|| string.Equals( configured, "file", StringComparison.OrdinalIgnoreCase ) )
+		if( string.Equals( configured, "memory", StringComparison.OrdinalIgnoreCase ) )
 			return null;
 		if( OperatingSystem.IsWindowsVersionAtLeast( 5, 1, 2600 ) )
 			return new WindowsCredentialStore();
@@ -147,17 +135,14 @@ public static class CrossPlatformCredentialManager
 		if( string.IsNullOrEmpty( target ) || username is null || password is null )
 			return;
 		ICredentialStore? store = forceSessionOnly ? null : PlatformStore;
-		if( store is not null && store.Write( target, username, password ) )
-		{
+		if( store is not null && store.Write( target, username, password ) ) {
 			RemoveSessionAndClearFailureIfEmpty( target );
 			return;
 		}
-		if( store is not null )
-		{
+		if( store is not null ) {
 			string warning = $"{store.Name} is unavailable. Credentials are kept in memory for this session only and will not persist after restart.";
 			HackLogger.Warn( "Credentials", warning );
-			lock( SessionGate )
-			{
+			lock( SessionGate ) {
 				_platformStoreFailed = true;
 				_platformFailureWarning = warning;
 				SessionStore[ target ] = new( username, password );
@@ -184,8 +169,7 @@ public static class CrossPlatformCredentialManager
 	{
 		if( string.IsNullOrEmpty( target ) )
 			return null;
-		lock( SessionGate )
-		{
+		lock( SessionGate ) {
 			return SessionStore.TryGetValue( target, out StoredCredential? entry )
 				? (entry.UserName, entry.Password)
 				: null;
@@ -196,8 +180,7 @@ public static class CrossPlatformCredentialManager
 	{
 		if( string.IsNullOrEmpty( target ) || username is null || password is null )
 			return;
-		lock( SessionGate )
-		{
+		lock( SessionGate ) {
 			SessionStore[ target ] = new( username, password );
 		}
 	}
@@ -206,16 +189,14 @@ public static class CrossPlatformCredentialManager
 	{
 		if( string.IsNullOrEmpty( target ) )
 			return;
-		lock( SessionGate )
-		{
+		lock( SessionGate ) {
 			_ = SessionStore.Remove( target );
 		}
 	}
 
 	internal static void ClearSessionStore()
 	{
-		lock( SessionGate )
-		{
+		lock( SessionGate ) {
 			SessionStore.Clear();
 			_platformStoreFailed = false;
 			_platformFailureWarning = null;
@@ -224,11 +205,9 @@ public static class CrossPlatformCredentialManager
 
 	private static void RemoveSessionAndClearFailureIfEmpty( string target )
 	{
-		lock( SessionGate )
-		{
+		lock( SessionGate ) {
 			_ = SessionStore.Remove( target );
-			if( SessionStore.Count == 0 )
-			{
+			if( SessionStore.Count == 0 ) {
 				_platformStoreFailed = false;
 				_platformFailureWarning = null;
 			}
@@ -253,16 +232,14 @@ internal sealed class WindowsCredentialStore : ICredentialStore
 
 	public bool Write( string target, string userName, string password )
 		=> !string.IsNullOrEmpty( target ) && userName is not null && password is not null
-			&& TryRun( "write", false, () =>
-			{
+			&& TryRun( "write", false, () => {
 				CredentialManager.WriteCredential( target, userName, password, CredentialPersistence.LocalMachine );
 				return true;
 			} );
 
 	public bool Delete( string target )
 		=> !string.IsNullOrEmpty( target )
-			&& TryRun( "delete", false, () =>
-			{
+			&& TryRun( "delete", false, () => {
 				if( CredentialManager.ReadCredential( target, CredentialType.Generic ) is not null )
 					CredentialManager.DeleteCredential( target, CredentialType.Generic );
 				return true;
@@ -270,12 +247,9 @@ internal sealed class WindowsCredentialStore : ICredentialStore
 
 	private T TryRun<T>( string action, T fallback, Func<T> work )
 	{
-		try
-		{
+		try {
 			return work();
-		}
-		catch( Exception e )
-		{
+		} catch( Exception e ) {
 			CredentialLog.Warn( Name, action, e.Message );
 			return fallback;
 		}
