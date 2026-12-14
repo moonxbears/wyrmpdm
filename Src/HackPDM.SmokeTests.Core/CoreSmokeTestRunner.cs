@@ -575,7 +575,10 @@ internal static class CoreSmokeTestRunner
 				if( File.Exists( opFile ) )
 					File.Delete( opFile );
 			}
-			catch { }
+			catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException )
+			{
+				HackLogger.Warn( nameof( CoreSmokeTestRunner ), $"Could not delete smoke test file '{opFile}': {ex.Message}", ex );
+			}
 		}
 	}
 

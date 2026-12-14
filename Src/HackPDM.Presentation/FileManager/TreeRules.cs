@@ -15,18 +15,11 @@ public enum FolderOriginKind
 	RemoteOnly,
 }
 
-public enum PlannedFolderOrigin
-{
-	Synced,
-	LocalOnly,
-	RemoteOnly,
-}
-
 public sealed record TreePlanNode(
 	string Name,
 	string FullPath,
 	int DirectoryId,
-	PlannedFolderOrigin Origin,
+	FolderOriginKind Origin,
 	int Depth,
 	int SiblingIndex,
 	bool IsLastSibling,
@@ -72,28 +65,7 @@ public static class TreeRules
 		IReadOnlySet<string>? expandedPaths = null,
 		CancellationToken token = default,
 		IFolderFilterPipeline? folderFilters = null )
-	{
-		ArgumentNullException.ThrowIfNull( root );
-		token.ThrowIfCancellationRequested();
-
-		int totalCount = root.CountRecursive();
-		string term = query?.Trim() ?? string.Empty;
-		if( term.Length == 0 && ( folderFilters is null || folderFilters.GetFilters().Count == 0 ) ) {
-			return (BuildPlan( root, expandedPaths, expandAll: false, token ), totalCount, totalCount);
-		}
-
-		DirectoryNode? filtered = term.Length > 0 ? root.Filter( term ) : root;
-		if( filtered is null ) {
-			return (null, 0, totalCount);
-		}
-
-		token.ThrowIfCancellationRequested();
-		TreePlanNode? plan = BuildNode(
-			filtered, parentPath: null, depth: 0, siblingIndex: 0, isLastSibling: true,
-			EmptyContinuations, term.Length > 0 ? null : expandedPaths, expandAll: term.Length > 0,
-			token, throwOnCancel: true, folderFilters, term );
-		return plan is null ? (null, 0, totalCount) : (plan, CountPlanNodes( plan ), totalCount);
-	}
+		=> FilterAndBuildPlanCore( root, query, expandedPaths, token, folderFilters, throwOnCancel: true );
 
 	public static (TreePlanNode? Plan, int ShownCount, int TotalCount) TryFilterAndBuildPlan(
 		DirectoryNode root,
@@ -101,34 +73,55 @@ public static class TreeRules
 		IReadOnlySet<string>? expandedPaths = null,
 		CancellationToken token = default,
 		IFolderFilterPipeline? folderFilters = null )
+		=> FilterAndBuildPlanCore( root, query, expandedPaths, token, folderFilters, throwOnCancel: false );
+
+	private static (TreePlanNode? Plan, int ShownCount, int TotalCount) FilterAndBuildPlanCore(
+		DirectoryNode root,
+		string? query,
+		IReadOnlySet<string>? expandedPaths,
+		CancellationToken token,
+		IFolderFilterPipeline? folderFilters,
+		bool throwOnCancel )
 	{
 		ArgumentNullException.ThrowIfNull( root );
 		if( token.IsCancellationRequested ) {
+			if( throwOnCancel ) {
+				token.ThrowIfCancellationRequested();
+			}
 			return (null, 0, 0);
 		}
 
 		int totalCount = root.CountRecursive();
 		string term = query?.Trim() ?? string.Empty;
 		if( term.Length == 0 && ( folderFilters is null || folderFilters.GetFilters().Count == 0 ) ) {
-			return (TryBuildPlan( root, expandedPaths, expandAll: false, token ), totalCount, totalCount);
+			TreePlanNode? unfilteredPlan = BuildNode(
+				root, parentPath: null, depth: 0, siblingIndex: 0, isLastSibling: true,
+				EmptyContinuations, expandedPaths, expandAll: false, token, throwOnCancel );
+			return unfilteredPlan is null ? (null, 0, totalCount) : (unfilteredPlan, totalCount, totalCount);
 		}
 
 		DirectoryNode? filtered = term.Length > 0 ? root.Filter( term ) : root;
-		if( filtered is null || token.IsCancellationRequested ) {
+		if( filtered is null ) {
+			return (null, 0, totalCount);
+		}
+		if( token.IsCancellationRequested ) {
+			if( throwOnCancel ) {
+				token.ThrowIfCancellationRequested();
+			}
 			return (null, 0, totalCount);
 		}
 
 		TreePlanNode? plan = BuildNode(
 			filtered, parentPath: null, depth: 0, siblingIndex: 0, isLastSibling: true,
 			EmptyContinuations, term.Length > 0 ? null : expandedPaths, expandAll: term.Length > 0,
-			token, throwOnCancel: false, folderFilters, term );
+			token, throwOnCancel, folderFilters, term );
 		return plan is null ? (null, 0, totalCount) : (plan, CountPlanNodes( plan ), totalCount);
 	}
 
-	public static PlannedFolderOrigin ResolveOrigin( DirectoryNode node )
-		=> !node.IsRemote ? PlannedFolderOrigin.LocalOnly
-			: node.ExistsLocally ? PlannedFolderOrigin.Synced
-			: PlannedFolderOrigin.RemoteOnly;
+	public static FolderOriginKind ResolveOrigin( DirectoryNode node )
+		=> !node.IsRemote ? FolderOriginKind.LocalOnly
+			: node.ExistsLocally ? FolderOriginKind.Synced
+			: FolderOriginKind.RemoteOnly;
 
 	public static string? FindNearestAncestorPath( string? path, TreePlanNode? root )
 	{

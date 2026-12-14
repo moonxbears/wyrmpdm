@@ -88,6 +88,38 @@ public static class HackLogger
 	public const int DefaultMaxRetainedFiles = 10;
 	public const string LogLevelEnvVar = "HACKPDM_LOG_LEVEL";
 
+	private sealed record LoggerConfig(
+		string? LogDirectoryOverride,
+		long MaxFileBytes,
+		int MaxRetainedFiles,
+		long Epoch );
+
+	private sealed class SyncFlushSignal
+	{
+		private readonly Lock _gate = new();
+		private readonly ManualResetEventSlim _event = new( initialState: false );
+		private bool _disposed;
+
+		public void Signal()
+		{
+			lock( this._gate ) {
+				if( !this._disposed )
+					this._event.Set();
+			}
+		}
+
+		public void WaitAndDispose( int timeoutMs )
+		{
+			this._event.Wait( timeoutMs );
+			lock( this._gate ) {
+				if( !this._disposed ) {
+					this._disposed = true;
+					this._event.Dispose();
+				}
+			}
+		}
+	}
+
 	private readonly record struct PendingLogEntry(
 		long Epoch,
 		DateTimeOffset TimestampUtc = default,
@@ -96,29 +128,31 @@ public static class HackLogger
 		string Message = "",
 		Exception? Exception = null,
 		string? CorrelationId = null,
-		TaskCompletionSource? FlushBarrier = null );
+		TaskCompletionSource? FlushBarrier = null,
+		SyncFlushSignal? SyncBarrier = null );
 
 	private const int MaxBatchLines = 64;
+	private const int CrashDumpFlushTimeoutMs = 2000;
 
-	private static readonly object Gate = new();
+	private static readonly Lock Gate = new();
 	private static readonly Lock s_sinksGate = new();
 	private static IHackLogSink[] s_sinks = [];
 	private static readonly Channel<PendingLogEntry> LogChannel = Channel.CreateUnbounded<PendingLogEntry>(
 		new UnboundedChannelOptions { SingleReader = true, SingleWriter = false, AllowSynchronousContinuations = false } );
 	private static readonly Task WriterTask = StartWriterLoop();
-	private static string? _logDirectoryOverride;
+	private static LoggerConfig s_config = new( null, DefaultMaxFileBytes, DefaultMaxRetainedFiles, 0 );
 	private static string? _cachedLogDir;
 	private static int _cachedDayKey;
 	private static string? _cachedBasePath;
 	private static long _cachedFileBytes;
-	private static long _maxFileBytes = DefaultMaxFileBytes;
-	private static int _maxRetainedFiles = DefaultMaxRetainedFiles;
-	private static long _configEpoch;
+	private static long _cachedEpoch = -1;
 	private static int _recentErrorCount;
 	private static bool _prunedOnStart;
+	[ThreadStatic]
+	private static bool t_isWriterThread;
 
 	public static HackLogLevel MinimumLevel { get; set; } = ResolveDefaultLevel();
-	public static string LogDirectory => _logDirectoryOverride ?? Path.Combine( AppDataPaths.Data, "logs" );
+	public static string LogDirectory => ResolveLogDirectory( Volatile.Read( ref s_config ) );
 	public static int RecentErrorCount => Volatile.Read( ref _recentErrorCount );
 
 	/// <summary>Registers a post-redaction log sink by unique <see cref="IHackLogSink.SinkId"/>.</summary>
@@ -168,6 +202,9 @@ public static class HackLogger
 		return Volatile.Read( ref s_sinks );
 	}
 
+	private static string ResolveLogDirectory( LoggerConfig config )
+		=> config.LogDirectoryOverride ?? Path.Combine( AppDataPaths.Data, "logs" );
+
 	public static void Configure(
 		string? logDirectory = null,
 		HackLogLevel? minimumLevel = null,
@@ -188,12 +225,8 @@ public static class HackLogger
 
 	private static void ResetConfigLocked( string? logDirectory, long maxFileBytes, int maxRetainedFiles, HackLogLevel? minimumLevel )
 	{
-		_logDirectoryOverride = logDirectory;
-		InvalidateFileCache();
-		_maxFileBytes = maxFileBytes;
-		_maxRetainedFiles = maxRetainedFiles;
-		_prunedOnStart = false;
-		Volatile.Write( ref _configEpoch, _configEpoch + 1 );
+		LoggerConfig next = new( logDirectory, maxFileBytes, maxRetainedFiles, s_config.Epoch + 1 );
+		Volatile.Write( ref s_config, next );
 		if( minimumLevel is { } level )
 			MinimumLevel = level;
 	}
@@ -204,12 +237,14 @@ public static class HackLogger
 		_cachedDayKey = 0;
 		_cachedBasePath = null;
 		_cachedFileBytes = 0;
+		_prunedOnStart = false;
 	}
 
 	public static Task FlushAsync( CancellationToken token = default )
 	{
 		TaskCompletionSource barrier = new( TaskCreationOptions.RunContinuationsAsynchronously );
-		if( !LogChannel.Writer.TryWrite( new PendingLogEntry( Volatile.Read( ref _configEpoch ), FlushBarrier: barrier ) ) )
+		long epoch = Volatile.Read( ref s_config ).Epoch;
+		if( !LogChannel.Writer.TryWrite( new PendingLogEntry( epoch, FlushBarrier: barrier ) ) )
 			return Task.CompletedTask;
 		return token.CanBeCanceled ? barrier.Task.WaitAsync( token ) : barrier.Task;
 	}
@@ -242,7 +277,7 @@ public static class HackLogger
 			return;
 
 		LogChannel.Writer.TryWrite( new PendingLogEntry(
-			Volatile.Read( ref _configEpoch ),
+			Volatile.Read( ref s_config ).Epoch,
 			DateTimeOffset.UtcNow,
 			level,
 			category,
@@ -267,19 +302,25 @@ public static class HackLogger
 		sb.AppendLine( "Exception:" );
 		sb.AppendLine( exception is null ? "(none)" : LogRedactor.Redact( exception.ToString() ) );
 
+		LoggerConfig config = Volatile.Read( ref s_config );
 		Critical( source, $"Unhandled exception: {exception?.Message ?? "unknown"}", exception );
-		_ = FlushAsync();
-		lock( Gate ) {
-			try {
-				string dir = LogDirectory;
-				Directory.CreateDirectory( dir );
-				string path = Path.Combine( dir, $"crash-{now:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid().ToString( "N" )[ ..8 ]}.log" );
-				File.WriteAllText( path, sb.ToString(), Encoding.UTF8 );
-				PruneCrashDumps( dir );
-				return path;
-			} catch {
-				return null;
-			}
+		if( !t_isWriterThread ) {
+			SyncFlushSignal signal = new();
+			if( LogChannel.Writer.TryWrite( new PendingLogEntry( config.Epoch, SyncBarrier: signal ) ) )
+				signal.WaitAndDispose( CrashDumpFlushTimeoutMs );
+			else
+				signal.WaitAndDispose( 0 );
+		}
+
+		try {
+			string dir = ResolveLogDirectory( config );
+			Directory.CreateDirectory( dir );
+			string path = Path.Combine( dir, $"crash-{now:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid().ToString( "N" )[ ..8 ]}.log" );
+			File.WriteAllText( path, sb.ToString(), Encoding.UTF8 );
+			PruneCrashDumps( dir, config.MaxRetainedFiles );
+			return path;
+		} catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException ) {
+			return null;
 		}
 	}
 
@@ -393,6 +434,7 @@ public static class HackLogger
 
 	private static async Task ProcessQueueAsync()
 	{
+		t_isWriterThread = true;
 		ChannelReader<PendingLogEntry> reader = LogChannel.Reader;
 		StringBuilder batch = new( 4096 );
 		int batchLines = 0;
@@ -421,7 +463,13 @@ public static class HackLogger
 					barrier.TrySetResult();
 					continue;
 				}
-				if( entry.Epoch != Volatile.Read( ref _configEpoch ) )
+				if( entry.SyncBarrier is { } syncBarrier ) {
+					FlushBatch();
+					syncBarrier.Signal();
+					continue;
+				}
+				LoggerConfig config = Volatile.Read( ref s_config );
+				if( entry.Epoch != config.Epoch )
 					continue;
 
 				string line = FormatLine(
@@ -434,7 +482,7 @@ public static class HackLogger
 					&& ( batchEpoch != entry.Epoch
 						|| DayKey( batchTimestamp ) != DayKey( entry.TimestampUtc )
 						|| batchLines >= MaxBatchLines
-						|| ( _cachedFileBytes + batchByteCount + lineBytes > Volatile.Read( ref _maxFileBytes ) && batchByteCount > 0 ) ) )
+						|| ( _cachedFileBytes + batchByteCount + lineBytes > config.MaxFileBytes && batchByteCount > 0 ) ) )
 					FlushBatch();
 
 				if( batchLines == 0 ) {
@@ -451,46 +499,49 @@ public static class HackLogger
 
 	private static void AppendPayloadSafe( DateTimeOffset nowUtc, long epoch, string payload, long payloadBytes )
 	{
-		lock( Gate ) {
-			if( epoch != Volatile.Read( ref _configEpoch ) )
-				return;
-			try {
-				string dir = LogDirectory;
-				bool dirChanged = !string.Equals( _cachedLogDir, dir, StringComparison.Ordinal );
-				if( dirChanged ) {
-					Directory.CreateDirectory( dir );
-					InvalidateFileCache();
-					_cachedLogDir = dir;
-				}
-				bool needsPrune = false;
-				if( !_prunedOnStart ) {
-					_prunedOnStart = true;
-					needsPrune = true;
-				}
-
-				int dayKey = DayKey( nowUtc );
-				if( _cachedDayKey != dayKey || _cachedBasePath is null ) {
-					_cachedDayKey = dayKey;
-					_cachedBasePath = Path.Combine( dir, $"hackpdm-{nowUtc:yyyyMMdd}.log" );
-					FileInfo info = new( _cachedBasePath );
-					_cachedFileBytes = info.Exists ? info.Length : 0;
-					if( !info.Exists )
-						needsPrune = true;
-				}
-
-				if( _cachedFileBytes >= _maxFileBytes && TryRotateLogFile( dir, _cachedBasePath ) ) {
-					_cachedFileBytes = 0;
-					needsPrune = true;
-				}
-
-				File.AppendAllText( _cachedBasePath, payload, Encoding.UTF8 );
-				_cachedFileBytes += payloadBytes;
-
-				if( needsPrune )
-					PruneOldLogs( dir );
-			} catch {
+		LoggerConfig config = Volatile.Read( ref s_config );
+		if( epoch != config.Epoch )
+			return;
+		if( _cachedEpoch != epoch ) {
+			InvalidateFileCache();
+			_cachedEpoch = epoch;
+		}
+		try {
+			string dir = ResolveLogDirectory( config );
+			bool dirChanged = !string.Equals( _cachedLogDir, dir, StringComparison.Ordinal );
+			if( dirChanged ) {
+				Directory.CreateDirectory( dir );
 				InvalidateFileCache();
+				_cachedLogDir = dir;
 			}
+			bool needsPrune = false;
+			if( !_prunedOnStart ) {
+				_prunedOnStart = true;
+				needsPrune = true;
+			}
+
+			int dayKey = DayKey( nowUtc );
+			if( _cachedDayKey != dayKey || _cachedBasePath is null ) {
+				_cachedDayKey = dayKey;
+				_cachedBasePath = Path.Combine( dir, $"hackpdm-{nowUtc:yyyyMMdd}.log" );
+				FileInfo info = new( _cachedBasePath );
+				_cachedFileBytes = info.Exists ? info.Length : 0;
+				if( !info.Exists )
+					needsPrune = true;
+			}
+
+			if( _cachedFileBytes >= config.MaxFileBytes && TryRotateLogFile( dir, _cachedBasePath ) ) {
+				_cachedFileBytes = 0;
+				needsPrune = true;
+			}
+
+			File.AppendAllText( _cachedBasePath, payload, Encoding.UTF8 );
+			_cachedFileBytes += payloadBytes;
+
+			if( needsPrune )
+				PruneOldLogs( dir, config.MaxRetainedFiles );
+		} catch {
+			InvalidateFileCache();
 		}
 	}
 
@@ -519,22 +570,22 @@ public static class HackLogger
 
 	private static int DayKey( DateTimeOffset ts ) => ( ts.Year * 10000 ) + ( ts.Month * 100 ) + ts.Day;
 
-	private static void PruneOldLogs( string dir )
+	private static void PruneOldLogs( string dir, int maxRetainedFiles )
 		=> PruneFiles( new DirectoryInfo( dir )
 			.GetFiles( "hackpdm-*.log" )
 			.OrderByDescending( static f => f.LastWriteTimeUtc )
 			.ThenByDescending( static f => ParseLogSortKey( f.Name ) )
-			.ThenByDescending( static f => f.Name, StringComparer.Ordinal ) );
+			.ThenByDescending( static f => f.Name, StringComparer.Ordinal ), maxRetainedFiles );
 
-	private static void PruneCrashDumps( string dir )
+	private static void PruneCrashDumps( string dir, int maxRetainedFiles )
 		=> PruneFiles( new DirectoryInfo( dir )
 			.GetFiles( "crash-*.log" )
 			.OrderByDescending( static f => f.LastWriteTimeUtc )
-			.ThenByDescending( static f => f.Name, StringComparer.Ordinal ) );
+			.ThenByDescending( static f => f.Name, StringComparer.Ordinal ), maxRetainedFiles );
 
-	private static void PruneFiles( IEnumerable<FileInfo> orderedFiles )
+	private static void PruneFiles( IEnumerable<FileInfo> orderedFiles, int maxRetainedFiles )
 	{
-		foreach( FileInfo file in orderedFiles.Skip( _maxRetainedFiles ) )
+		foreach( FileInfo file in orderedFiles.Skip( maxRetainedFiles ) )
 			AtomicFileStore.TryDelete( file.FullName );
 	}
 

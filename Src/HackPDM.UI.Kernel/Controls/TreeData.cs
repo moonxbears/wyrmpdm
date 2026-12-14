@@ -291,8 +291,8 @@ public static class TreeViewExtensions
 
 internal static class DirectoryTreeBuilder
 {
-	private const int DefaultSliceBudgetMs = 4;
-	private const int SliceCheckBatch = 8;
+	private const int DefaultSliceBudgetMs = 12;
+	private const int SliceCheckBatch = 64;
 
 	public static async Task BuildSlicedAsync(
 		TreeView tree,
@@ -310,7 +310,8 @@ internal static class DirectoryTreeBuilder
 		if( plan.Children.Count > 0 ) {
 			Stack<(TreePlanNode Plan, TreeViewNode UiNode)> stack = new();
 			stack.Push( (plan, rootNode) );
-			Stopwatch sw = Stopwatch.StartNew();
+			TimeSpan budget = TimeSpan.FromMilliseconds( Math.Max( sliceBudgetMs, DefaultSliceBudgetMs ) );
+			long sliceStart = Stopwatch.GetTimestamp();
 			int opsInSlice = 0;
 
 			while( stack.Count > 0 ) {
@@ -331,11 +332,11 @@ internal static class DirectoryTreeBuilder
 
 					if( ++opsInSlice >= SliceCheckBatch ) {
 						opsInSlice = 0;
-						if( sw.ElapsedMilliseconds >= sliceBudgetMs ) {
+						if( Stopwatch.GetElapsedTime( sliceStart ) >= budget ) {
 							if( !await UiDispatcher.TryYieldSliceAsync( token ) ) {
 								return;
 							}
-							sw.Restart();
+							sliceStart = Stopwatch.GetTimestamp();
 						}
 					}
 				}
@@ -360,7 +361,7 @@ internal static class DirectoryTreeBuilder
 		data.ParentTree = tree;
 		data.Name = plan.Name;
 		data.DirectoryId = plan.DirectoryId;
-		data.Origin = ( FolderOriginKind )plan.Origin;
+		data.Origin = plan.Origin;
 		data.ApplyPrecomputedBranchState( plan.IsLastSibling, plan.AncestorContinuations, plan.SiblingIndex, plan.FullPath );
 		return node;
 	}

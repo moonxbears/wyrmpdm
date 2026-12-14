@@ -255,7 +255,7 @@ public static class VersionFileService
 		return outcome.Failed;
 	}
 
-	internal static Task<VersionBatchDownloadOutcome> DownloadAllDetailedAsync(
+	internal static async Task<VersionBatchDownloadOutcome> DownloadAllDetailedAsync(
 		IEnumerable<HpVersion> versions,
 		bool overwriteLocalModified = false,
 		FileConflictResolution conflictResolution = FileConflictResolution.Skip,
@@ -266,133 +266,131 @@ public static class VersionFileService
 		Action<long>? onBytesDownloaded = null,
 		Action<StatusMessage, string>? log = null )
 	{
+		token.ThrowIfCancellationRequested();
 		HpVersion[] versionList = versions as HpVersion[] ?? [ .. versions ];
 		if( versionList.Length == 0 )
-			return Task.FromResult( new VersionBatchDownloadOutcome( 0, 0, 0, 0, [], [] ) );
+			return new VersionBatchDownloadOutcome( 0, 0, 0, 0, [], [] );
 
-		return Task.Run( async () =>
-		{
-			bool allowOverwrite = overwriteLocalModified || conflictResolution == FileConflictResolution.Overwrite;
-			int downloadedCount = 0;
-			int skippedCount = 0;
-			int keptLocalChangesCount = 0;
-			long totalBytesDownloaded = 0;
-			List<PdmItemError> itemErrors = [];
-			Lock outcomeGate = new();
+		bool allowOverwrite = overwriteLocalModified || conflictResolution == FileConflictResolution.Overwrite;
+		int downloadedCount = 0;
+		int skippedCount = 0;
+		int keptLocalChangesCount = 0;
+		long totalBytesDownloaded = 0;
+		List<PdmItemError> itemErrors = [];
+		Lock outcomeGate = new();
 
-			VersionFilterResult filtered = await FilterVersionsForDownloadAsync(
-				versionList, strictLatest: false,
-				onSkip: ( reason, v, localPath ) =>
+		VersionFilterResult filtered = await FilterVersionsForDownloadAsync(
+			versionList, strictLatest: false,
+			onSkip: ( reason, v, localPath ) =>
+			{
+				string itemId = ( v.id ?? 0 ).ToString( CultureInfo.InvariantCulture );
+				switch( reason )
 				{
-					string itemId = ( v.id ?? 0 ).ToString( CultureInfo.InvariantCulture );
-					switch( reason )
-					{
-						case VersionSkipReason.UpToDate:
+					case VersionSkipReason.UpToDate:
+						Interlocked.Increment( ref skippedCount );
+						if( v.id is int id and > 0 )
+							onVersionCompleted?.Invoke( id, 0 );
+						onProgress?.Invoke( 0, 1 );
+						break;
+					case VersionSkipReason.LocalModified:
+						if( conflictResolution == FileConflictResolution.Fail )
+						{
+							lock( outcomeGate )
+							{
+								itemErrors.Add( new PdmItemError(
+									itemId, PdmErrorCode.Conflict,
+									$"Local file '{localPath}' has uncommitted modifications.", DisplayPath( v ) ) );
+							}
+							onProgress?.Invoke( 1, 0 );
+						}
+						else
+						{
 							Interlocked.Increment( ref skippedCount );
-							if( v.id is int id and > 0 )
-								onVersionCompleted?.Invoke( id, 0 );
+							Interlocked.Increment( ref keptLocalChangesCount );
+							HackLogger.Warn( nameof( VersionFileService ),
+								$"Kept local changes to '{localPath}' instead of overwriting with historical version {v.id}." );
+							log?.Invoke( StatusMessage.WARNING,
+								$"Kept local changes to {localPath} instead of overwriting with version {v.id}." );
 							onProgress?.Invoke( 0, 1 );
-							break;
-						case VersionSkipReason.LocalModified:
-							if( conflictResolution == FileConflictResolution.Fail )
-							{
-								lock( outcomeGate )
-								{
-									itemErrors.Add( new PdmItemError(
-										itemId, PdmErrorCode.Conflict,
-										$"Local file '{localPath}' has uncommitted modifications.", DisplayPath( v ) ) );
-								}
-								onProgress?.Invoke( 1, 0 );
-							}
-							else
-							{
-								Interlocked.Increment( ref skippedCount );
-								Interlocked.Increment( ref keptLocalChangesCount );
-								HackLogger.Warn( nameof( VersionFileService ),
-									$"Kept local changes to '{localPath}' instead of overwriting with historical version {v.id}." );
-								log?.Invoke( StatusMessage.WARNING,
-									$"Kept local changes to {localPath} instead of overwriting with version {v.id}." );
-								onProgress?.Invoke( 0, 1 );
-							}
-							break;
-						case VersionSkipReason.BadPath:
-							lock( outcomeGate )
-							{
-								itemErrors.Add( new PdmItemError(
-									itemId, PdmErrorCode.InvalidInput,
-									"Invalid or unsafe local target path.", DisplayPath( v ) ) );
-							}
-							onProgress?.Invoke( 1, 0 );
-							break;
-						case VersionSkipReason.UnreadableLocal:
-							lock( outcomeGate )
-							{
-								itemErrors.Add( new PdmItemError(
-									itemId, PdmErrorCode.IoError,
-									$"Could not read local file '{localPath}' for conflict verification.", DisplayPath( v ) ) );
-							}
-							onProgress?.Invoke( 1, 0 );
-							break;
-						case VersionSkipReason.ConflictRpcFailed:
-							lock( outcomeGate )
-							{
-								itemErrors.Add( new PdmItemError(
-									itemId, PdmErrorCode.UpstreamError,
-									"Could not verify vault version history for modified local file.", DisplayPath( v ) ) );
-							}
-							onProgress?.Invoke( 1, 0 );
-							break;
-						default:
-							onProgress?.Invoke( 1, 0 );
-							break;
-					}
-				}, token, pause, log, overwriteLocalModified: allowOverwrite ).ConfigureAwait( false );
-
-			List<HpVersion> failed = filtered.Failed;
-			if( conflictResolution == FileConflictResolution.Fail && filtered.SkippedLocalModified.Count > 0 )
-			{
-				failed.AddRange( filtered.SkippedLocalModified );
-				return new VersionBatchDownloadOutcome(
-					0, Volatile.Read( ref skippedCount ), 0, 0, failed, itemErrors );
-			}
-
-			if( filtered.Ready.Count > 0 )
-			{
-				int maxBatch = ClampedBatchSize();
-				int maxConcurrency = Math.Clamp(
-					OdooDefaults.Instance?.Lookups.ConcurrencySize ?? OdooLookupCache.DefaultConcurrency, 1, 4 );
-				await DownloadAdaptiveCoreAsync(
-					filtered.Ready, token,
-					onSucceeded: ( ver, bytes ) =>
-					{
-						Interlocked.Increment( ref downloadedCount );
-						if( bytes > 0 )
-							Interlocked.Add( ref totalBytesDownloaded, bytes );
-						if( ver.id is int id and > 0 )
-							onVersionCompleted?.Invoke( id, bytes );
-					},
-					onFailed: ( ver, reason ) =>
-					{
+						}
+						break;
+					case VersionSkipReason.BadPath:
 						lock( outcomeGate )
 						{
-							failed.Add( ver );
 							itemErrors.Add( new PdmItemError(
-								( ver.id ?? 0 ).ToString( CultureInfo.InvariantCulture ),
-								PdmErrorCode.UpstreamError, reason, DisplayPath( ver ) ) );
+								itemId, PdmErrorCode.InvalidInput,
+								"Invalid or unsafe local target path.", DisplayPath( v ) ) );
 						}
-					},
-					maxBatch, maxConcurrency, ContentTransfer.MaxAttempts,
-					log, onProgress, onBytesDownloaded, controller: null, pause ).ConfigureAwait( false );
-			}
+						onProgress?.Invoke( 1, 0 );
+						break;
+					case VersionSkipReason.UnreadableLocal:
+						lock( outcomeGate )
+						{
+							itemErrors.Add( new PdmItemError(
+								itemId, PdmErrorCode.IoError,
+								$"Could not read local file '{localPath}' for conflict verification.", DisplayPath( v ) ) );
+						}
+						onProgress?.Invoke( 1, 0 );
+						break;
+					case VersionSkipReason.ConflictRpcFailed:
+						lock( outcomeGate )
+						{
+							itemErrors.Add( new PdmItemError(
+								itemId, PdmErrorCode.UpstreamError,
+								"Could not verify vault version history for modified local file.", DisplayPath( v ) ) );
+						}
+						onProgress?.Invoke( 1, 0 );
+						break;
+					default:
+						onProgress?.Invoke( 1, 0 );
+						break;
+				}
+			}, token, pause, log, overwriteLocalModified: allowOverwrite ).ConfigureAwait( false );
 
+		List<HpVersion> failed = filtered.Failed;
+		if( conflictResolution == FileConflictResolution.Fail && filtered.SkippedLocalModified.Count > 0 )
+		{
+			failed.AddRange( filtered.SkippedLocalModified );
 			return new VersionBatchDownloadOutcome(
-				Volatile.Read( ref downloadedCount ),
-				Volatile.Read( ref skippedCount ),
-				Volatile.Read( ref keptLocalChangesCount ),
-				Volatile.Read( ref totalBytesDownloaded ),
-				failed,
-				itemErrors );
-		}, token );
+				0, Volatile.Read( ref skippedCount ), 0, 0, failed, itemErrors );
+		}
+
+		if( filtered.Ready.Count > 0 )
+		{
+			int maxBatch = ClampedBatchSize();
+			int maxConcurrency = Math.Clamp(
+				OdooDefaults.Instance?.Lookups.ConcurrencySize ?? OdooLookupCache.DefaultConcurrency, 1, 4 );
+			await DownloadAdaptiveCoreAsync(
+				filtered.Ready, token,
+				onSucceeded: ( ver, bytes ) =>
+				{
+					Interlocked.Increment( ref downloadedCount );
+					if( bytes > 0 )
+						Interlocked.Add( ref totalBytesDownloaded, bytes );
+					if( ver.id is int id and > 0 )
+						onVersionCompleted?.Invoke( id, bytes );
+				},
+				onFailed: ( ver, reason ) =>
+				{
+					lock( outcomeGate )
+					{
+						failed.Add( ver );
+						itemErrors.Add( new PdmItemError(
+							( ver.id ?? 0 ).ToString( CultureInfo.InvariantCulture ),
+							PdmErrorCode.UpstreamError, reason, DisplayPath( ver ) ) );
+					}
+				},
+				maxBatch, maxConcurrency, ContentTransfer.MaxAttempts,
+				log, onProgress, onBytesDownloaded, controller: null, pause ).ConfigureAwait( false );
+		}
+
+		return new VersionBatchDownloadOutcome(
+			Volatile.Read( ref downloadedCount ),
+			Volatile.Read( ref skippedCount ),
+			Volatile.Read( ref keptLocalChangesCount ),
+			Volatile.Read( ref totalBytesDownloaded ),
+			failed,
+			itemErrors );
 	}
 
 	public static HackFile ToHackFile( this HpVersion version, bool contentsInFile = false )
@@ -505,8 +503,6 @@ public static class VersionFileService
 				?? ( strictLatest ? null : PwaPaths.ToServerName( localPath ) );
 			return new( FilterSlotKind.Conflict, localPath, serverPath, localChecksum );
 		}
-		if( strictLatest )
-			return new( FilterSlotKind.Ready );
 		onSkip( VersionSkipReason.UnreadableLocal, version, localPath );
 		return new( FilterSlotKind.Failed );
 	}
@@ -777,38 +773,47 @@ public static class VersionFileService
 			ctx.Log?.Invoke( StatusMessage.INFO,
 				$"Memory pressure detected; throttling concurrent downloads from {maxConcurrency} to {effectiveConcurrency}." );
 
-		long lastLogTick = 0;
+		long[] lastLogTick = [ 0 ];
 		using SemaphoreSlim highMemoryGate = new( 1, 1 );
 		int workerCount = Math.Min( effectiveConcurrency, remoteVersions.Count );
-		Task[] workers = [ .. Enumerable.Range( 0, workerCount ).Select( _ => Task.Run( async () =>
-		{
-			while( true )
-			{
-				await OperationPauseController.WaitIfPausedAsync( ctx.Pause, ctx.Token ).ConfigureAwait( false );
-				if( !queue.TryDequeue( ctx.Controller, out List<HpVersion> batch, out bool isLarge ) )
-					break;
-				ctx.Token.ThrowIfCancellationRequested();
-
-				bool serialized = TransferThrottle.IsMemoryPressureHigh();
-				if( serialized )
-					await highMemoryGate.WaitAsync( ctx.Token ).ConfigureAwait( false );
-				try
-				{
-					LogBatchIfDue( batch, remoteVersions.Count, ref lastLogTick, ctx.Log );
-					if( isLarge )
-						await DownloadLargeItemAsync( batch[ 0 ], ctx ).ConfigureAwait( false );
-					else
-						await DownloadInlineBatchAsync( batch, ctx ).ConfigureAwait( false );
-				}
-				finally
-				{
-					if( serialized )
-						highMemoryGate.Release();
-				}
-			}
-		}, ctx.Token ) ) ];
+		Task[] workers = [ .. Enumerable.Range( 0, workerCount )
+			.Select( _ => RunRemoteDownloadWorkerAsync( queue, remoteVersions.Count, highMemoryGate, lastLogTick, ctx ) ) ];
 
 		await Task.WhenAll( workers ).ConfigureAwait( false );
+	}
+
+	private static async Task RunRemoteDownloadWorkerAsync(
+		InterleavedDownloadQueue queue,
+		int totalVersions,
+		SemaphoreSlim highMemoryGate,
+		long[] lastLogTick,
+		BatchTransferContext ctx )
+	{
+		while( true )
+		{
+			ctx.Token.ThrowIfCancellationRequested();
+			await OperationPauseController.WaitIfPausedAsync( ctx.Pause, ctx.Token ).ConfigureAwait( false );
+			if( !queue.TryDequeue( ctx.Controller, out List<HpVersion> batch, out bool isLarge ) )
+				break;
+			ctx.Token.ThrowIfCancellationRequested();
+
+			bool serialized = TransferThrottle.IsMemoryPressureHigh();
+			if( serialized )
+				await highMemoryGate.WaitAsync( ctx.Token ).ConfigureAwait( false );
+			try
+			{
+				LogBatchIfDue( batch, totalVersions, ref lastLogTick[ 0 ], ctx.Log );
+				if( isLarge )
+					await DownloadLargeItemAsync( batch[ 0 ], ctx ).ConfigureAwait( false );
+				else
+					await DownloadInlineBatchAsync( batch, ctx ).ConfigureAwait( false );
+			}
+			finally
+			{
+				if( serialized )
+					highMemoryGate.Release();
+			}
+		}
 	}
 
 	private static void LogBatchIfDue(
@@ -961,8 +966,16 @@ public static class VersionFileService
 		HpVersion version, string? targetDir, string? allowedRoot, CancellationToken token,
 		Action<long>? onBytes, TransferThrottle? controller, OperationPauseController? pause )
 	{
+		string? resolvedTargetDir = targetDir ?? version.LocalDirectory();
+		string? stagingDir = resolvedTargetDir is { Length: > 0 }
+			&& ( allowedRoot is not null
+				? PwaPaths.IsInsideDirectory( resolvedTargetDir, allowedRoot, allowRoot: true )
+				: ResolveAllowedDownloadRoot( resolvedTargetDir ) is not null )
+			? resolvedTargetDir
+			: null;
+
 		Result<string> temp = await ContentTransfer.DownloadToTempFileAsync(
-			version, token, onBytes, controller, pause ).ConfigureAwait( false );
+			version, stagingDir, token, onBytes, controller, pause ).ConfigureAwait( false );
 		if( !temp.Ok || string.IsNullOrEmpty( temp.Value ) )
 			return temp.Error ?? "download failed";
 

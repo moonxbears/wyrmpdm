@@ -5,6 +5,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
 
+using CommunityToolkit.Mvvm.Input;
+
 using HackPDM.Controls;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
@@ -513,11 +515,13 @@ internal static class FileManagerKernelDefaults
 			CmdGroupBy,
 			"Group By Field",
 			p => runtime.ResolveController( p )?.ActiveViewModel is not null,
-			( p, _ ) => {
-				if( p is string field && runtime.ResolveController( p )?.ActiveViewModel is { } vm ) {
-					if( vm.GroupByCommand.CanExecute( field ) ) {
-						vm.GroupByCommand.Execute( field );
+			( p, ct ) => {
+				ct.ThrowIfCancellationRequested();
+				if( p is string field && runtime.ResolveController( p )?.ActiveViewModel is { } vm && vm.GroupByCommand.CanExecute( field ) ) {
+					if( vm.GroupByCommand is IAsyncRelayCommand asyncCmd ) {
+						return asyncCmd.ExecuteAsync( field );
 					}
+					vm.GroupByCommand.Execute( field );
 				}
 				return Task.CompletedTask;
 			} ) );
@@ -1571,14 +1575,18 @@ internal static class FileManagerKernelDefaults
 			commandId,
 			title,
 			CanExecute: p => runtime.ResolveController( p )?.ActiveViewModel is { } vm && selectCommand( vm ).CanExecute( null ),
-			ExecuteAsync: ( p, _ ) => {
+			ExecuteAsync: async ( p, ct ) => {
+				ct.ThrowIfCancellationRequested();
 				if( runtime.ResolveController( p )?.ActiveViewModel is { } vm ) {
 					ICommand cmd = selectCommand( vm );
 					if( cmd.CanExecute( null ) ) {
-						cmd.Execute( null );
+						if( cmd is IAsyncRelayCommand asyncCmd ) {
+							await asyncCmd.ExecuteAsync( null );
+						} else {
+							cmd.Execute( null );
+						}
 					}
 				}
-				return Task.CompletedTask;
 			} ) );
 	}
 

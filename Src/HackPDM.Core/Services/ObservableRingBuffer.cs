@@ -18,7 +18,10 @@ public sealed class ObservableRingBuffer<T>
 	private static readonly NotifyCollectionChangedEventArgs ResetChangedArgs =
 		new( NotifyCollectionChangedAction.Reset );
 
-	private readonly object _gate = new();
+	private readonly record struct AddOutcome( bool Evicted, bool CountIncreased, T? Removed, int RemovedIndex, int AddedIndex, T AddedItem );
+
+	private readonly Lock _gate = new();
+	private readonly object _syncRoot = new();
 	private T[] _buffer = [];
 	private int _head;
 	private int _count;
@@ -28,8 +31,8 @@ public sealed class ObservableRingBuffer<T>
 	{
 		get
 		{
-			lock( _gate )
-				return _capacity;
+			lock( this._gate )
+				return this._capacity;
 		}
 	}
 
@@ -37,8 +40,8 @@ public sealed class ObservableRingBuffer<T>
 	{
 		get
 		{
-			lock( _gate )
-				return _count;
+			lock( this._gate )
+				return this._count;
 		}
 	}
 
@@ -46,7 +49,7 @@ public sealed class ObservableRingBuffer<T>
 	public bool IsReadOnly => false;
 	bool IList.IsFixedSize => false;
 	bool ICollection.IsSynchronized => true;
-	object ICollection.SyncRoot => _gate;
+	object ICollection.SyncRoot => this._syncRoot;
 
 	public event NotifyCollectionChangedEventHandler? CollectionChanged;
 	public event PropertyChangedEventHandler? PropertyChanged;
@@ -63,152 +66,223 @@ public sealed class ObservableRingBuffer<T>
 	{
 		get
 		{
-			lock( _gate )
+			lock( this._gate )
 			{
-				ValidateIndex( index );
-				return _buffer[ PhysicalIndex( index ) ]!;
+				this.ValidateIndex( index );
+				return this._buffer[ this.PhysicalIndex( index ) ]!;
 			}
 		}
 		set
 		{
-			lock( _gate )
+			T oldItem;
+			lock( this._gate )
 			{
-				ValidateIndex( index );
-				int physical = PhysicalIndex( index );
-				T oldItem = _buffer[ physical ];
-				_buffer[ physical ] = value;
-				PropertyChanged?.Invoke( this, IndexerChangedArgs );
-				CollectionChanged?.Invoke(
-					this, new NotifyCollectionChangedEventArgs( NotifyCollectionChangedAction.Replace, value, oldItem, index ) );
+				this.ValidateIndex( index );
+				int physical = this.PhysicalIndex( index );
+				oldItem = this._buffer[ physical ];
+				this._buffer[ physical ] = value;
 			}
+			this.PropertyChanged?.Invoke( this, IndexerChangedArgs );
+			this.CollectionChanged?.Invoke(
+				this, new NotifyCollectionChangedEventArgs( NotifyCollectionChangedAction.Replace, value, oldItem, index ) );
 		}
 	}
 
-	public void Add( T item )
+	public void Add( T item ) => _ = this.AddCore( item );
+
+	private int AddCore( T item )
 	{
-		lock( _gate )
+		T? removed = default;
+		int removedIndex = -1;
+		bool evicted = false;
+		AddOutcome directOutcome = default;
+		bool insertedDirectly = false;
+
+		lock( this._gate )
 		{
-			bool evicted = _count >= _capacity;
-			if( !evicted )
+			if( this._count < this._capacity )
 			{
-				EnsureBufferFor( _count + 1 );
+				this.EnsureBufferFor( this._count + 1 );
+				int addedIndex = this.WriteUncheckedLocked( item );
+				directOutcome = new AddOutcome( false, true, default, -1, addedIndex, item );
+				insertedDirectly = true;
 			}
 			else
 			{
-				int removedIndex = NewestFirst ? _count - 1 : 0;
-				int slot = NewestFirst ? StepBack( _head, _buffer.Length ) : _head;
-				T removed = _buffer[ slot ];
-				_buffer[ slot ] = default!;
-				if( !NewestFirst )
-					_head = StepForward( _head, _buffer.Length );
-				_count--;
-				CollectionChanged?.Invoke(
-					this, new NotifyCollectionChangedEventArgs( NotifyCollectionChangedAction.Remove, removed, removedIndex ) );
+				evicted = true;
+				removedIndex = this.NewestFirst ? this._count - 1 : 0;
+				int slot = this.NewestFirst ? StepBack( this._head, this._buffer.Length ) : this._head;
+				removed = this._buffer[ slot ];
+				this._buffer[ slot ] = default!;
+				if( !this.NewestFirst )
+					this._head = StepForward( this._head, this._buffer.Length );
+				this._count--;
 			}
+		}
 
-			int addedIndex = WriteUncheckedLocked( item );
-			if( !evicted )
-				PropertyChanged?.Invoke( this, CountChangedArgs );
-			PropertyChanged?.Invoke( this, IndexerChangedArgs );
-			CollectionChanged?.Invoke(
-				this, new NotifyCollectionChangedEventArgs( NotifyCollectionChangedAction.Add, item, addedIndex ) );
+		if( insertedDirectly )
+		{
+			this.RaiseAddNotifications( directOutcome );
+			return directOutcome.AddedIndex;
+		}
+
+		if( evicted )
+		{
+			this.CollectionChanged?.Invoke(
+				this, new NotifyCollectionChangedEventArgs( NotifyCollectionChangedAction.Remove, removed, removedIndex ) );
+		}
+
+		AddOutcome postOutcome = this.InsertAfterEviction( item );
+		this.RaiseAddNotifications( postOutcome );
+		return postOutcome.AddedIndex;
+	}
+
+	private AddOutcome InsertAfterEviction( T item )
+	{
+		while( true )
+		{
+			T? extraRemoved = default;
+			int extraRemovedIndex = -1;
+			bool needExtraEviction = false;
+			lock( this._gate )
+			{
+				if( this._count < this._capacity )
+				{
+					this.EnsureBufferFor( this._count + 1 );
+					int addedIndex = this.WriteUncheckedLocked( item );
+					return new AddOutcome( false, false, default, -1, addedIndex, item );
+				}
+				needExtraEviction = true;
+				extraRemovedIndex = this.NewestFirst ? this._count - 1 : 0;
+				int slot = this.NewestFirst ? StepBack( this._head, this._buffer.Length ) : this._head;
+				extraRemoved = this._buffer[ slot ];
+				this._buffer[ slot ] = default!;
+				if( !this.NewestFirst )
+					this._head = StepForward( this._head, this._buffer.Length );
+				this._count--;
+			}
+			if( needExtraEviction )
+			{
+				this.CollectionChanged?.Invoke(
+					this, new NotifyCollectionChangedEventArgs( NotifyCollectionChangedAction.Remove, extraRemoved, extraRemovedIndex ) );
+			}
 		}
 	}
 
 	public void AddRange( IReadOnlyList<T> items )
 	{
 		ArgumentNullException.ThrowIfNull( items );
-		lock( _gate )
+		int batchCount;
+		int capacity;
+		lock( this._gate )
 		{
-			int batchCount = items.Count;
+			batchCount = items.Count;
+			capacity = this._capacity;
 			if( batchCount == 0 )
 				return;
-			if( batchCount <= IncrementalBatchLimit && batchCount < _capacity )
-			{
-				if( _count < _capacity )
-					EnsureBufferFor( Math.Min( _count + batchCount, _capacity ) );
-				for( int i = 0; i < batchCount; i++ )
-					Add( items[ i ] );
-				return;
-			}
+		}
 
-			if( batchCount >= _capacity )
+		if( batchCount <= IncrementalBatchLimit && batchCount < capacity )
+		{
+			for( int i = 0; i < batchCount; i++ )
+				this.Add( items[ i ] );
+			return;
+		}
+
+		bool reset = false;
+		lock( this._gate )
+		{
+			batchCount = items.Count;
+			if( batchCount == 0 )
+				return;
+			if( batchCount >= this._capacity )
 			{
-				EnsureBufferFor( _capacity );
-				int start = batchCount - _capacity;
-				for( int i = 0; i < _capacity; i++ )
-					_buffer[ i ] = items[ NewestFirst ? batchCount - 1 - i : start + i ];
-				_head = 0;
-				_count = _capacity;
+				this.EnsureBufferFor( this._capacity );
+				int start = batchCount - this._capacity;
+				for( int i = 0; i < this._capacity; i++ )
+					this._buffer[ i ] = items[ this.NewestFirst ? batchCount - 1 - i : start + i ];
+				this._head = 0;
+				this._count = this._capacity;
 			}
 			else
 			{
-				EnsureBufferFor( Math.Min( _count + batchCount, _capacity ) );
-				int len = _buffer.Length;
+				this.EnsureBufferFor( Math.Min( this._count + batchCount, this._capacity ) );
+				int len = this._buffer.Length;
 				for( int i = 0; i < batchCount; i++ )
 				{
-					if( _count < _capacity )
-						WriteUncheckedLocked( items[ i ] );
-					else if( NewestFirst )
+					if( this._count < this._capacity )
+						this.WriteUncheckedLocked( items[ i ] );
+					else if( this.NewestFirst )
 					{
-						_head = StepBack( _head, len );
-						_buffer[ _head ] = items[ i ];
+						this._head = StepBack( this._head, len );
+						this._buffer[ this._head ] = items[ i ];
 					}
 					else
 					{
-						_buffer[ _head ] = items[ i ];
-						_head = StepForward( _head, len );
+						this._buffer[ this._head ] = items[ i ];
+						this._head = StepForward( this._head, len );
 					}
 				}
 			}
-			NotifyReset();
+			reset = true;
 		}
+
+		if( reset )
+			this.NotifyReset();
 	}
 
 	public void Clear()
 	{
-		lock( _gate )
+		bool cleared = false;
+		lock( this._gate )
 		{
-			if( _count == 0 )
+			if( this._count == 0 )
 				return;
-			if( _buffer.Length > ShrinkClearThreshold )
-				_buffer = [];
+			if( this._buffer.Length > ShrinkClearThreshold )
+				this._buffer = [];
 			else
-				Array.Clear( _buffer, 0, _buffer.Length );
-			_head = 0;
-			_count = 0;
-			NotifyReset();
+				Array.Clear( this._buffer, 0, this._buffer.Length );
+			this._head = 0;
+			this._count = 0;
+			cleared = true;
 		}
+		if( cleared )
+			this.NotifyReset();
 	}
 
 	public void Resize( int newCapacity )
 	{
 		if( newCapacity <= 0 )
 			throw new ArgumentOutOfRangeException( nameof( newCapacity ), "Capacity must be greater than zero." );
-		lock( _gate )
+		bool capacityChanged = false;
+		bool countChanged = false;
+		lock( this._gate )
 		{
-			if( newCapacity == _capacity )
+			if( newCapacity == this._capacity )
 				return;
-			int previousCount = _count;
-			if( _count == 0 )
+			int previousCount = this._count;
+			if( this._count == 0 )
 			{
-				if( _buffer.Length > newCapacity )
-					_buffer = [];
+				if( this._buffer.Length > newCapacity )
+					this._buffer = [];
 			}
-			else if( _count > newCapacity || _buffer.Length > newCapacity )
+			else if( this._count > newCapacity || this._buffer.Length > newCapacity )
 			{
-				int keep = Math.Min( _count, newCapacity );
+				int keep = Math.Min( this._count, newCapacity );
 				T[] next = new T[ newCapacity ];
-				CopyToCore( next, 0, NewestFirst ? 0 : _count - keep, keep );
-				_buffer = next;
-				_head = 0;
-				_count = keep;
+				this.CopyToCore( next, 0, this.NewestFirst ? 0 : this._count - keep, keep );
+				this._buffer = next;
+				this._head = 0;
+				this._count = keep;
 			}
-			_capacity = newCapacity;
-			PropertyChanged?.Invoke( this, CapacityChangedArgs );
-			if( _count != previousCount )
-				NotifyReset();
+			this._capacity = newCapacity;
+			capacityChanged = true;
+			countChanged = this._count != previousCount;
 		}
+		if( capacityChanged )
+			this.PropertyChanged?.Invoke( this, CapacityChangedArgs );
+		if( countChanged )
+			this.NotifyReset();
 	}
 
 	public IEnumerator<T> GetEnumerator()
@@ -266,14 +340,7 @@ public sealed class ObservableRingBuffer<T>
 		set => this[ index ] = (T)value!;
 	}
 
-	int IList.Add( object? value )
-	{
-		lock( _gate )
-		{
-			Add( (T)value! );
-			return NewestFirst ? 0 : _count - 1;
-		}
-	}
+	int IList.Add( object? value ) => this.AddCore( (T)value! );
 
 	bool IList.Contains( object? value ) => value is T item && Contains( item );
 	int IList.IndexOf( object? value ) => value is T item ? IndexOf( item ) : -1;
@@ -363,10 +430,26 @@ public sealed class ObservableRingBuffer<T>
 			throw new ArgumentException( "Destination array is not long enough to copy all items.", nameof( array ) );
 	}
 
+	private void RaiseAddNotifications( AddOutcome outcome )
+	{
+		if( outcome.Evicted )
+		{
+			this.CollectionChanged?.Invoke(
+				this, new NotifyCollectionChangedEventArgs( NotifyCollectionChangedAction.Remove, outcome.Removed, outcome.RemovedIndex ) );
+		}
+		else if( outcome.CountIncreased )
+		{
+			this.PropertyChanged?.Invoke( this, CountChangedArgs );
+		}
+		this.PropertyChanged?.Invoke( this, IndexerChangedArgs );
+		this.CollectionChanged?.Invoke(
+			this, new NotifyCollectionChangedEventArgs( NotifyCollectionChangedAction.Add, outcome.AddedItem, outcome.AddedIndex ) );
+	}
+
 	private void NotifyReset()
 	{
-		PropertyChanged?.Invoke( this, CountChangedArgs );
-		PropertyChanged?.Invoke( this, IndexerChangedArgs );
-		CollectionChanged?.Invoke( this, ResetChangedArgs );
+		this.PropertyChanged?.Invoke( this, CountChangedArgs );
+		this.PropertyChanged?.Invoke( this, IndexerChangedArgs );
+		this.CollectionChanged?.Invoke( this, ResetChangedArgs );
 	}
 }

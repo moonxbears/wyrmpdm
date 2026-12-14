@@ -27,9 +27,10 @@ namespace HackPDM.FileManager;
 
 public sealed partial class HackFileManagerView
 {
-	private const int GroupedInitialSeedCount = 16;
-	private const int GroupedSliceSize = 24;
-	private const int GroupedSliceBudgetMs = 4;
+	private const int GroupedInitialSeedCount = 64;
+	private const int GroupedSliceSize = 128;
+	private const int GroupedSliceBudgetMs = 8;
+	private const int IncrementalGroupToggleLimit = 64;
 	private const int SelectionDetailsDebounceMs = 50;
 
 	private readonly RangeObservableCollection<object> _groupedItems = [];
@@ -54,6 +55,7 @@ public sealed partial class HackFileManagerView
 	private bool _groupedColumnsSubscribed;
 	private int _groupedUserSelectionVersion;
 	private CancellationTokenSource? _groupingCts;
+	private CancellationTokenSource? _selectionDetailsCts;
 	private DispatcherQueueTimer? _selectionDetailsTimer;
 	private EntryRow? _pendingDetailEntry;
 	private bool _hasPendingDetailEntry;
@@ -153,6 +155,7 @@ public sealed partial class HackFileManagerView
 
 	private void DisposeEntryList()
 	{
+		this._pendingHeaderToggle = false;
 		this.DetachColumns();
 		this._groupedSortHeaderScope?.Dispose();
 		this._groupedSortHeaderScope = null;
@@ -171,7 +174,7 @@ public sealed partial class HackFileManagerView
 		this._hasPendingDetailEntry = true;
 		if( this.DispatcherQueue is not { } queue ) {
 			this._hasPendingDetailEntry = false;
-			_ = this.ShowEntryDetailsAndCustomTabsAsync( entry );
+			this.StartSelectionDetailsRefresh( entry );
 			return;
 		}
 		if( this._selectionDetailsTimer is null ) {
@@ -191,19 +194,54 @@ public sealed partial class HackFileManagerView
 		this._hasPendingDetailEntry = false;
 		EntryRow? entry = this._pendingDetailEntry;
 		this._pendingDetailEntry = null;
-		_ = this.ShowEntryDetailsAndCustomTabsAsync( entry );
+		this.StartSelectionDetailsRefresh( entry );
 	}
 
-	private async Task ShowEntryDetailsAndCustomTabsAsync( EntryRow? entry )
+	private void StartSelectionDetailsRefresh( EntryRow? entry )
 	{
-		await this.ViewModel.ShowEntryDetailsAsync( entry );
-		if( this._left || this.VersionTabs is not { } tabs ) {
+		CancellationTokenSource selectionCts = CtsHelper.Replace( ref this._selectionDetailsCts );
+		Task refreshTask = this.ShowEntryDetailsAndCustomTabsAsync( entry, selectionCts );
+		if( refreshTask.IsCompleted ) {
+			if( refreshTask.IsFaulted && refreshTask.Exception is { } ex ) {
+				HackLogger.Warn( "FileManager", $"Entry details refresh failed: {ex.GetBaseException().Message}", ex.GetBaseException() );
+			}
 			return;
 		}
-		if( entry is null ) {
-			tabs.ClearCustomViews();
-		} else {
-			await tabs.RefreshActiveTabAsync( entry, this._leaveCts.Token );
+		_ = refreshTask.ContinueWith(
+			static t => {
+				if( t.Exception is { } ex ) {
+					HackLogger.Warn( "FileManager", $"Entry details refresh failed: {ex.GetBaseException().Message}", ex.GetBaseException() );
+				}
+			},
+			CancellationToken.None,
+			TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+			TaskScheduler.Default );
+	}
+
+	private Task ShowEntryDetailsAndCustomTabsAsync( EntryRow? entry )
+	{
+		CancellationTokenSource selectionCts = CtsHelper.Replace( ref this._selectionDetailsCts );
+		return this.ShowEntryDetailsAndCustomTabsAsync( entry, selectionCts );
+	}
+
+	private async Task ShowEntryDetailsAndCustomTabsAsync( EntryRow? entry, CancellationTokenSource selectionCts )
+	{
+		using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+			selectionCts.Token,
+			this._leaveCts.Token );
+		try {
+			await this.ViewModel.ShowEntryDetailsAsync( entry );
+			if( this._left || linkedCts.IsCancellationRequested || this.VersionTabs is not { } tabs ) {
+				return;
+			}
+			if( entry is null ) {
+				tabs.ClearCustomViews();
+			} else {
+				await tabs.RefreshActiveTabAsync( entry, linkedCts.Token );
+			}
+		} catch( OperationCanceledException ) when( linkedCts.IsCancellationRequested ) {
+		} catch( Exception ex ) {
+			HackLogger.Warn( "FileManager", $"Updating entry details/custom tabs failed: {ex.Message}", ex );
 		}
 	}
 
@@ -211,6 +249,7 @@ public sealed partial class HackFileManagerView
 	{
 		this._hasPendingDetailEntry = false;
 		this._pendingDetailEntry = null;
+		CtsHelper.CancelAndDispose( ref this._selectionDetailsCts );
 		if( this._selectionDetailsTimer is { } timer ) {
 			timer.Stop();
 			timer.Tick -= this.OnSelectionDetailsTimerTick;
@@ -483,7 +522,7 @@ public sealed partial class HackFileManagerView
 		_ = this._realizedGroupedContainers.Add( container );
 		EntryRow? entryRow = args.Item as EntryRow;
 		this.ApplyGroupedRowBackground( container, entryRow, EntryTableView.GetAlternateRowBrush( container ) );
-		if( entryRow is null ) {
+		if( entryRow is null || this._groupedColumnLayout.Count == 0 ) {
 			return;
 		}
 
@@ -497,20 +536,59 @@ public sealed partial class HackFileManagerView
 			this._groupedLayoutVersion,
 			iconTemplate,
 			this._components ) ) {
-			_ = container.DispatcherQueue?.TryEnqueue( () => {
-				if( !this._left ) {
+			_ = container.DispatcherQueue?.TryEnqueue( DispatcherQueuePriority.Low, () => {
+				if( !this._left
+					&& this.GroupedEntryList?.ItemFromContainer( container ) is EntryRow currentRow
+					&& this._groupedColumnLayout.Count > 0 ) {
 					_ = GroupedColumnPresenter.ApplyRow(
 						container,
-						entryRow,
+						currentRow,
 						this._groupedColumnLayout,
 						this._columnsByKey,
 						this._showIconColumn,
 						this._groupedLayoutVersion,
-						iconTemplate,
+						this.ResolveIconCellTemplate(),
 						this._components );
 				}
 			} );
 		}
+	}
+
+	private void GroupedEntryRow_Loaded( object sender, RoutedEventArgs e )
+	{
+		if( this._left || sender is not Grid rowGrid || this.GroupedEntryList is null || this._groupedColumnLayout.Count == 0 ) {
+			return;
+		}
+
+		ListViewItem? container = null;
+		for( DependencyObject? current = VisualTreeHelper.GetParent( rowGrid );
+			current is not null && !ReferenceEquals( current, this.GroupedEntryList );
+			current = VisualTreeHelper.GetParent( current ) ) {
+			if( current is ListViewItem item ) {
+				container = item;
+				break;
+			}
+		}
+		if( container is null ) {
+			return;
+		}
+
+		EntryRow? entryRow = ( this.GroupedEntryList.ItemFromContainer( container ) ?? container.Content ?? rowGrid.DataContext ) as EntryRow;
+		if( entryRow is null ) {
+			return;
+		}
+
+		_ = this._realizedGroupedContainers.Add( container );
+		this.ApplyGroupedRowBackground( container, entryRow, EntryTableView.GetAlternateRowBrush( container ) );
+		GroupedColumnPresenter.ApplyRowGrid(
+			rowGrid,
+			entryRow,
+			this._groupedColumnLayout,
+			this._columnsByKey,
+			this._showIconColumn,
+			this._groupedLayoutVersion,
+			this.ResolveIconCellTemplate(),
+			this._components );
 	}
 
 	private void RefreshGroupedAlternateRows()
@@ -665,6 +743,50 @@ public sealed partial class HackFileManagerView
 		}
 	}
 
+	private void ToggleGroupItems( EntryGroupHeader header, IReadOnlyCollection<EntryRow>? selectionToKeep = null )
+	{
+		if( header.Items.Count == 0 || header.Items.Count > IncrementalGroupToggleLimit ) {
+			this.RefreshGroupedFlatList( selectionToKeep );
+			return;
+		}
+
+		int headerIdx = this._groupedItems.IndexOf( header );
+		if( headerIdx < 0 ) {
+			this.RefreshGroupedFlatList( selectionToKeep );
+			return;
+		}
+
+		HashSet<EntryRow> previousSelection = [ .. ( selectionToKeep ?? this.ViewModel.SelectedEntries ) ];
+		if( header.IsExpanded ) {
+			if( headerIdx + 1 < this._groupedItems.Count && ReferenceEquals( this._groupedItems[ headerIdx + 1 ], header.Items[ 0 ] ) ) {
+				this.RefreshGroupedFlatList( selectionToKeep );
+				return;
+			}
+			this.WithSyncingGroupedSelection( () => {
+				for( int i = 0; i < header.Items.Count; i++ ) {
+					this._groupedItems.Insert( headerIdx + 1 + i, header.Items[ i ] );
+				}
+			} );
+			this.RestoreGroupedSelectionAndDetails( previousSelection );
+			return;
+		}
+
+		int lastIdx = headerIdx + header.Items.Count;
+		if( lastIdx >= this._groupedItems.Count
+			|| !ReferenceEquals( this._groupedItems[ headerIdx + 1 ], header.Items[ 0 ] )
+			|| !ReferenceEquals( this._groupedItems[ lastIdx ], header.Items[ ^1 ] ) ) {
+			this.RefreshGroupedFlatList( selectionToKeep );
+			return;
+		}
+
+		this.WithSyncingGroupedSelection( () => {
+			for( int i = header.Items.Count; i >= 1; i-- ) {
+				this._groupedItems.RemoveAt( headerIdx + i );
+			}
+		} );
+		this.RestoreGroupedSelectionAndDetails( previousSelection );
+	}
+
 	private void RefreshGroupedFlatList( IReadOnlyCollection<EntryRow>? selectionToKeep = null )
 	{
 		HashSet<EntryRow> previousSelection = [ .. ( selectionToKeep ?? this.ViewModel.SelectedEntries ) ];
@@ -733,8 +855,12 @@ public sealed partial class HackFileManagerView
 			}
 		}
 #else
-		for( int i = 0; i < selectedOut.Count; i++ ) {
-			this.GroupedEntryList.SelectedItems.Add( selectedOut[ i ] );
+		if( selectedOut.Count == 1 ) {
+			this.GroupedEntryList.SelectedItem = selectedOut[ 0 ];
+		} else {
+			for( int i = 0; i < selectedOut.Count; i++ ) {
+				this.GroupedEntryList.SelectedItems.Add( selectedOut[ i ] );
+			}
 		}
 #endif
 	}
@@ -852,7 +978,7 @@ public sealed partial class HackFileManagerView
 		}
 	}
 
-	private void HandleEntrySorting( TableViewSortingEventArgs e )
+	private async void HandleEntrySorting( TableViewSortingEventArgs e )
 	{
 		e.Handled = true;
 		if( !e.Column.CanSort ) {
@@ -872,16 +998,31 @@ public sealed partial class HackFileManagerView
 		}
 		bool descending = e.Column.SortDirection is SortDirection.Ascending;
 		e.Column.SortDirection = descending ? SortDirection.Descending : SortDirection.Ascending;
-		_ = this.ViewModel.SortEntriesAsync( field, descending );
+		try {
+			await this.ViewModel.SortEntriesAsync( field, descending );
+			if( !this._left ) {
+				this.RestoreSortArrow();
+			}
+		} catch( OperationCanceledException ) {
+		} catch( Exception ex ) {
+			HackLogger.Warn( "FileManager", $"Sorting entries by '{field}' failed: {ex.Message}", ex );
+		}
 	}
 
-	private void SortByGroupedField( string field )
+	private async void SortByGroupedField( string field )
 	{
 		bool descending = this.ViewModel.EntrySort is (string currentField, bool currentDesc)
 			&& string.Equals( currentField, field, StringComparison.OrdinalIgnoreCase )
 			&& !currentDesc;
-		_ = this.ViewModel.SortEntriesAsync( field, descending );
-		this.RestoreSortArrow();
+		try {
+			await this.ViewModel.SortEntriesAsync( field, descending );
+			if( !this._left ) {
+				this.RestoreSortArrow();
+			}
+		} catch( OperationCanceledException ) {
+		} catch( Exception ex ) {
+			HackLogger.Warn( "FileManager", $"Grouped sorting by '{field}' failed: {ex.Message}", ex );
+		}
 	}
 
 	private void RestoreSortArrow()
@@ -906,7 +1047,6 @@ public sealed partial class HackFileManagerView
 		}
 
 		List<EntryRow> keptSelection = [ .. this.ViewModel.SelectedEntries ];
-		this._pendingHeaderToggle = true;
 		void ApplyToggle()
 		{
 			this._pendingHeaderToggle = false;
@@ -914,11 +1054,14 @@ public sealed partial class HackFileManagerView
 				return;
 			}
 			this.SetGroupKeyState( header, !header.IsExpanded );
-			this.RefreshGroupedFlatList( keptSelection );
+			this.ToggleGroupItems( header, keptSelection );
 		}
 
 		if( this.DispatcherQueue is { } queue ) {
-			_ = queue.TryEnqueue( ApplyToggle );
+			this._pendingHeaderToggle = true;
+			if( !queue.TryEnqueue( ApplyToggle ) ) {
+				this._pendingHeaderToggle = false;
+			}
 		} else {
 			ApplyToggle();
 		}

@@ -37,7 +37,13 @@ public static class ContentTransfer
 		string? precomputedSha1 = null, OperationPauseController? pause = null )
 	{
 		try {
-			FileStream stream = new( path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, useAsync: true );
+			FileStream stream = new(
+				path,
+				FileMode.Open,
+				FileAccess.Read,
+				FileShare.Read,
+				bufferSize: 1 << 16,
+				options: FileOptions.Asynchronous );
 			await using( stream.ConfigureAwait( false ) )
 				return await UploadAsync( stream, token, onBytes, precomputedSha1, pause ).ConfigureAwait( false );
 		} catch( Exception e ) when( e is IOException or UnauthorizedAccessException ) {
@@ -144,18 +150,36 @@ public static class ContentTransfer
 		return error is null ? Result<byte[]>.Success( memory.ToByteArrayZeroCopy() ) : Result<byte[]>.Fail( error );
 	}
 
-	public static async Task<Result<string>> DownloadToTempFileAsync(
+	public static Task<Result<string>> DownloadToTempFileAsync(
 		HpVersion version, CancellationToken token = default, Action<long>? onBytes = null,
 		TransferThrottle? controller = null, OperationPauseController? pause = null )
+		=> DownloadToTempFileAsync( version, stagingDirectory: null, token, onBytes, controller, pause );
+
+	public static async Task<Result<string>> DownloadToTempFileAsync(
+		HpVersion version, string? stagingDirectory, CancellationToken token = default, Action<long>? onBytes = null,
+		TransferThrottle? controller = null, OperationPauseController? pause = null )
 	{
-		string temp = Path.Combine( Path.GetTempPath(), $"hackpdm-{Guid.NewGuid():N}.part" );
+		ArgumentNullException.ThrowIfNull( version );
+		string tempDir = !string.IsNullOrWhiteSpace( stagingDirectory )
+			? stagingDirectory
+			: Path.GetTempPath();
+		Directory.CreateDirectory( tempDir );
+		string temp = Path.Combine( tempDir, $"hackpdm-{Guid.NewGuid():N}.part" );
 		Result<string> got;
 		try {
-			FileStream file = new( temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true );
-			await using( file.ConfigureAwait( false ) )
+			FileStream file = new(
+				temp,
+				FileMode.CreateNew,
+				FileAccess.Write,
+				FileShare.None,
+				bufferSize: 1 << 16,
+				options: FileOptions.Asynchronous );
+			await using( file.ConfigureAwait( false ) ) {
 				got = await DownloadAsync(
 					version.id ?? 0, version.file_size ?? 0, file, token, onBytes, controller, pause )
 					.ConfigureAwait( false );
+				await file.FlushAsync( token ).ConfigureAwait( false );
+			}
 		} catch( Exception e ) when( e is IOException or UnauthorizedAccessException ) {
 			got = Result<string>.Fail( $"could not write a temporary file: {e.Message}" );
 		} catch {

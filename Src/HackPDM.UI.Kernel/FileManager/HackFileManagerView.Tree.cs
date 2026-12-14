@@ -44,6 +44,7 @@ public sealed partial class HackFileManagerView
 	private CancellationTokenSource? _treeRebuildCts;
 	private Task? _treeFilterTask;
 	private long _lastTreeRebuildTick = long.MinValue / 2;
+	private long _lastTreeSelectionTick = long.MinValue / 2;
 	private DirectoryNode? _fullTreeRoot;
 	private int _totalTreeFolderCount;
 	private bool _isFilteringTree;
@@ -85,10 +86,15 @@ public sealed partial class HackFileManagerView
 		this.FoldersPaneCard.CollapseAll();
 	}
 
+	internal int SubfolderCount => this.LastSelectedNode?.Children.Count ?? 0;
+
 	internal IReadOnlyList<TreeViewNode> GetSubfolderNodes()
 	{
 		if( this.LastSelectedNode is not { Children.Count: > 0 } node ) {
 			return [];
+		}
+		if( node.Children is IReadOnlyList<TreeViewNode> readOnlyList ) {
+			return readOnlyList;
 		}
 		List<TreeViewNode> children = new( node.Children.Count );
 		for( int i = 0; i < node.Children.Count; i++ ) {
@@ -261,6 +267,7 @@ public sealed partial class HackFileManagerView
 		this.SelectDirectory( null );
 		if( hadSelection ) {
 			CtsHelper.CancelAndDispose( ref this._treeSelectionCancellation );
+			this.CancelPendingSelectionDetails();
 			this.ViewModel.Entries.ClearIfNonEmpty();
 			this.ViewModel.SelectedEntries = [];
 			this.ViewModel.IsEmptyDirectory = false;
@@ -389,8 +396,13 @@ public sealed partial class HackFileManagerView
 				return;
 			}
 
+			long now = Environment.TickCount64;
+			int debounceMs = now - this._lastTreeSelectionTick < TreeSelectionDebounceMs
+				? TreeSelectionDebounceMs
+				: 0;
+			this._lastTreeSelectionTick = now;
 			this.SelectDirectory( node );
-			_ = this.LoadSelectedEntriesAsync( debounceMs: TreeSelectionDebounceMs );
+			_ = this.LoadSelectedEntriesAsync( debounceMs: debounceMs );
 		} catch( Exception ex ) {
 			HackLogger.Warn( "FileManager", $"Tree selection failed: {ex.Message}", ex );
 		}
@@ -446,6 +458,7 @@ public sealed partial class HackFileManagerView
 		this._loadingTreePath = this.ViewModel.LastSelectedNodePath;
 		this._loadingDirectoryId = this.ViewModel.SelectedDirectory?.DirectoryId;
 		CancellationTokenSource next = CtsHelper.Replace( ref this._treeSelectionCancellation );
+		this.CancelPendingSelectionDetails();
 		if( this.ViewModel.SelectedEntries.Count > 0 ) {
 			this.ViewModel.SelectedEntries = [];
 		}

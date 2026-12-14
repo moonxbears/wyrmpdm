@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 using HackPDM.Infrastructure;
@@ -29,10 +30,19 @@ public sealed partial class FolderTreeView : UserControl
 		nameof( LoadingStatus ), typeof( string ), typeof( FolderTreeView ),
 		new PropertyMetadata( string.Empty, static ( d, _ ) => ( (FolderTreeView)d ).UpdateLoadingStatusVisibility() ) );
 
+	private sealed class AdornerSlotCache
+	{
+		public bool PanelsResolved;
+		public StackPanel? Leading;
+		public StackPanel? Trailing;
+		public TreeData? AppliedData;
+	}
+
 	private readonly ObservableCollection<TreeData> _treeItems = [];
 	private readonly UiSubscriptionScope _loadedScope = new();
 	private readonly UiSubscriptionScope _slotScope = new();
 	private readonly List<IFolderTreeNodeAdorner> _adorners = [];
+	private readonly ConditionalWeakTable<TreeViewItem, AdornerSlotCache> _adornerSlots = new();
 	private SlotToolbarHost<FolderSelectionContext>? _headerToolbarHost;
 	private TreeData? _selectedData;
 	private bool _suppressExpansionEvents;
@@ -137,6 +147,7 @@ public sealed partial class FolderTreeView : UserControl
 	{
 		ArgumentNullException.ThrowIfNull( adorners );
 		this._adorners.Clear();
+		this._adornerSlots.Clear();
 		this._adorners.AddRange( adorners );
 		this._adorners.Sort( static ( a, b ) => {
 			int cmp = a.Priority.CompareTo( b.Priority );
@@ -319,7 +330,18 @@ public sealed partial class FolderTreeView : UserControl
 			return;
 		}
 
-		(StackPanel? leadingPanel, StackPanel? trailingPanel) = FindAdornerPanels( item );
+		AdornerSlotCache cache = this._adornerSlots.GetOrCreateValue( item );
+		if( cache.PanelsResolved && ReferenceEquals( cache.AppliedData, nodeData ) ) {
+			return;
+		}
+		if( !cache.PanelsResolved ) {
+			(cache.Leading, cache.Trailing) = FindAdornerPanels( item );
+			cache.PanelsResolved = true;
+		}
+		cache.AppliedData = nodeData;
+
+		StackPanel? leadingPanel = cache.Leading;
+		StackPanel? trailingPanel = cache.Trailing;
 		if( leadingPanel is not null && !ReferenceEquals( leadingPanel.Tag, nodeData ) ) {
 			leadingPanel.Tag = nodeData;
 			leadingPanel.Children.Clear();
@@ -349,6 +371,9 @@ public sealed partial class FolderTreeView : UserControl
 		StackPanel? trailing = null;
 		VisualTreeWalker.Walk( root, node => {
 			if( leading is not null && trailing is not null ) {
+				return false;
+			}
+			if( !ReferenceEquals( node, root ) && node is TreeViewItem or FolderIcon ) {
 				return false;
 			}
 			if( node is StackPanel panel ) {

@@ -84,9 +84,29 @@ public sealed class DockablePanelService : IDockablePanelService, IDisposable
 	{
 		UiDispatcher.RunOrPost( () => {
 			if( this.GetOrCreateController( panelId ) is { } ctrl ) {
-				_ = ctrl.DetachOnUiAsync();
+				ObserveUiTask( ctrl.DetachOnUiAsync(), $"Detach:{panelId}" );
 			}
 		} );
+	}
+
+	private static void ObserveUiTask( Task task, string operationName )
+	{
+		if( task.IsCompleted ) {
+			if( task.IsFaulted && task.Exception is { } ex ) {
+				HackLogger.Warn( "DockablePanel", $"{operationName} failed: {ex.GetBaseException().Message}", ex.GetBaseException() );
+			}
+			return;
+		}
+		_ = task.ContinueWith(
+			static ( t, state ) => {
+				if( t.Exception is { } ex ) {
+					HackLogger.Warn( "DockablePanel", $"{( string )state!} failed: {ex.GetBaseException().Message}", ex.GetBaseException() );
+				}
+			},
+			operationName,
+			CancellationToken.None,
+			TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+			TaskScheduler.Default );
 	}
 
 	public Task DetachAsync( DockPanelId panelId, CancellationToken ct = default )

@@ -117,6 +117,8 @@ public sealed partial class HomeView : Page, IUiShellHost, IOverlayService
 	private bool _isUiLocked;
 	private bool _initialNavScheduled;
 	private bool _lifecycleAttached;
+	private bool _railAttached;
+	private bool _drawerActionsAttached;
 
 	public HomeView( IEditionServiceProvider services )
 	{
@@ -511,6 +513,18 @@ public sealed partial class HomeView : Page, IUiShellHost, IOverlayService
 	private void HomeView_Loaded( object sender, RoutedEventArgs e )
 	{
 		this.AttachLifecycleSubscriptions();
+		if( !this._railAttached ) {
+			this.RebuildNavRail();
+		}
+		if( !this._drawerActionsAttached ) {
+			if( this._activeSideSpec is { } sideSpec ) {
+				this.BindSideDrawerActionBar( sideSpec );
+			}
+			if( this._activeBottomSpec is { } bottomSpec ) {
+				this.BindBottomDrawerActionBar( bottomSpec );
+			}
+			this._drawerActionsAttached = true;
+		}
 		this.ApplyNavIconTints();
 		this.ApplyUiLockState();
 		if( this._initialNavScheduled || this.NavFrame.Content is not null ) {
@@ -531,6 +545,8 @@ public sealed partial class HomeView : Page, IUiShellHost, IOverlayService
 	private void HomeView_Unloaded( object sender, RoutedEventArgs e )
 	{
 		this._lifecycleAttached = false;
+		this._railAttached = false;
+		this._drawerActionsAttached = false;
 		this._lifecycleScope.Clear();
 		this._railScope.Clear();
 		this._sideDrawerActionsScope.Clear();
@@ -623,6 +639,7 @@ public sealed partial class HomeView : Page, IUiShellHost, IOverlayService
 
 	private void RebuildNavRail()
 	{
+		this._railAttached = true;
 		this._railScope.Clear();
 		this._pageRailItems.Clear();
 		this._tintedRailItems.Clear();

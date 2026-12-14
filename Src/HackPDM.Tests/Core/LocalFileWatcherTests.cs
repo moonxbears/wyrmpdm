@@ -95,7 +95,6 @@ public class LocalFileWatcherTests
 		string file = Path.Combine( sub, "bracket.txt" );
 
 		await h.WriteAndWaitAsync( file, "v1" );
-		await Task.Delay( 100 );
 		await File.AppendAllTextAsync( file, " v2" );
 		await h.WaitForAsync( file, LocalChangeKind.Updated );
 
@@ -103,7 +102,7 @@ public class LocalFileWatcherTests
 		await h.WaitForAsync( file, LocalChangeKind.Deleted );
 
 		await File.WriteAllTextAsync( Path.Combine( sub, "~$bracket.txt" ), "lock" );
-		await Task.Delay( 1000 );
+		await h.WriteAndWaitAsync( Path.Combine( sub, "sentinel.txt" ), "ok" );
 		Assert.DoesNotContain( h.Seen, c => c.FullPath.EndsWith( "~$bracket.txt" ) );
 	}
 
@@ -145,23 +144,31 @@ public class LocalFileWatcherTests
 				for( int f = 0; f < 20; f++ )
 					await File.WriteAllTextAsync( Path.Combine( dir, $"part_{f}.txt" ), "downloaded" );
 			}
-			await Task.Delay( 700 );
+			h.Watcher.TriggerFlushForTest();
 		}
 		Assert.Empty( h.Seen );
 		Assert.Equal( 0, h.Overflows );
-		await h.WriteAndWaitAsync( h.Root.Combine( "after-resume.txt" ), "live" );
+		string afterResume = h.Root.Combine( "after-resume.txt" );
+		await h.WriteAndWaitAsync( afterResume, "live" );
+		Assert.All( h.Seen, c => Assert.Equal( afterResume, c.FullPath ) );
 	}
 
 	[Fact]
 	public async Task Watcher_LargeDeleteBurst_CoalescesIntoBoundedOverflowsAndRecovers()
 	{
 		using WatcherHarness h = new( "watch-burst" );
+		using ManualResetEventSlim trailingOverflow = new( false );
+		h.Watcher.Overflowed += () =>
+		{
+			if( h.Overflows >= 2 )
+				trailingOverflow.Set();
+		};
 		for( int i = 0; i < 5_000; i++ )
 			h.Watcher.SimulateChangeForTest( h.Root.Combine( "Bulk", $"f_{i:D5}.sldprt" ), LocalChangeKind.Deleted );
 		Assert.Equal( 1, h.Overflows );
 		Assert.Empty( h.Seen );
 
-		await Task.Delay( 1200 );
+		Assert.True( trailingOverflow.Wait( TestKit.Timeout ), "Expected trailing overflow after burst settled." );
 		Assert.Equal( 2, h.Overflows );
 		await h.WriteAndWaitAsync( h.Root.Combine( "after-burst.txt" ), "ok" );
 	}
@@ -177,7 +184,7 @@ public class LocalFileWatcherTests
 		using( h.Watcher.Suspend() )
 		{
 			h.Watcher.SimulateChangeForTest( duringPath, LocalChangeKind.Created );
-			await Task.Delay( 600 );
+			h.Watcher.TriggerFlushForTest();
 			Assert.Empty( h.Seen );
 		}
 
@@ -207,8 +214,14 @@ public class LocalFileWatcherTests
 			watcher.SimulateChangeForTest( root.Combine( "part.sldprt" ), LocalChangeKind.Updated );
 			Assert.True( enteredChanged.Wait( TimeSpan.FromSeconds( 5 ) ), "Flush did not invoke Changed within timeout." );
 
-			Task<IDisposable> suspendTask = Task.Run( () => watcher.Suspend() );
-			await Task.Delay( 100 );
+			using ManualResetEventSlim suspendStarting = new( false );
+			Task<IDisposable> suspendTask = Task.Run( () =>
+			{
+				suspendStarting.Set();
+				return watcher.Suspend();
+			} );
+			Assert.True( suspendStarting.Wait( TestKit.Timeout ), "Suspend task did not start within timeout." );
+			await Task.Yield();
 			Assert.False( suspendTask.IsCompleted );
 
 			releaseChanged.Set();

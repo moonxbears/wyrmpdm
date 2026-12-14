@@ -78,6 +78,11 @@ public static class AppSettingsStore
 		return Backend.BeginFlushFromUiThread( Backend.GlobalData, ct );
 	}
 
+	internal static ValueTask DisposeAsync()
+	{
+		return Backend.DisposeAsync();
+	}
+
 	private static void OnGlobalDataChanged()
 	{
 		if( ThemeBrushCache.ActiveInstance is { } cache ) {

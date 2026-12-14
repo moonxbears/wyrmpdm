@@ -4,6 +4,9 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Contracts;
 using HackPDM.Core.Pdm;
@@ -27,6 +30,56 @@ public sealed partial class HackFileManagerViewModel
 	internal bool IsClearingDetails => this._isClearingDetails;
 	public EntryRow? CurrentDetailEntry => this._currentDetailEntry;
 
+	[ObservableProperty]
+	[NotifyPropertyChangedFor( nameof( ShowDetailsLoadingOverlay ), nameof( ShowDetailsEmptyState ) )]
+	public partial bool HasDetailsError { get; set; }
+
+	[ObservableProperty] public partial string DetailsErrorMessage { get; set; } = string.Empty;
+
+	[ObservableProperty] public partial string DetailsLoadingStatus { get; set; } = "Loading details…";
+
+	public bool ShowDetailsLoadingOverlay => this.IsDetailsLoading && !this.HasDetailsError;
+
+	public bool ShowDetailsEmptyState {
+		get {
+			if( this.IsDetailsLoading || this.HasDetailsError ) {
+				return false;
+			}
+			string? tabName = this.SelectedDetailTab;
+			if( this._currentDetailEntry is not { } entry ) {
+				return tabName is null || this.DetailStore.IsTabRegistered( tabName );
+			}
+			return this.DetailStore.IsTabRegistered( tabName )
+				&& this.DetailStore.IsTabLoaded( tabName, entry )
+				&& this.DetailStore.GetTabItemCount( tabName ) == 0;
+		}
+	}
+
+	public string DetailsEmptyMessage => this._currentDetailEntry is null
+		? "Select a file to view details."
+		: this.SelectedDetailTab switch {
+			PdmConstants.ParentTab => this.DetailStore.WhereUsedAllVersions
+				? "No parent assemblies reference any version of this file."
+				: "No parent assemblies reference the latest version of this file.",
+			PdmConstants.ChildTab => "No child components or referenced files found.",
+			PdmConstants.PropertiesTab => "No custom properties found for this file.",
+			PdmConstants.HistoryTab => "No version history found on server.",
+			PdmConstants.InfoTab => "No version metadata found on server.",
+			_ => "No details available.",
+		};
+
+	partial void OnIsDetailsLoadingChanged( bool value )
+	{
+		this.NotifyDetailsPresentationChanged();
+	}
+
+	public void NotifyDetailsPresentationChanged()
+	{
+		this.OnPropertyChanged( nameof( this.ShowDetailsLoadingOverlay ) );
+		this.OnPropertyChanged( nameof( this.ShowDetailsEmptyState ) );
+		this.OnPropertyChanged( nameof( this.DetailsEmptyMessage ) );
+	}
+
 	public void SetInspectorVisibility( bool showDetails, bool showPreview )
 	{
 		bool detailsShown = !this._isDetailsPaneVisible && showDetails;
@@ -38,6 +91,8 @@ public sealed partial class HackFileManagerViewModel
 		}
 		if( detailsShown && !this.DetailStore.IsTabLoaded( this.SelectedDetailTab, entry ) ) {
 			_ = this.LoadDetailsAsync( entry, "Loading details" );
+		} else if( detailsShown ) {
+			this.NotifyDetailsPresentationChanged();
 		}
 		if( previewShown && !this._previewLoadedForCurrent ) {
 			_ = this.LoadEntryPreviewAsync( entry );
@@ -52,9 +107,19 @@ public sealed partial class HackFileManagerViewModel
 
 	public void ClearDetails()
 	{
+		CtsHelper.CancelAndDispose( ref this._detailsCancellation );
+		this.IsDetailsLoading = false;
 		this._currentDetailEntry = null;
 		this._previewLoadedForCurrent = false;
+		this.ClearDetailsError();
 		this.ClearDetailCollections();
+		this.NotifyDetailsPresentationChanged();
+	}
+
+	private void ClearDetailsError()
+	{
+		this.HasDetailsError = false;
+		this.DetailsErrorMessage = string.Empty;
 	}
 
 	private void ClearDetailCollections()
@@ -67,12 +132,18 @@ public sealed partial class HackFileManagerViewModel
 
 	public async Task ShowEntryDetailsAsync( EntryRow? entry )
 	{
-		if( this.IsDisposed || ( entry is null && this._currentDetailEntry is null ) ) {
+		if( this.IsDisposed ) {
+			return;
+		}
+		if( entry is null && this._currentDetailEntry is null && !this.HasDetailsError && !this.IsDetailsLoading ) {
+			this.NotifyDetailsPresentationChanged();
 			return;
 		}
 		this._currentDetailEntry = entry;
 		this._previewLoadedForCurrent = false;
+		this.ClearDetailsError();
 		this.ClearDetailCollections();
+		this.NotifyDetailsPresentationChanged();
 		await Task.WhenAll(
 			this.LoadDetailsAsync( entry, "Loading details" ),
 			this.LoadEntryPreviewAsync( entry ) );
@@ -80,6 +151,8 @@ public sealed partial class HackFileManagerViewModel
 
 	public Task LoadSelectedDetailTabAsync( EntryRow? entry )
 	{
+		this.ClearDetailsError();
+		this.NotifyDetailsPresentationChanged();
 		return this.LoadDetailsAsync( entry, "Switching detail tab" );
 	}
 
@@ -89,9 +162,24 @@ public sealed partial class HackFileManagerViewModel
 		if( this.IsDisposed
 			|| this._currentDetailEntry is not { } entry
 			|| !string.Equals( this.SelectedDetailTab, PdmConstants.ParentTab, StringComparison.Ordinal ) ) {
+			this.NotifyDetailsPresentationChanged();
 			return Task.CompletedTask;
 		}
+		this.ClearDetailsError();
 		return this.LoadDetailsAsync( entry, "Updating Where Used scope" );
+	}
+
+	[RelayCommand]
+	private Task RetryDetailsAsync()
+	{
+		if( this.IsDisposed || this._currentDetailEntry is not { } entry ) {
+			return Task.CompletedTask;
+		}
+		if( !string.IsNullOrWhiteSpace( this.SelectedDetailTab ) ) {
+			this.DetailStore.InvalidateTab( this.SelectedDetailTab );
+		}
+		this.ClearDetailsError();
+		return this.LoadDetailsAsync( entry, "Retrying details" );
 	}
 
 	public Task PreviewVersionAsync( int? versionId, string? localPath = null )
@@ -151,11 +239,15 @@ public sealed partial class HackFileManagerViewModel
 				return (localBytes, localPath);
 			}
 
-			byte[]? fallbackRemote = versionId is > 0 ? await this._details.GetPreviewImageAsync( versionId.Value, token ) : null;
+			byte[]? fallbackRemote = versionId is > 0
+				? await Task.Run( async () => await this._details.GetPreviewImageAsync( versionId.Value, token ).ConfigureAwait( false ), token )
+				: null;
 			return token.IsCancellationRequested ? (null, null) : (fallbackRemote, localPath);
 		}
 
-		byte[]? bytes = versionId is > 0 ? await this._details.GetPreviewImageAsync( versionId.Value, token ) : null;
+		byte[]? bytes = versionId is > 0
+			? await Task.Run( async () => await this._details.GetPreviewImageAsync( versionId.Value, token ).ConfigureAwait( false ), token )
+			: null;
 		if( token.IsCancellationRequested ) {
 			return (null, null);
 		}
@@ -176,7 +268,7 @@ public sealed partial class HackFileManagerViewModel
 			return (null, null);
 		}
 
-		byte[]? bytes = await this._details.GetLocalPreviewImageAsync( localPath, token );
+		byte[]? bytes = await Task.Run( async () => await this._details.GetLocalPreviewImageAsync( localPath, token ).ConfigureAwait( false ), token );
 		if( token.IsCancellationRequested || bytes is { Length: > 0 } ) {
 			return (bytes, localPath);
 		}
@@ -192,12 +284,15 @@ public sealed partial class HackFileManagerViewModel
 	private static async Task<byte[]?> TryReadLocalImagePreviewAsync( string localPath, CancellationToken token )
 	{
 		try {
-			FileInfo info = new( localPath );
-			if( !info.Exists || info.Length is <= 0 or > PreviewImageValidator.MaxBytes ) {
-				return null;
-			}
-			byte[] data = await File.ReadAllBytesAsync( localPath, token );
-			return PreviewImageValidator.Validate( data ) is null ? data : null;
+			return await Task.Run( () => {
+				token.ThrowIfCancellationRequested();
+				FileInfo info = new( localPath );
+				if( !info.Exists || info.Length is <= 0 or > PreviewImageValidator.MaxBytes ) {
+					return null;
+				}
+				byte[] data = File.ReadAllBytes( localPath );
+				return PreviewImageValidator.Validate( data ) is null ? data : null;
+			}, token );
 		} catch( OperationCanceledException ) {
 			return null;
 		} catch( Exception ex ) {
@@ -211,22 +306,58 @@ public sealed partial class HackFileManagerViewModel
 		if( this.IsDisposed ) {
 			return;
 		}
-		if( entry is null || !this._isDetailsPaneVisible || this.DetailStore.IsTabLoaded( this.SelectedDetailTab, entry ) ) {
+		string? tabName = this.SelectedDetailTab;
+		if( entry is null
+			|| !this._isDetailsPaneVisible
+			|| string.IsNullOrWhiteSpace( tabName )
+			|| !this.DetailStore.IsTabRegistered( tabName )
+			|| this.DetailStore.IsTabLoaded( tabName, entry ) ) {
 			CtsHelper.CancelAndDispose( ref this._detailsCancellation );
 			this.IsDetailsLoading = false;
+			this.ClearDetailsError();
+			this.NotifyDetailsPresentationChanged();
 			return;
 		}
 
 		await this.RunSlotLoadAsync( ref this._detailsCancellation, async token => {
+			bool IsCurrentTarget() =>
+				!token.IsCancellationRequested
+				&& !this.IsDisposed
+				&& ReferenceEquals( this._currentDetailEntry, entry )
+				&& string.Equals( this.SelectedDetailTab, tabName, StringComparison.Ordinal );
+
+			this.DetailsLoadingStatus = $"Loading {FormatDetailTabTitle( tabName )}…";
+			this.ClearDetailsError();
 			this.IsDetailsLoading = true;
 			try {
-				await this.DetailStore.LoadTabAsync( this.SelectedDetailTab, entry, token, () => !this.IsDisposed );
+				await this.DetailStore.LoadTabAsync( tabName, entry, token, IsCurrentTarget );
+			} catch( OperationCanceledException ) {
+			} catch( ObjectDisposedException ) {
+			} catch( Exception ex ) {
+				if( IsCurrentTarget() ) {
+					HackLogger.Warn( "FileManager", $"{actionLabel} ({tabName}) for '{entry.Name}' failed: {ex.Message}", ex );
+					this.HasDetailsError = true;
+					this.DetailsErrorMessage = $"Failed to load {FormatDetailTabTitle( tabName )} for '{entry.Name}': {ex.Message}";
+				}
 			} finally {
-				if( !token.IsCancellationRequested && !this.IsDisposed ) {
+				if( IsCurrentTarget() ) {
 					this.IsDetailsLoading = false;
+					this.NotifyDetailsPresentationChanged();
 				}
 			}
-		}, $"{actionLabel} ({this.SelectedDetailTab}) for '{entry.Name}'" );
+		}, $"{actionLabel} ({tabName}) for '{entry.Name}'" );
+	}
+
+	private static string FormatDetailTabTitle( string? tabName )
+	{
+		return tabName switch {
+			PdmConstants.HistoryTab => "History",
+			PdmConstants.ParentTab => "Where Used",
+			PdmConstants.ChildTab => "Dependents",
+			PdmConstants.PropertiesTab => "Properties",
+			PdmConstants.InfoTab => "Info",
+			_ => string.IsNullOrWhiteSpace( tabName ) ? "Details" : tabName,
+		};
 	}
 
 	private async Task LoadPreviewCoreAsync(

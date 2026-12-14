@@ -11,6 +11,7 @@ public sealed class SharedStateCollection
 internal sealed class PwaScope : IDisposable
 {
 	private readonly ISettingsProvider? _previousSettings = HackDefaults.Instance.SettingsProvider;
+	private readonly string _previousAbsolute = HackDefaults.Instance.PwaPathAbsolute;
 	private readonly string _previousRelative = HackDefaults.Instance.PwaPathRelative;
 	private readonly TempDir? _ownedRoot;
 
@@ -35,8 +36,9 @@ internal sealed class PwaScope : IDisposable
 
 	public void Dispose()
 	{
-		HackDefaults.Instance.SettingsProvider = _previousSettings;
-		HackDefaults.Instance.PwaPathRelative = _previousRelative;
-		_ownedRoot?.Dispose();
+		HackDefaults.Instance.SettingsProvider = this._previousSettings;
+		HackDefaults.Instance.PwaPathAbsolute = this._previousAbsolute;
+		HackDefaults.Instance.PwaPathRelative = this._previousRelative;
+		this._ownedRoot?.Dispose();
 	}
 }

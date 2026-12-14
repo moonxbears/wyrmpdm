@@ -105,11 +105,11 @@ public sealed class M4_2FileManagerPolicyTests
 			TestKit.Dir( "Beta", 3, existsLocally: false ) );
 
 		var plan = TreeRules.BuildPlan( root, new HashSet<string>( StringComparer.OrdinalIgnoreCase ) { "Root", @"Root\Alpha" } );
-		Assert.Equal( PlannedFolderOrigin.Synced, plan.Origin );
+		Assert.Equal( FolderOriginKind.Synced, plan.Origin );
 		Assert.Equal( 2, plan.Children.Count );
 		Assert.False( plan.Children[ 0 ].IsLastSibling );
 		Assert.True( plan.Children[ 1 ].IsLastSibling );
-		Assert.Equal( PlannedFolderOrigin.RemoteOnly, plan.Children[ 1 ].Origin );
+		Assert.Equal( FolderOriginKind.RemoteOnly, plan.Children[ 1 ].Origin );
 		Assert.Equal( [ true ], plan.Children[ 0 ].Children[ 0 ].AncestorContinuations );
 
 		var (filtered, shownCount, totalCount) = TreeRules.FilterAndBuildPlan( root, "Brack" );

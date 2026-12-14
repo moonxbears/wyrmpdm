@@ -3,30 +3,32 @@ namespace HackPDM.Presentation.FileManager;
 /// <summary>Pure-C# row selection planning and equality helpers for entry tables.</summary>
 public static class EntrySelectionRules
 {
-	public static (List<object> Target, int NextAnchor) ComputeExtendedSelection(
-		IList<object> items,
-		IList<object> currentSelected,
+	public static (List<T> Target, int NextAnchor) ComputeExtendedSelection<T>(
+		IList<T> items,
+		IList<T> currentSelected,
 		int anchorIndex,
 		int clickedIndex,
-		object clickedItem,
+		T clickedItem,
 		bool ctrl,
 		bool shift,
-		ISet<object>? justAddedByControl = null )
+		ISet<T>? justAddedByControl = null ) where T : notnull
 	{
+		ArgumentNullException.ThrowIfNull( items );
+		ArgumentNullException.ThrowIfNull( currentSelected );
 		if( shift )
 		{
 			int anchor = anchorIndex >= 0 && anchorIndex < items.Count ? anchorIndex : clickedIndex;
 			int start = Math.Max( 0, Math.Min( anchor, clickedIndex ) );
 			int end = Math.Min( items.Count - 1, Math.Max( anchor, clickedIndex ) );
 
-			List<object> target = [];
-			HashSet<object> seen = [];
+			List<T> target = [];
+			HashSet<T> seen = [];
 			if( ctrl )
 			{
 				for( int i = 0; i < currentSelected.Count; i++ )
 				{
-					if( seen.Add( currentSelected[ i ] ) )
-						target.Add( currentSelected[ i ] );
+					if( currentSelected[ i ] is { } selectedItem && seen.Add( selectedItem ) )
+						target.Add( selectedItem );
 				}
 			}
 			for( int i = start; i <= end; i++ )
@@ -39,18 +41,19 @@ public static class EntrySelectionRules
 
 		if( ctrl )
 		{
-			var (toggled, _, _) = ComputeToggleSelection( currentSelected, clickedItem, justAddedByControl?.Contains( clickedItem ) == true );
+			(List<T> toggled, _, _) = ComputeToggleSelection( currentSelected, clickedItem, justAddedByControl?.Contains( clickedItem ) == true );
 			return (toggled, clickedIndex);
 		}
 
 		return ([ clickedItem ], clickedIndex);
 	}
 
-	public static (List<object> Target, bool Changed, bool WasSelectedBeforePress) ComputeToggleSelection(
-		IList<object> currentSelected,
-		object item,
-		bool wasJustAddedByControl = false )
+	public static (List<T> Target, bool Changed, bool WasSelectedBeforePress) ComputeToggleSelection<T>(
+		IList<T> currentSelected,
+		T item,
+		bool wasJustAddedByControl = false ) where T : notnull
 	{
+		ArgumentNullException.ThrowIfNull( currentSelected );
 		bool currentlySelected = false;
 		for( int i = 0; i < currentSelected.Count; i++ )
 		{
@@ -62,12 +65,12 @@ public static class EntrySelectionRules
 		}
 
 		bool wasSelectedBeforePress = currentlySelected && !wasJustAddedByControl;
-		List<object> target = new( currentSelected.Count + 1 );
+		List<T> target = new( currentSelected.Count + 1 );
 		bool changed = false;
 
 		for( int i = 0; i < currentSelected.Count; i++ )
 		{
-			object existing = currentSelected[ i ];
+			T existing = currentSelected[ i ];
 			if( wasSelectedBeforePress && ItemEquals( existing, item ) )
 				changed = true;
 			else
@@ -83,8 +86,10 @@ public static class EntrySelectionRules
 		return (target, changed, wasSelectedBeforePress);
 	}
 
-	public static bool SelectionMatches( IList<object> currentSelected, IList<object> expected )
+	public static bool SelectionMatches<T>( IList<T> currentSelected, IList<T> expected ) where T : notnull
 	{
+		ArgumentNullException.ThrowIfNull( currentSelected );
+		ArgumentNullException.ThrowIfNull( expected );
 		if( currentSelected.Count != expected.Count )
 			return false;
 		if( expected.Count == 0 )
@@ -93,7 +98,7 @@ public static class EntrySelectionRules
 			return ItemEquals( currentSelected[ 0 ], expected[ 0 ] );
 
 		int nullCount = 0;
-		Dictionary<object, int> counts = new( currentSelected.Count );
+		Dictionary<T, int> counts = new( currentSelected.Count );
 		for( int i = 0; i < currentSelected.Count; i++ )
 		{
 			if( currentSelected[ i ] is not { } item )
@@ -116,6 +121,6 @@ public static class EntrySelectionRules
 		return true;
 	}
 
-	private static bool ItemEquals( object? left, object? right )
-		=> ReferenceEquals( left, right ) || Equals( left, right );
+	private static bool ItemEquals<T>( T? left, T? right )
+		=> EqualityComparer<T>.Default.Equals( left, right );
 }

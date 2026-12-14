@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
+using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.Infrastructure;
@@ -69,6 +70,8 @@ public sealed partial class EntryDetailTabs : TabView
 	private Func<string, FlyoutBase?>? _contextMenuResolver;
 	private CheckBox? _whereUsedAllVersionsToggle;
 	private EntryRow? _currentEntry;
+	private CancellationTokenSource? _refreshCts;
+	private long _refreshGeneration;
 	private bool _whereUsedAllVersions;
 	private bool _suppressSelectionChanged;
 	private bool _suppressWhereUsedToggle;
@@ -206,6 +209,8 @@ public sealed partial class EntryDetailTabs : TabView
 	/// <summary>Detaches reactive slot subscriptions and per-view event handlers cleanly.</summary>
 	public void Detach()
 	{
+		Interlocked.Increment( ref this._refreshGeneration );
+		CtsHelper.CancelAndDispose( ref this._refreshCts );
 		this._tabScope.Clear();
 		this._viewScope.Clear();
 		this._whereUsedAllVersionsToggle = null;
@@ -217,17 +222,27 @@ public sealed partial class EntryDetailTabs : TabView
 	/// <summary>Refreshes visibility of conditional tabs and updates custom <see cref="IInspectorTabViewProvider"/> bodies.</summary>
 	public async Task RefreshActiveTabAsync( EntryRow? selectedEntry, CancellationToken ct = default )
 	{
+		long generation = Interlocked.Increment( ref this._refreshGeneration );
+		CancellationTokenSource selectionCts = CtsHelper.Replace( ref this._refreshCts );
+		using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource( selectionCts.Token, ct );
+		CancellationToken token = linkedCts.Token;
+
 		this._currentEntry = selectedEntry;
 		this.RefreshTabVisibility( selectedEntry );
 
 		string? tabId = this.SelectedTabName;
-		if( string.IsNullOrWhiteSpace( tabId ) ) {
+		if( string.IsNullOrWhiteSpace( tabId ) || token.IsCancellationRequested ) {
 			return;
 		}
 		if( this._customProviders.TryGetValue( tabId, out IInspectorTabViewProvider? provider ) ) {
 			UIElement? view = this.EnsureCustomTabLoaded( tabId, provider );
 			if( view is not null ) {
-				await provider.RefreshAsync( view, selectedEntry, ct );
+				try {
+					await provider.RefreshAsync( view, selectedEntry, token );
+				} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
+				} catch( Exception ex ) {
+					HackLogger.Warn( nameof( EntryDetailTabs ), $"Custom inspector tab '{tabId}' refresh failed: {ex.Message}", ex );
+				}
 			}
 		}
 	}
@@ -235,6 +250,8 @@ public sealed partial class EntryDetailTabs : TabView
 	/// <summary>Clears all realized custom <see cref="IInspectorTabViewProvider"/> views.</summary>
 	public void ClearCustomViews()
 	{
+		Interlocked.Increment( ref this._refreshGeneration );
+		CtsHelper.CancelAndDispose( ref this._refreshCts );
 		this._currentEntry = null;
 		foreach( KeyValuePair<string, UIElement> pair in this._customViews ) {
 			if( this._customProviders.TryGetValue( pair.Key, out IInspectorTabViewProvider? provider ) ) {

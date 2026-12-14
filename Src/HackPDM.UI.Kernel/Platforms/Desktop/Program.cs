@@ -1,6 +1,7 @@
 #if !WINDOWS
 using System;
 using System.Threading;
+using System.Threading.Tasks;
 
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
@@ -13,7 +14,7 @@ namespace HackPDM;
 public sealed class Program
 {
 	[STAThread]
-	public static void Main( string[] args )
+	public static async Task Main( string[] args )
 	{
 		try {
 			ConfigureX11Renderer();
@@ -27,17 +28,20 @@ public sealed class Program
 				.Run();
 		} catch( Exception ex ) {
 			try {
-				HackLogger.WriteCrashDump( "Program.Main", ex, ClientUpdate.CurrentText );
 				HackLogger.Critical( "App", $"Unhandled exception in desktop host: {ex.Message}", ex );
-				HackLogger.FlushAsync().Wait( TimeSpan.FromSeconds( 1 ) );
-			} catch {
+				HackLogger.WriteCrashDump( "Program.Main", ex, ClientUpdate.CurrentText );
+			} catch( Exception dumpEx ) {
+				Console.Error.WriteLine( $"Failed to write crash dump: {dumpEx}" );
 			}
 			HackAppHost.ShutdownOnCrash();
 			Environment.Exit( 1 );
 		} finally {
-			try {
-				HackAppHost.ShutdownAsync( CancellationToken.None ).Wait( TimeSpan.FromSeconds( 4 ) );
-			} catch {
+			if( HackAppHost.IsBuilt ) {
+				try {
+					await HackAppHost.ShutdownAsync( CancellationToken.None ).WaitAsync( TimeSpan.FromSeconds( 4 ) ).ConfigureAwait( false );
+				} catch( Exception ex ) {
+					HackLogger.Warn( "App", $"Desktop host shutdown encountered an error: {ex.Message}", ex );
+				}
 			}
 		}
 	}

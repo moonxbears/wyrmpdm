@@ -256,9 +256,8 @@ public sealed class QuerySearch( IPdmOperationLock? operationLock = null ) : IQu
 	private async Task<Result<List<SearchRow>>> LoadLocalAgainstServerAsync(
 		EntrySearchQuery query, int maxResults, CancellationToken token )
 	{
-		_operationLock?.ThrowIfLockedByOther( "Local Only Search" );
-		List<(FileInfo File, string ServerDirectory)> local = await Task
-			.Run( () => ScanLocalFiles( query.FileName, token ), token ).ConfigureAwait( false );
+		this._operationLock?.ThrowIfLockedByOther( "Local Only Search" );
+		List<(FileInfo File, string ServerDirectory)> local = ScanLocalFiles( query.FileName, token );
 		if( local.Count == 0 )
 			return Result<List<SearchRow>>.Success( [] );
 

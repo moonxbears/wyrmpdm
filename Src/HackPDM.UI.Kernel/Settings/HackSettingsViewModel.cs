@@ -104,18 +104,23 @@ public sealed partial class HackSettingsViewModel : OperationLockedViewModelBase
 			return;
 		}
 		try {
-			(string pwa, string temp, List<string> errors) = HackSettingsRules.ValidateFolders( this.PwaPath, this.TempFolderPath, s_linkProbe );
+			string rawPwa = this.PwaPath;
+			string rawTemp = this.TempFolderPath;
+			(string pwa, string temp, List<string> errors) = await Task.Run( () => {
+				(string validatedPwa, string validatedTemp, List<string> validationErrors) =
+					HackSettingsRules.ValidateFolders( rawPwa, rawTemp, s_linkProbe );
+				if( validationErrors.Count == 0 ) {
+					if( !TryCreateDirectory( validatedPwa ) ) {
+						validationErrors.Add( "invalid pwa directory path" );
+					}
+					if( !TryCreateDirectory( validatedTemp ) ) {
+						validationErrors.Add( "invalid temporary directory path" );
+					}
+				}
+				return (validatedPwa, validatedTemp, validationErrors);
+			} );
 			this.PwaPath = pwa;
 			this.TempFolderPath = temp;
-			if( errors.Count == 0 ) {
-				(bool pwaOk, bool tempOk) = await Task.Run( () => (TryCreateDirectory( pwa ), TryCreateDirectory( temp )) );
-				if( !pwaOk ) {
-					errors.Add( "invalid pwa directory path" );
-				}
-				if( !tempOk ) {
-					errors.Add( "invalid temporary directory path" );
-				}
-			}
 			if( errors.Count > 0 ) {
 				this._session?.LogError( ProfileStatusCategory.Configuration, $"Local folder configuration error: {string.Join( "; ", errors )}; changes were not saved." );
 				errors.Add( "changes were not saved" );

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 
 using HackPDM.Controls;
+using HackPDM.Core.Configuration;
 using HackPDM.Infrastructure;
 using HackPDM.Presentation.Configuration;
 using HackPDM.Presentation.Contracts;
@@ -473,7 +474,8 @@ public sealed partial class HackFileManagerView
 			Point origin = zone.TransformToVisual( this.DockDropOverlay ).TransformPoint( default );
 			return pos.X >= origin.X && pos.X <= origin.X + zone.ActualWidth
 				&& pos.Y >= origin.Y && pos.Y <= origin.Y + zone.ActualHeight;
-		} catch {
+		} catch( Exception ex ) {
+			HackLogger.Debug( "FileManager", $"Drop-zone hit test failed: {ex.Message}", ex );
 			return false;
 		}
 	}

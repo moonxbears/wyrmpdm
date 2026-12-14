@@ -64,6 +64,7 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 	private int _logDirty;
 	private int _progressDirty;
 	private int _disposed;
+	private long _resumableRefreshVersion;
 	private bool _isFlushingLogs;
 	private UiProgressState _ui = UiProgressState.Initial;
 
@@ -307,6 +308,11 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 		} catch( PdmOperationInProgressException ex ) {
 			await this._dialogs.ShowMessageAsync(
 				ex.Message, "Operation In Progress", MessageBoxButtons.OK, MessageBoxIcon.Information );
+		} catch( OperationCanceledException ) {
+		} catch( Exception ex ) {
+			HackLogger.Warn( "StatusDialog", $"Resuming saved download failed: {ex.Message}", ex );
+			await this._dialogs.ShowMessageAsync(
+				$"Could not resume saved download: {ex.Message}", "Resume Download", MessageBoxButtons.OK, MessageBoxIcon.Error );
 		}
 	}
 
@@ -326,9 +332,25 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 
 	public void RefreshResumableDownloadState()
 	{
-		if( !this.IsDisposed && this._getResumableDownload is not null ) {
-			_ = this.RefreshResumableDownloadStateAsync();
+		if( this.IsDisposed || this._getResumableDownload is null ) {
+			return;
 		}
+		Task refreshTask = this.RefreshResumableDownloadStateAsync();
+		if( refreshTask.IsCompleted ) {
+			if( refreshTask.IsFaulted && refreshTask.Exception is { } ex ) {
+				HackLogger.Warn( "StatusDialog", $"Could not check resumable download state: {ex.GetBaseException().Message}", ex.GetBaseException() );
+			}
+			return;
+		}
+		_ = refreshTask.ContinueWith(
+			static t => {
+				if( t.Exception is { } ex ) {
+					HackLogger.Warn( "StatusDialog", $"Could not check resumable download state: {ex.GetBaseException().Message}", ex.GetBaseException() );
+				}
+			},
+			CancellationToken.None,
+			TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+			TaskScheduler.Default );
 	}
 
 	[RelayCommand]
@@ -530,10 +552,14 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 
 	private async Task RefreshResumableDownloadStateAsync()
 	{
+		long version = Interlocked.Increment( ref this._resumableRefreshVersion );
 		try {
 			DownloadResumeDto? state = this._getResumableDownload is { } getter
 				? await getter().ConfigureAwait( false )
 				: null;
+			if( this.IsDisposed || version != Volatile.Read( ref this._resumableRefreshVersion ) ) {
+				return;
+			}
 			bool has = state is { IsValid: true };
 			string summary = has
 				? ( !string.IsNullOrWhiteSpace( state!.Summary )
@@ -541,7 +567,7 @@ public sealed partial class StatusDialogViewModel : OperationLockedViewModelBase
 					: $"{state.OperationName}: {state.RemainingVersionIds.Count} file(s) remaining" )
 				: string.Empty;
 			UiDispatcher.RunOrPost( () => {
-				if( this.IsDisposed ) {
+				if( this.IsDisposed || version != Volatile.Read( ref this._resumableRefreshVersion ) ) {
 					return;
 				}
 				this.HasResumableDownload = has;

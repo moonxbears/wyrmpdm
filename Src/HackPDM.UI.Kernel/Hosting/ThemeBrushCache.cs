@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
 
+using HackPDM.Core.Configuration;
 using HackPDM.Infrastructure;
 using HackPDM.Presentation.Contracts;
 using HackPDM.Presentation.Events;
@@ -78,7 +80,22 @@ public sealed class ThemeBrushCache : IDisposable
 		this.Invalidated?.Invoke();
 
 		if( this._eventBus is not null ) {
-			_ = this._eventBus.PublishAsync( new ThemeResourcesInvalidatedEventPayload( reason ?? "ThemeBrushCache.Invalidate" ) );
+			Task publishTask = this._eventBus.PublishAsync( new ThemeResourcesInvalidatedEventPayload( reason ?? "ThemeBrushCache.Invalidate" ) );
+			if( publishTask.IsCompleted ) {
+				if( publishTask.IsFaulted && publishTask.Exception is { } ex ) {
+					HackLogger.Warn( nameof( ThemeBrushCache ), $"Publishing theme invalidation event failed: {ex.GetBaseException().Message}", ex.GetBaseException() );
+				}
+			} else {
+				_ = publishTask.ContinueWith(
+					static t => {
+						if( t.Exception is { } ex ) {
+							HackLogger.Warn( nameof( ThemeBrushCache ), $"Publishing theme invalidation event failed: {ex.GetBaseException().Message}", ex.GetBaseException() );
+						}
+					},
+					CancellationToken.None,
+					TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+					TaskScheduler.Default );
+			}
 		}
 	}
 

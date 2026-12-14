@@ -140,15 +140,17 @@ internal static class OdooVersionQueries
 		if( !entriesResult.Ok || entriesResult.Value is not { Count: > 0 } entries )
 			return map;
 
-		HpNode[]? cachedNodes = OdooDefaults.Instance?.Lookups.HpNodes;
-		foreach( HpEntry e in entries )
-		{
-			if( e.id is not int eid || eid <= 0 || e.checkout_node?.id is not int nodeId || nodeId <= 0 )
+		Dictionary<int, HpNode>? nodesById = OdooDefaults.Instance?.Lookups.IdToNode;
+		foreach( HpEntry e in entries ) {
+			if( e.id is not int eid || eid <= 0 || e.checkout_node?.id is not int nodeId || nodeId <= 0 ) {
 				continue;
+			}
 			string? nodeName = !string.IsNullOrWhiteSpace( e.checkout_node.name )
 				? e.checkout_node.name
-				: cachedNodes?.FirstOrDefault( n => n.id == nodeId )?.name;
-			map[ eid ] = ( nodeId, string.IsNullOrWhiteSpace( nodeName ) ? null : nodeName );
+				: nodesById is not null && nodesById.TryGetValue( nodeId, out HpNode? cachedNode )
+					? cachedNode.name
+					: null;
+			map[ eid ] = (nodeId, string.IsNullOrWhiteSpace( nodeName ) ? null : nodeName);
 		}
 		return map;
 	}

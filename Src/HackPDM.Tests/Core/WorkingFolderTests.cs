@@ -2,6 +2,54 @@ using HackPDM.Tests.Operations;
 
 namespace HackPDM.Tests.Core;
 
+/// <summary>A [Fact] skipped when the OS/user environment does not permit creating directory/file symlinks.</summary>
+public sealed class SymlinkFactAttribute : FactAttribute
+{
+	private static readonly string? s_skipReason = ProbeSymlinkSupport();
+
+	public SymlinkFactAttribute()
+	{
+		if( s_skipReason is not null ) {
+			this.Skip = s_skipReason;
+		}
+	}
+
+	private static string? ProbeSymlinkSupport()
+	{
+		string probeDir = Path.Combine( Path.GetTempPath(), $"hackpdm-symlink-probe-{Guid.NewGuid():N}" );
+		try {
+			string target = Directory.CreateDirectory( Path.Combine( probeDir, "target" ) ).FullName;
+			string link = Path.Combine( probeDir, "link" );
+			Directory.CreateSymbolicLink( link, target );
+			return null;
+		} catch( Exception ex ) {
+			return $"Symbolic links are not supported in this environment: {ex.Message}";
+		} finally {
+			TestKit.TryIgnore( () => {
+				if( Directory.Exists( probeDir ) ) {
+					Directory.Delete( probeDir, recursive: true );
+				}
+			} );
+		}
+	}
+}
+
+/// <summary>A [Fact] skipped on Windows or when running as root (chmod 000 does not deny root).</summary>
+public sealed class NonRootUnixFactAttribute : FactAttribute
+{
+	public NonRootUnixFactAttribute()
+	{
+		if( OperatingSystem.IsWindows() ) {
+			this.Skip = "Unix file permissions apply only on non-Windows platforms.";
+			return;
+		}
+		if( string.Equals( Environment.UserName, "root", StringComparison.Ordinal )
+			|| string.Equals( Environment.GetEnvironmentVariable( "USER" ), "root", StringComparison.Ordinal ) ) {
+			this.Skip = "Unix permission denial test cannot run as root.";
+		}
+	}
+}
+
 /// <summary>Working-folder paths and the commit dependency tree when the working folder changes.</summary>
 [Collection( SharedStateCollection.Name )]
 public class WorkingFolderTests
@@ -46,13 +94,13 @@ public class WorkingFolderTests
 		Assert.Contains( broken, b => b.Reason == HackResult.CorruptDepFile );
 	}
 
-	[Fact]
+	[SymlinkFact]
 	public async Task LocalFileWriter_RefusesDirectorySymlinkEscape()
 	{
 		using SymlinkVaultScope scope = new( "symlink-write" );
 		string existingOutsideFile = scope.WriteOutside( "existing_secret.txt", "DO_NOT_OVERWRITE" );
-		if( !scope.LinkDir( "EscapeDir", scope.Outside ) || !scope.LinkFile( "escape_file.txt", existingOutsideFile ) )
-			return;
+		Assert.True( scope.LinkDir( "EscapeDir", scope.Outside ), "Expected directory symlink creation to succeed." );
+		Assert.True( scope.LinkFile( "escape_file.txt", existingOutsideFile ), "Expected file symlink creation to succeed." );
 
 		Assert.False( await LocalFileWriter.WriteAsync( TestKit.StubFile( "pwned.txt", "EscapeDir", "PWNED" ) ) );
 		Assert.False( File.Exists( Path.Combine( scope.Outside, "pwned.txt" ) ) );
@@ -74,7 +122,7 @@ public class WorkingFolderTests
 		Assert.Equal( "SAFE", File.ReadAllText( Path.Combine( scope.Vault, "Sub", "safe.txt" ) ) );
 	}
 
-	[Fact]
+	[SymlinkFact]
 	public void PwaPaths_IsInside_RejectsSymlinkOutsideVault()
 	{
 		using SymlinkVaultScope scope = new( "symlink-path", vaultSubPath: "real_parent/vault" );
@@ -86,10 +134,9 @@ public class WorkingFolderTests
 		string readOnlyVaultFile = scope.WriteVault( "normal_ro.txt", "NORMAL_READONLY" );
 		File.SetAttributes( readOnlyVaultFile, File.GetAttributes( readOnlyVaultFile ) | FileAttributes.ReadOnly );
 
-		if( !SymlinkVaultScope.TryLinkDirectory( linkParent, realParent )
-			|| !scope.LinkDir( "EscapeDir", scope.Outside )
-			|| !scope.LinkFile( "leak.txt", outsideSecret ) )
-			return;
+		Assert.True( SymlinkVaultScope.TryLinkDirectory( linkParent, realParent ), "Expected parent symlink creation to succeed." );
+		Assert.True( scope.LinkDir( "EscapeDir", scope.Outside ), "Expected directory symlink creation to succeed." );
+		Assert.True( scope.LinkFile( "leak.txt", outsideSecret ), "Expected file symlink creation to succeed." );
 
 		string[] blocked =
 			[ dirLink, Path.Combine( dirLink, "secret.txt" ), Path.Combine( dirLink, "does_not_exist.txt" ), fileLink ];
@@ -108,14 +155,13 @@ public class WorkingFolderTests
 		Assert.False( PwaPaths.IsInside( Path.Combine( linkedVault, "EscapeDir", "new.txt" ) ) );
 	}
 
-	[Fact]
+	[SymlinkFact]
 	public async Task VersionFileService_And_EntryFileService_RefuseDirectorySymlinkEscape()
 	{
 		using SymlinkVaultScope scope = new( "ver-symlink" );
 		string escapeDirLink = Path.Combine( scope.Vault, "EscapeDir" );
 		string outsideSecret = scope.WriteOutside( "secret.txt", "TOP_SECRET_DATA" );
-		if( !scope.LinkDir( "EscapeDir", scope.Outside ) )
-			return;
+		Assert.True( scope.LinkDir( "EscapeDir", scope.Outside ), "Expected directory symlink creation to succeed." );
 
 		async Task AssertRefusedAsync( HpVersion v, string outsideName, string? explicitDir = null )
 		{
@@ -174,13 +220,12 @@ public class WorkingFolderTests
 		Assert.NotEmpty( summary.Failed );
 	}
 
-	[Fact]
+	[SymlinkFact]
 	public void ResolveLocalDirectory_ReturnsNullOrRefusesSymlink()
 	{
 		using SymlinkVaultScope scope = new( "resolve-dir" );
 		string realSub = Directory.CreateDirectory( Path.Combine( scope.Vault, "RealSub" ) ).FullName;
-		if( !scope.LinkDir( "EscapeDir", scope.Outside ) )
-			return;
+		Assert.True( scope.LinkDir( "EscapeDir", scope.Outside ), "Expected directory symlink creation to succeed." );
 
 		EntryFileService service = new();
 		Assert.All( new string?[] { null, @"root\EscapeDir", "root / EscapeDir", @"root\..\outside" },
@@ -189,7 +234,7 @@ public class WorkingFolderTests
 		Assert.Equal( realSub, service.ResolveLocalDirectory( @"root\RealSub" ) );
 	}
 
-	[Fact]
+	[SymlinkFact]
 	public void PwaPaths_IsInside_RejectsDotDotThroughSymlink()
 	{
 		using SymlinkVaultScope scope = new( "dotdot-symlink" );
@@ -197,8 +242,7 @@ public class WorkingFolderTests
 		string outsideSub = Directory.CreateDirectory( Path.Combine( scope.Outside, "sub" ) ).FullName;
 		scope.WriteOutside( "secret.txt", "TOP_SECRET_DATA" );
 		scope.WriteVault( "normal.txt", "NORMAL" );
-		if( !scope.LinkDir( "EscapeSub", outsideSub ) )
-			return;
+		Assert.True( scope.LinkDir( "EscapeSub", outsideSub ), "Expected directory symlink creation to succeed." );
 
 		string dotDotSecret = Path.Combine( scope.Vault, "EscapeSub", "..", "secret.txt" );
 		string dotDotDir = Path.Combine( scope.Vault, "EscapeSub", ".." );

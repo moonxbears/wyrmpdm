@@ -107,10 +107,14 @@ public sealed class TransferProgressModel
 
 	public TransferProgressModel( Func<long>? getTimestamp = null, long? timestampFrequency = null )
 	{
-		_getTimestamp = getTimestamp ?? Stopwatch.GetTimestamp;
-		_timestampFrequency = timestampFrequency ?? Stopwatch.Frequency;
-		_download = new TransferChannel( _getTimestamp, _timestampFrequency );
-		_upload = new TransferChannel( _getTimestamp, _timestampFrequency );
+		long frequency = timestampFrequency ?? Stopwatch.Frequency;
+		if( frequency <= 0 ) {
+			throw new ArgumentOutOfRangeException( nameof( timestampFrequency ), frequency, "Timestamp frequency must be positive." );
+		}
+		this._getTimestamp = getTimestamp ?? Stopwatch.GetTimestamp;
+		this._timestampFrequency = frequency;
+		this._download = new TransferChannel( this._getTimestamp, this._timestampFrequency );
+		this._upload = new TransferChannel( this._getTimestamp, this._timestampFrequency );
 	}
 
 	public bool IsInProcess

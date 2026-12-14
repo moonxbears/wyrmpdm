@@ -229,8 +229,10 @@ public sealed class FileOpenHandlerRegistry : IFileOpenHandlerRegistry
 		ArgumentNullException.ThrowIfNull( context );
 		IReadOnlyList<IFileOpenHandler> handlers = this._ledger.GetOrdered();
 		for( int i = 0; i < handlers.Count; i++ ) {
-			if( handlers[ i ].CanHandle( context ) && await handlers[ i ].OpenAsync( context, ct ).ConfigureAwait( false ) )
+			ct.ThrowIfCancellationRequested();
+			if( handlers[ i ].CanHandle( context ) && await handlers[ i ].OpenAsync( context, ct ).ConfigureAwait( false ) ) {
 				return true;
+			}
 		}
 		return false;
 	}
@@ -347,8 +349,7 @@ public sealed class ChangeBucketClassifierRegistry : IChangeBucketClassifierRegi
 public sealed record SearchQueryContributionContext(
 	string? FileName,
 	bool LocalOnly,
-	IList<SearchPropertiesRow> ActiveProperties,
-	IDictionary<string, object?> ExtraParameters );
+	IList<SearchPropertiesRow> ActiveProperties );
 
 /// <summary>Contributes custom operators, validation rules, or query clauses to Search Vault queries.</summary>
 public interface ISearchFilterContributor

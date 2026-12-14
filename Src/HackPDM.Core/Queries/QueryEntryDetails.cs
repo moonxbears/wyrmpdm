@@ -46,9 +46,9 @@ public sealed class QueryEntryDetails( IDocumentParserRegistry? parserRegistry =
 	{
 		if( entry.Id is not int id )
 			return [];
-		HpVersion[] versions = await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
+		HpVersion[] versions = await HpEntry.GetRelatedRecordByIdsOrThrowAsync<HpVersion>(
 			[ id ], "version_ids", includedFields: HistoryIncludedFields, insertFields: HistoryInsertFields,
-			token: token ).ConfigureAwait( false ) ?? [];
+			token: token ).ConfigureAwait( false );
 		int[] versionIds = [ .. versions.Select( static v => v.id ?? 0 ).Where( static vid => vid > 0 ).Distinct() ];
 		Dictionary<int, DateTime> releaseDates = versionIds.Length > 0
 			? await LoadReleaseDatesByVersionAsync( versionIds, token ).ConfigureAwait( false )
@@ -62,10 +62,10 @@ public sealed class QueryEntryDetails( IDocumentParserRegistry? parserRegistry =
 	public async Task<List<ParentRow>> GetParentsAsync( EntryRow entry, bool allVersions, CancellationToken token = default )
 	{
 		HpVersion[] versions = allVersions && entry.Id is int entryId and > 0
-			? DeduplicateVersions( await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
+			? DeduplicateVersions( await HpEntry.GetRelatedRecordByIdsOrThrowAsync<HpVersion>(
 				[ entryId ], $"version_ids.{nameof( HpVersion.parent_ids )}",
 				includedFields: RelationIncludedFields, insertFields: RelationInsertFields,
-				token: token ).ConfigureAwait( false ) ?? [] )
+				token: token ).ConfigureAwait( false ) )
 			: await LoadRelatedVersionsAsync( entry, nameof( HpVersion.parent_ids ), token ).ConfigureAwait( false );
 
 		return ShapeRelatedRows(
@@ -76,11 +76,23 @@ public sealed class QueryEntryDetails( IDocumentParserRegistry? parserRegistry =
 
 	public async Task<List<ChildrenRow>> GetChildrenAsync( EntryRow entry, CancellationToken token = default )
 	{
-		bool shouldScanLocal = entry.Id is null || entry.Status is FileStatus.Lo or FileStatus.Cm;
+		bool shouldScanLocal = entry.Id is null || entry.Status is FileStatus.Lo or FileStatus.Cm or FileStatus.Lm;
 		if( shouldScanLocal && entry.ResolveLocalPath() is { Length: > 0 } localPath
 			&& File.Exists( localPath )
 			&& this._parsers.Resolve( localPath ) is not null ) {
-			return await Task.Run( () => ReadLocalChildren( localPath, token, this._parsers ), token ).ConfigureAwait( false );
+			(List<ChildrenRow> localRows, Exception? localError) = await TryReadLocalChildrenAsync(
+				localPath, token, this._parsers ).ConfigureAwait( false );
+			if( localError is null ) {
+				return localRows;
+			}
+			if( entry.Id is null ) {
+				throw new InvalidOperationException(
+					$"Could not read local document references for '{entry.Name}': {localError.Message}", localError );
+			}
+			HackLogger.Warn(
+				"EntryDetails",
+				$"Local reference scan failed for '{localPath}'; falling back to server dependents: {localError.Message}",
+				localError );
 		}
 
 		return entry.Id is null
@@ -91,22 +103,22 @@ public sealed class QueryEntryDetails( IDocumentParserRegistry? parserRegistry =
 				static r => r.Version );
 	}
 
-	internal static List<ChildrenRow> ReadLocalChildren(
+	private static async Task<(List<ChildrenRow> Rows, Exception? Error)> TryReadLocalChildrenAsync(
 		string localFilePath,
-		CancellationToken token = default,
-		IDocumentParserRegistry? parserRegistry = null )
+		CancellationToken token,
+		IDocumentParserRegistry? parserRegistry )
 	{
 		token.ThrowIfCancellationRequested();
 		IDocumentParserRegistry parsers = parserRegistry ?? DocumentParserRegistry.Default;
 		if( string.IsNullOrWhiteSpace( localFilePath ) || !File.Exists( localFilePath ) )
-			return [];
+			return ([], null);
 		IDocumentMetadataParser? parser = parsers.Resolve( localFilePath );
 		if( parser is null )
-			return [];
+			return ([], null);
 
 		List<SwDependencies.Reference> references;
 		try {
-			IReadOnlyList<string> storedRefs = parser.ReadDependenciesAsync( localFilePath, token ).GetAwaiter().GetResult();
+			IReadOnlyList<string> storedRefs = await parser.ReadDependenciesAsync( localFilePath, token ).ConfigureAwait( false );
 			SwReferenceResolver resolver = new( PwaPaths.Vault );
 			references = new List<SwDependencies.Reference>( storedRefs.Count );
 			for( int i = 0; i < storedRefs.Count; i++ ) {
@@ -117,12 +129,11 @@ public sealed class QueryEntryDetails( IDocumentParserRegistry? parserRegistry =
 		} catch( OperationCanceledException ) {
 			throw;
 		} catch( Exception ex ) {
-			HackLogger.Warn( "EntryDetails", $"Could not read local document references for '{localFilePath}': {ex.Message}", ex );
-			return [];
+			return ([], ex);
 		}
 
 		if( references.Count == 0 )
-			return [];
+			return ([], null);
 
 		HashSet<string> seen = new( StringComparer.OrdinalIgnoreCase );
 		List<ChildrenRow> rows = new( references.Count );
@@ -142,7 +153,7 @@ public sealed class QueryEntryDetails( IDocumentParserRegistry? parserRegistry =
 		}
 
 		rows.Sort( static ( a, b ) => StringComparer.OrdinalIgnoreCase.Compare( a.Name, b.Name ) );
-		return rows;
+		return (rows, null);
 	}
 
 	private static string FormatLocalReferenceBasePath( SwDependencies.Reference reference )
@@ -162,24 +173,126 @@ public sealed class QueryEntryDetails( IDocumentParserRegistry? parserRegistry =
 
 	public async Task<List<PropertiesRow>> GetPropertiesAsync( EntryRow entry, CancellationToken token = default )
 	{
-		if( entry.Id is not int id )
+		if( entry.Id is not int id ) {
+			if( entry.ResolveLocalPath() is { Length: > 0 } localPath
+				&& File.Exists( localPath )
+				&& this._parsers.Resolve( localPath ) is { } parser ) {
+				return await ReadLocalPropertiesAsync( entry.Name, localPath, parser, token ).ConfigureAwait( false );
+			}
 			return [];
-		HpVersionProperty[] props = await HpEntry.GetRelatedRecordByIdsAsync<HpVersionProperty>(
+		}
+		HpVersionProperty[] props = await HpEntry.GetRelatedRecordByIdsOrThrowAsync<HpVersionProperty>(
 			[ id ], "version_ids.version_property_ids", excludedFields: PropertyExcludedFields, token: token )
-			.ConfigureAwait( false ) ?? [];
+			.ConfigureAwait( false );
 		return ShapeProperties( props );
 	}
+
+	private static async Task<List<PropertiesRow>> ReadLocalPropertiesAsync(
+		string? entryName,
+		string localFilePath,
+		IDocumentMetadataParser parser,
+		CancellationToken token )
+	{
+		try {
+			if( DocumentParserRegistry.IsBuiltInSolidWorksParser( parser ) && SolidWorksUtil.DocMgr is { } docMgr ) {
+				return ReadLocalSolidWorksProperties( localFilePath, docMgr, token );
+			}
+
+			IReadOnlyDictionary<string, string> rawProps = await parser
+				.ReadPropertiesAsync( localFilePath, token ).ConfigureAwait( false );
+			return ShapeLocalDictionaryProperties( rawProps, token );
+		} catch( OperationCanceledException ) {
+			throw;
+		} catch( Exception ex ) {
+			HackLogger.Warn( "EntryDetails", $"Could not read local properties for '{localFilePath}': {ex.Message}", ex );
+			throw new InvalidOperationException(
+				$"Could not read local properties for '{entryName}': {ex.Message}", ex );
+		}
+	}
+
+	private static List<PropertiesRow> ReadLocalSolidWorksProperties(
+		string localFilePath,
+		ISwDocumentReader docMgr,
+		CancellationToken token )
+	{
+		token.ThrowIfCancellationRequested();
+		List<Tuple<string, string, string, object>>? raw = docMgr.GetProperties( localFilePath );
+		if( raw is not { Count: > 0 } ) {
+			return [];
+		}
+
+		List<PropertiesRow> rows = new( raw.Count );
+		foreach( Tuple<string, string, string, object> item in raw ) {
+			token.ThrowIfCancellationRequested();
+			string? config = string.IsNullOrEmpty( item.Item1 ) ? null : item.Item1;
+			rows.Add( new PropertiesRow
+			{
+				Version = 0,
+				Configuration = config,
+				Name = item.Item2,
+				Type = ParsePropertyType( item.Item3 ),
+				ValueData = item.Item4,
+			} );
+		}
+
+		SortLocalProperties( rows );
+		return rows;
+	}
+
+	private static List<PropertiesRow> ShapeLocalDictionaryProperties(
+		IReadOnlyDictionary<string, string> rawProps,
+		CancellationToken token )
+	{
+		if( rawProps.Count == 0 ) {
+			return [];
+		}
+
+		List<PropertiesRow> rows = new( rawProps.Count );
+		foreach( KeyValuePair<string, string> pair in rawProps ) {
+			token.ThrowIfCancellationRequested();
+			int sep = pair.Key.IndexOf( ':' );
+			string? config = sep > 0 ? pair.Key[ ..sep ] : null;
+			string name = sep > 0 ? pair.Key[ ( sep + 1 ).. ] : pair.Key;
+			rows.Add( new PropertiesRow
+			{
+				Version = 0,
+				Configuration = config,
+				Name = name,
+				Type = PropertyType.Text,
+				ValueData = pair.Value,
+			} );
+		}
+
+		SortLocalProperties( rows );
+		return rows;
+	}
+
+	private static PropertyType ParsePropertyType( string? rawType )
+		=> rawType?.Trim().ToLowerInvariant() switch
+		{
+			"text" => PropertyType.Text,
+			"number" => PropertyType.Number,
+			"yesno" => PropertyType.Yesno,
+			"date" => PropertyType.Date,
+			_ => PropertyType.None,
+		};
+
+	private static void SortLocalProperties( List<PropertiesRow> rows )
+		=> rows.Sort( static ( a, b ) => {
+			int cfg = StringComparer.OrdinalIgnoreCase.Compare( a.Configuration ?? string.Empty, b.Configuration ?? string.Empty );
+			return cfg != 0 ? cfg : StringComparer.OrdinalIgnoreCase.Compare( a.Name ?? string.Empty, b.Name ?? string.Empty );
+		} );
 
 	public async Task<List<VersionRow>> GetVersionInfoAsync( EntryRow entry, CancellationToken token = default )
 	{
 		if( entry.Id is null )
 			return [];
 		HpVersion? version = entry.LatestId is null
-			? ( await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
+			? ( await HpEntry.GetRelatedRecordByIdsOrThrowAsync<HpVersion>(
 				[ entry.Id.Value ], nameof( HpEntry.latest_version_id ),
 				includedFields: VersionInfoIncludedFields, token: token )
-				.ConfigureAwait( false ) )?.FirstOrDefault()
-			: await HpVersion.GetRecordByIdAsync(
+				.ConfigureAwait( false ) ).FirstOrDefault()
+			: await HpVersion.GetRecordByIdOrThrowAsync(
 				entry.LatestId.Value, includedFields: VersionInfoIncludedFields, token: token )
 				.ConfigureAwait( false );
 		return ShapeVersionInfo( version );
@@ -202,9 +315,7 @@ public sealed class QueryEntryDetails( IDocumentParserRegistry? parserRegistry =
 		IDocumentMetadataParser? parser = this._parsers.Resolve( filePath );
 		if( parser is null )
 			return null;
-		return await Task.Run(
-			async () => token.IsCancellationRequested ? null : await parser.ExtractPreviewBytesAsync( filePath, token ).ConfigureAwait( false ),
-			token ).ConfigureAwait( false );
+		return await parser.ExtractPreviewBytesAsync( filePath, token ).ConfigureAwait( false );
 	}
 
 	private static async Task<Dictionary<int, DateTime>> LoadReleaseDatesByVersionAsync(
@@ -220,7 +331,9 @@ public sealed class QueryEntryDetails( IDocumentParserRegistry? parserRegistry =
 			ReleaseFields,
 			timeoutMs: OdooRpc.LongTimeout,
 			token: token ).ConfigureAwait( false );
-		if( !res.Ok || res.Value is not { Count: > 0 } rows )
+		if( !res.Ok )
+			throw new OdooException( res.Error ?? "Failed to query release dates." );
+		if( res.Value is not { Count: > 0 } rows )
 			return dates;
 
 		foreach( OdooRow row in rows ) {
@@ -249,16 +362,16 @@ public sealed class QueryEntryDetails( IDocumentParserRegistry? parserRegistry =
 	}
 
 	private static async Task<HpVersion[]> LoadRelatedVersionsAsync( EntryRow entry, string relation, CancellationToken token )
-		=> ( entry switch {
-			{ LatestId: not ( null or 0 ) } => await HpVersion.GetRelatedRecordByIdsAsync<HpVersion>(
+		=> entry switch {
+			{ LatestId: not ( null or 0 ) } => await HpVersion.GetRelatedRecordByIdsOrThrowAsync<HpVersion>(
 				[ entry.LatestId.Value ], relation, includedFields: RelationIncludedFields,
 				insertFields: RelationInsertFields, token: token ).ConfigureAwait( false ),
-			{ Id: not ( null or 0 ) } => await HpEntry.GetRelatedRecordByIdsAsync<HpVersion>(
+			{ Id: not ( null or 0 ) } => await HpEntry.GetRelatedRecordByIdsOrThrowAsync<HpVersion>(
 				[ entry.Id.Value ], $"{nameof( HpEntry.latest_version_id )}.{relation}",
 				includedFields: RelationIncludedFields, insertFields: RelationInsertFields, token: token )
 				.ConfigureAwait( false ),
-			_ => null,
-		} ) ?? [];
+			_ => [],
+		};
 
 	internal static List<HistoryRow> ShapeHistory( HpVersion[] versions, IReadOnlyDictionary<int, HpUser> idToUser )
 		=> ShapeHistory( versions, idToUser, releaseDatesByVersionId: null );

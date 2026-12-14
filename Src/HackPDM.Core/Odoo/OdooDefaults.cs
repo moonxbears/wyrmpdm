@@ -12,6 +12,7 @@ namespace HackPDM.Core.Odoo;
 /// <summary>Connection settings backed by local JSON settings and the OS credential store.</summary>
 public sealed class OdooConnectionSettings( ISettingsProvider? settings ) : IOdooConnectionSummary
 {
+	private readonly Lock _gate = new();
 	private ISettingsProvider? _settings = settings;
 	private string? _user;
 	private string? _pass;
@@ -24,39 +25,78 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings ) : IOdo
 
 	public ISettingsProvider? Settings
 	{
-		get => _settings;
+		get
+		{
+			lock( this._gate )
+				return this._settings;
+		}
 		set
 		{
-			if( ReferenceEquals( _settings, value ) )
-				return;
-			_settings = value;
-			_user = null;
-			_pass = null;
-			_address = null;
-			_port = null;
-			_db = null;
-			_url = null;
-			_credentialTarget = null;
-			_useHttps = null;
+			lock( this._gate )
+			{
+				if( ReferenceEquals( this._settings, value ) )
+					return;
+				this._settings = value;
+				this._user = null;
+				this._pass = null;
+				this._address = null;
+				this._port = null;
+				this._db = null;
+				this._url = null;
+				this._credentialTarget = null;
+				this._useHttps = null;
+			}
 		}
 	}
 
 	private (string? UserName, string? Password)? ReadCreds()
-		=> CrossPlatformCredentialManager.ReadCredential( OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials );
+		=> CrossPlatformCredentialManager.ReadCredential( this.OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials );
 
 	public string? OdooUser
 	{
-		get => !string.IsNullOrEmpty( _user ) ? _user : _user = ReadCreds()?.UserName;
-		set => _user = value;
+		get
+		{
+			lock( this._gate )
+			{
+				if( !string.IsNullOrEmpty( this._user ) )
+					return this._user;
+			}
+			string? readUser = this.ReadCreds()?.UserName;
+			lock( this._gate )
+			{
+				if( string.IsNullOrEmpty( this._user ) )
+					this._user = readUser;
+				return this._user;
+			}
+		}
+		set
+		{
+			lock( this._gate )
+				this._user = value;
+		}
 	}
 
 	public string? OdooPass
 	{
-		get => _pass ??= ReadCreds()?.Password;
-		set => _pass = value;
+		get
+		{
+			lock( this._gate )
+			{
+				if( this._pass is not null )
+					return this._pass;
+			}
+			string? readPass = this.ReadCreds()?.Password;
+			lock( this._gate )
+				return this._pass ??= readPass;
+		}
+		set
+		{
+			lock( this._gate )
+				this._pass = value;
+		}
 	}
 
-	public bool SaveCredentials() => SaveCredentials( OdooUser, OdooPass, OdooCredentialTarget );
+	public bool SaveCredentials() => SaveCredentials( this.OdooUser, this.OdooPass, this.OdooCredentialTarget );
 
 	public static bool SaveCredentials( string? username, string? password, string? credentialName = null )
 	{
@@ -67,94 +107,177 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings ) : IOdo
 	}
 
 	private string? GetSetting( ref string? cache, string key, string? fallback = null )
-		=> cache ??= fallback is null ? _settings?.Get<string>( key ) : _settings?.Get( key, fallback );
+	{
+		ISettingsProvider? provider;
+		lock( this._gate )
+		{
+			if( cache is not null )
+				return cache;
+			provider = this._settings;
+		}
+		string? value = fallback is null ? provider?.Get<string>( key ) : provider?.Get( key, fallback );
+		lock( this._gate )
+		{
+			if( ReferenceEquals( this._settings, provider ) )
+				cache ??= value;
+			return cache ?? value;
+		}
+	}
 
 	private void ApplySetting<T>(
 		ref T cache, T value, string key, bool clearUrl = false, List<KeyValuePair<string, object?>>? batch = null )
 	{
-		cache = value;
-		if( clearUrl )
-			_url = null;
-		if( batch is not null )
-			batch.Add( new( key, value ) );
-		else
-			_settings?.Set( key, value );
+		ISettingsProvider? provider = null;
+		lock( this._gate )
+		{
+			cache = value;
+			if( clearUrl )
+				this._url = null;
+			if( batch is not null )
+				batch.Add( new( key, value ) );
+			else
+				provider = this._settings;
+		}
+		provider?.Set( key, value );
 	}
 
 	private void UpdateCredentialTarget( string? value, List<KeyValuePair<string, object?>>? batch = null )
 	{
-		if( !string.Equals( _credentialTarget, value, StringComparison.Ordinal ) )
-			_user = _pass = null;
-		ApplySetting( ref _credentialTarget, value, nameof( OdooCredentialTarget ), batch: batch );
+		ISettingsProvider? provider = null;
+		lock( this._gate )
+		{
+			if( !string.Equals( this._credentialTarget, value, StringComparison.Ordinal ) )
+				this._user = this._pass = null;
+			this._credentialTarget = value;
+			if( batch is not null )
+				batch.Add( new( nameof( this.OdooCredentialTarget ), value ) );
+			else
+				provider = this._settings;
+		}
+		provider?.Set( nameof( this.OdooCredentialTarget ), value );
 	}
 
 	public string? OdooAddress
 	{
-		get => GetSetting( ref _address, nameof( OdooAddress ) );
-		set => ApplySetting( ref _address, value, nameof( OdooAddress ), clearUrl: true );
+		get => this.GetSetting( ref this._address, nameof( this.OdooAddress ) );
+		set => this.ApplySetting( ref this._address, value, nameof( this.OdooAddress ), clearUrl: true );
 	}
 
 	public string? OdooPort
 	{
-		get => GetSetting( ref _port, nameof( OdooPort ) );
-		set => ApplySetting( ref _port, value, nameof( OdooPort ), clearUrl: true );
+		get => this.GetSetting( ref this._port, nameof( this.OdooPort ) );
+		set => this.ApplySetting( ref this._port, value, nameof( this.OdooPort ), clearUrl: true );
 	}
 
 	public string? OdooDb
 	{
-		get => GetSetting( ref _db, nameof( OdooDb ) );
-		set => ApplySetting( ref _db, value, nameof( OdooDb ) );
+		get => this.GetSetting( ref this._db, nameof( this.OdooDb ) );
+		set => this.ApplySetting( ref this._db, value, nameof( this.OdooDb ) );
 	}
 
 	public bool OdooUseHttps
 	{
-		get => _useHttps ??= _settings?.Get( nameof( OdooUseHttps ), true ) ?? true;
-		set => ApplySetting( ref _useHttps, (bool?)value, nameof( OdooUseHttps ), clearUrl: true );
+		get
+		{
+			ISettingsProvider? provider;
+			lock( this._gate )
+			{
+				if( this._useHttps is { } cached )
+					return cached;
+				provider = this._settings;
+			}
+			bool resolved = provider?.Get( nameof( this.OdooUseHttps ), true ) ?? true;
+			lock( this._gate )
+			{
+				if( ReferenceEquals( this._settings, provider ) )
+					this._useHttps ??= resolved;
+				return this._useHttps ?? resolved;
+			}
+		}
+		set => this.ApplySetting( ref this._useHttps, (bool?)value, nameof( this.OdooUseHttps ), clearUrl: true );
 	}
 
 	public string? OdooUrl
 	{
-		get => _url ??= OdooEndpoint.BuildUrl( OdooAddress, OdooPort, OdooUseHttps );
-		set => _url = value;
+		get
+		{
+			lock( this._gate )
+			{
+				if( this._url is { } cached )
+					return cached;
+			}
+			string? built = OdooEndpoint.BuildUrl( this.OdooAddress, this.OdooPort, this.OdooUseHttps );
+			lock( this._gate )
+				return this._url ??= built;
+		}
+		set
+		{
+			lock( this._gate )
+				this._url = value;
+		}
 	}
 
 	public string? OdooCredentialTarget
 	{
-		get => GetSetting( ref _credentialTarget, nameof( OdooCredentialTarget ), PdmConstants.DefaultOdooCredentials );
-		set => UpdateCredentialTarget( value );
+		get => this.GetSetting( ref this._credentialTarget, nameof( this.OdooCredentialTarget ), PdmConstants.DefaultOdooCredentials );
+		set => this.UpdateCredentialTarget( value );
 	}
 
-	string IOdooConnectionSummary.Address => OdooAddress ?? "";
-	string IOdooConnectionSummary.Port => OdooPort ?? "";
-	string IOdooConnectionSummary.Database => OdooDb ?? "";
-	string IOdooConnectionSummary.User => OdooUser ?? "";
+	string IOdooConnectionSummary.Address => this.OdooAddress ?? "";
+	string IOdooConnectionSummary.Port => this.OdooPort ?? "";
+	string IOdooConnectionSummary.Database => this.OdooDb ?? "";
+	string IOdooConnectionSummary.User => this.OdooUser ?? "";
 	string IOdooConnectionSummary.PwaPath => PwaPaths.Vault;
-	bool IOdooConnectionSummary.UseHttps => OdooUseHttps;
-	bool IOdooConnectionSummary.HasStoredPassword => !string.IsNullOrEmpty( OdooPass );
+	bool IOdooConnectionSummary.UseHttps => this.OdooUseHttps;
+	bool IOdooConnectionSummary.HasStoredPassword => !string.IsNullOrEmpty( this.OdooPass );
 
 	public void ApplyConnectionSettings(
 		string? address, string? port, string? db, bool? useHttps, string? credentialTarget = null )
 	{
 		List<KeyValuePair<string, object?>> batch = new( 5 );
-		ApplyBatch( address, port, db, useHttps, credentialTarget, batch );
+		this.ApplyBatch( address, port, db, useHttps, credentialTarget, batch );
+		ISettingsProvider? provider = this.Settings;
 		if( batch.Count > 0 )
-			_settings?.SetMany( batch );
+			provider?.SetMany( batch );
 	}
 
 	internal void ApplyBatch(
 		string? address, string? port, string? db, bool? useHttps, string? credentialTarget,
 		List<KeyValuePair<string, object?>> batch )
 	{
-		if( address is not null )
-			ApplySetting( ref _address, address, nameof( OdooAddress ), clearUrl: true, batch: batch );
-		if( port is not null )
-			ApplySetting( ref _port, port, nameof( OdooPort ), clearUrl: true, batch: batch );
-		if( db is not null )
-			ApplySetting( ref _db, db, nameof( OdooDb ), batch: batch );
-		if( useHttps is bool https )
-			ApplySetting( ref _useHttps, (bool?)https, nameof( OdooUseHttps ), clearUrl: true, batch: batch );
-		if( credentialTarget is not null )
-			UpdateCredentialTarget( credentialTarget, batch );
+		lock( this._gate )
+		{
+			if( address is not null )
+			{
+				this._address = address;
+				this._url = null;
+				batch.Add( new( nameof( this.OdooAddress ), address ) );
+			}
+			if( port is not null )
+			{
+				this._port = port;
+				this._url = null;
+				batch.Add( new( nameof( this.OdooPort ), port ) );
+			}
+			if( db is not null )
+			{
+				this._db = db;
+				batch.Add( new( nameof( this.OdooDb ), db ) );
+			}
+			if( useHttps is bool https )
+			{
+				this._useHttps = https;
+				this._url = null;
+				batch.Add( new( nameof( this.OdooUseHttps ), (bool?)https ) );
+			}
+			if( credentialTarget is not null )
+			{
+				if( !string.Equals( this._credentialTarget, credentialTarget, StringComparison.Ordinal ) )
+					this._user = this._pass = null;
+				this._credentialTarget = credentialTarget;
+				batch.Add( new( nameof( this.OdooCredentialTarget ), credentialTarget ) );
+			}
+		}
 	}
 }
 
@@ -167,7 +290,16 @@ public sealed record OdooLookupCache
 
 	public static OdooLookupCache Empty { get; } = new();
 
-	public HpNode[]? HpNodes { get; init; }
+	public HpNode[]? HpNodes
+	{
+		get;
+		init
+		{
+			field = value;
+			this.IdToNode = BuildIdToNode( value );
+		}
+	}
+	public Dictionary<int, HpNode> IdToNode { get; init; } = [];
 	public HpNode? MyNode { get; init; }
 	public HpDirectory? HpDirectoryRoot { get; init; }
 	public HpUser[]? HpUsers { get; init; }
@@ -274,34 +406,53 @@ public sealed record OdooLookupCache
 		return false;
 	}
 
-	/// <summary>Resolves the <see cref="HpCategory"/> associated with <paramref name="fileName"/> via type regex or extension.</summary>
-	public bool TryResolveCategory( string? fileName, out HpCategory? category )
+	/// <summary>
+	/// Resolves both the <see cref="HpType"/> and <see cref="HpCategory"/> associated with <paramref name="fileName"/>
+	/// in a single <see cref="TypeRegexMatchers"/> pass, returning <see langword="true"/> when the file type is known.
+	/// </summary>
+	public bool TryResolveTypeAndCategory( string? fileName, out HpType? type, out HpCategory? category )
 	{
+		type = null;
 		category = null;
-		if( TryResolveType( fileName, out HpType? resolved ) && resolved?.cat_id?.id is int catId )
-		{
-			if( IdToCategory.TryGetValue( catId, out HpCategory? byId ) )
-			{
-				category = byId;
+		if( string.IsNullOrWhiteSpace( fileName ) ) {
+			return false;
+		}
+
+		bool knownType = this.TryResolveType( fileName, out type );
+		if( knownType && type?.cat_id?.id is int catId ) {
+			category = this.ResolveCategoryById( catId );
+			if( category is not null ) {
 				return true;
-			}
-			if( HpCategories is { Length: > 0 } categories )
-			{
-				for( int i = 0; i < categories.Length; i++ )
-				{
-					if( categories[ i ].id == catId )
-					{
-						category = categories[ i ];
-						return true;
-					}
-				}
 			}
 		}
 
-		if( string.IsNullOrWhiteSpace( fileName ) )
-			return false;
 		string ext = Path.GetExtension( fileName );
-		return ext.Length > 1 && ExtToCat.TryGetValue( ext, out category );
+		if( ext.Length > 1 ) {
+			_ = this.ExtToCat.TryGetValue( ext, out category );
+		}
+		return knownType;
+	}
+
+	/// <summary>Resolves the <see cref="HpCategory"/> associated with <paramref name="fileName"/> via type regex or extension.</summary>
+	public bool TryResolveCategory( string? fileName, out HpCategory? category )
+	{
+		_ = this.TryResolveTypeAndCategory( fileName, out _, out category );
+		return category is not null;
+	}
+
+	private HpCategory? ResolveCategoryById( int catId )
+	{
+		if( this.IdToCategory.TryGetValue( catId, out HpCategory? byId ) ) {
+			return byId;
+		}
+		if( this.HpCategories is { Length: > 0 } categories ) {
+			for( int i = 0; i < categories.Length; i++ ) {
+				if( categories[ i ].id == catId ) {
+					return categories[ i ];
+				}
+			}
+		}
+		return null;
 	}
 
 	public static Task<OdooLookupCache> LoadAsync( CancellationToken token ) => LoadAsync( progress: null, registerMissingNode: true, token );
@@ -523,6 +674,21 @@ public sealed record OdooLookupCache
 			: new Regex( string.Join( "|", valid ), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled, RegexTimeout );
 	}
 
+	private static Dictionary<int, HpNode> BuildIdToNode( HpNode[]? nodes )
+	{
+		if( nodes is not { Length: > 0 } ) {
+			return [];
+		}
+		Dictionary<int, HpNode> map = new( nodes.Length );
+		for( int i = 0; i < nodes.Length; i++ ) {
+			HpNode node = nodes[ i ];
+			if( node.id is int id and > 0 ) {
+				map.TryAdd( id, node );
+			}
+		}
+		return map;
+	}
+
 	private static Dictionary<TKey, TValue> MapBy<TValue, TKey>(
 		IEnumerable<TValue>? records, Func<TValue, TKey?> key, IEqualityComparer<TKey>? comparer = null ) where TKey : notnull
 	{
@@ -558,9 +724,16 @@ internal static class OdooPrimitivesWiring
 /// <summary>Process-wide Odoo session: connection settings, logged-in user id, and reference lookup cache.</summary>
 public sealed class OdooDefaults
 {
-	public static OdooDefaults Instance { get; set; } = new();
+	private static OdooDefaults s_instance = new();
+	public static OdooDefaults Instance
+	{
+		get => Volatile.Read( ref s_instance );
+		set => Volatile.Write( ref s_instance, value ?? new OdooDefaults() );
+	}
 
 	private OdooLookupCache _lookups = OdooLookupCache.Empty;
+	private int _odooId;
+	private string? _loginError;
 
 	public OdooConnectionSettings Connection { get; }
 	public OdooLookupCache Lookups
@@ -594,8 +767,17 @@ public sealed class OdooDefaults
 
 	private readonly SemaphoreSlim _loginGate = new( 1, 1 );
 
-	public int OdooId { get; set; }
-	public string? LoginError { get; private set; }
+	public int OdooId
+	{
+		get => Volatile.Read( ref this._odooId );
+		set => Volatile.Write( ref this._odooId, value );
+	}
+
+	public string? LoginError
+	{
+		get => Volatile.Read( ref this._loginError );
+		private set => Volatile.Write( ref this._loginError, value );
+	}
 
 	public async ValueTask InitializeLoginAsync( CancellationToken token = default )
 	{
@@ -678,5 +860,6 @@ public sealed class OdooDefaults
 	public Dictionary<string, HpProperty> ExtToProp => Lookups.ExtToProp;
 	public Dictionary<int, HpProperty> IdToProp => Lookups.IdToProp;
 	public Dictionary<int, HpUser> IdToUser => Lookups.IdToUser;
-	public Dictionary<int, HpCategory> IdToCategory => Lookups.IdToCategory;
+	public Dictionary<int, HpCategory> IdToCategory => this.Lookups.IdToCategory;
+	public Dictionary<int, HpNode> IdToNode => this.Lookups.IdToNode;
 }

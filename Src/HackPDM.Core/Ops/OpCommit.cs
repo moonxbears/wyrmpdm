@@ -141,7 +141,8 @@ internal sealed class OpCommit : IOp<OpCommitRequest, OpCommitPlan, OpCommitExec
 			}
 			if( Directory.Exists( rawPath ) ) {
 				(List<HackFile> folderFiles, List<BrokenDependency> folderBroken) =
-					DependencyScanner.ScanFolder( rawPath, sharedResolver, isSandboxed, context.Token, parsers );
+					await DependencyScanner.ScanFolderAsync( rawPath, sharedResolver, isSandboxed, context.Token, parsers )
+						.ConfigureAwait( false );
 				foreach( HackFile f in folderFiles )
 					collected.Add( f );
 				brokenDeps.AddRange( folderBroken );
@@ -150,7 +151,8 @@ internal sealed class OpCommit : IOp<OpCommitRequest, OpCommitPlan, OpCommitExec
 					continue;
 				if( DependencyScanner.IsParsable( hf.FullPath, parsers ) ) {
 					(bool ok, List<HackFile> depFiles, List<BrokenDependency> depBroken) =
-						DependencyScanner.ScanSingle( hf, sharedResolver, isSandboxed, context.Token, parsers );
+						await DependencyScanner.ScanSingleAsync( hf, sharedResolver, isSandboxed, context.Token, parsers )
+							.ConfigureAwait( false );
 					if( ok ) {
 						foreach( HackFile f in depFiles )
 							collected.Add( f );
@@ -282,7 +284,7 @@ internal sealed class OpCommit : IOp<OpCommitRequest, OpCommitPlan, OpCommitExec
 				.ConfigureAwait( false );
 
 			(string? stageError, List<PdmItemError> stageItemErrors) = await StageBatchAsync(
-				staged, commit, directoryCache, remoteByServerName, context, plan.SharedResolver,
+				plan, staged, commit, directoryCache, remoteByServerName, context, plan.SharedResolver,
 				plan.IgnoreReadErrors, plan.SandboxedRoots, stagedEntryIds, stagedVersionIds, plan.DocumentParsers )
 				.ConfigureAwait( false );
 			if( stageError is not null ) {
@@ -585,6 +587,7 @@ internal sealed class OpCommit : IOp<OpCommitRequest, OpCommitPlan, OpCommitExec
 	}
 
 	private static async Task<(string? Error, List<PdmItemError> ItemErrors)> StageBatchAsync(
+		OpCommitPlan plan,
 		(HackFile File, bool InOdoo)[] staged,
 		HpPDMCommit commit,
 		Dictionary<string, StagedDirectoryRef> directoryCache,
@@ -639,11 +642,13 @@ internal sealed class OpCommit : IOp<OpCommitRequest, OpCommitPlan, OpCommitExec
 		} catch( OperationCanceledException ) when(
 			  !context.Token.IsCancellationRequested && Volatile.Read( ref stageFailed ) != 0 ) {
 		} catch( OperationCanceledException ) {
+			plan.Cleared = true;
 			await SafeClearCommitAsync( commit ).ConfigureAwait( false );
 			throw;
 		}
 
 		if( Volatile.Read( ref stageFailed ) != 0 ) {
+			plan.Cleared = true;
 			await SafeClearCommitAsync( commit ).ConfigureAwait( false );
 			return ($"Commit failed: {Volatile.Read( ref lastStageError ) ?? "staging failed; changes rolled back."}", [ .. stageErrors ]);
 		}

@@ -97,7 +97,7 @@ public static class ProfileStore
 
 	public static SavedProfileData Template => new()
 	{
-		OdooAddress = "10.0.0.68",
+		OdooAddress = "",
 		OdooCredentialTarget = PdmConstants.DefaultOdooCredentials,
 		OdooDb = "odoopdm",
 		OdooPort = "443",
@@ -180,7 +180,12 @@ public static class ProfileStore
 	}
 
 	public static Task ApplyAsync( SavedProfileData profile, CancellationToken token = default )
-		=> Task.Run( () => Apply( profile ), token );
+	{
+		if( token.IsCancellationRequested )
+			return Task.FromCanceled( token );
+		Apply( profile );
+		return Task.CompletedTask;
+	}
 
 	public static async Task<SavedProfileData?> ReadAsync( string path )
 	{

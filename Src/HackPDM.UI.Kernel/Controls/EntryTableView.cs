@@ -116,6 +116,8 @@ public sealed partial class EntryTableView : TableView
 	private readonly HashSet<TableViewRow> _realizedRows = [];
 	private readonly HashSet<object> _justAddedByTableView = [];
 	private readonly UiSubscriptionScope _loadedScope = new();
+	private HashSet<object>? _selectedLookup;
+	private bool _selectedLookupDirty = true;
 	private TableViewRow? _hoveredRow;
 	private object? _lastHoverSource;
 	private bool _isTableLoaded;
@@ -125,7 +127,7 @@ public sealed partial class EntryTableView : TableView
 	private bool _alternateRefreshScheduled;
 	private List<object>? _expectedSelectionAfterRelease;
 #if !WINDOWS
-	private const long CellRepairFrameBudgetMs = 4;
+	private const long CellRepairFrameBudgetMs = 6;
 	private const int ImmediateRepairRowThreshold = 25;
 	private const int MaxCellRepairRetries = 12;
 	private readonly Queue<TableViewRow> _pendingCellRepairs = new();
@@ -341,17 +343,42 @@ public sealed partial class EntryTableView : TableView
 
 	private void OnTableSelectionChanged( object sender, SelectionChangedEventArgs e )
 	{
-		if( _isUpdatingSelection )
+		this._selectedLookupDirty = true;
+		if( this._isUpdatingSelection )
 			return;
 		if( e.AddedItems is { Count: > 0 } ) {
 			foreach( object added in e.AddedItems )
-				_justAddedByTableView.Add( added );
-			ScheduleClearJustAdded();
-			int idx = Items.IndexOf( e.AddedItems[ e.AddedItems.Count - 1 ] );
+				this._justAddedByTableView.Add( added );
+			this.ScheduleClearJustAdded();
+			int idx = this.Items.IndexOf( e.AddedItems[ e.AddedItems.Count - 1 ] );
 			if( idx >= 0 )
-				_anchorIndex = idx;
+				this._anchorIndex = idx;
 		}
-		RefreshAllRowHighlights();
+		int deltaCount = ( e.AddedItems?.Count ?? 0 ) + ( e.RemovedItems?.Count ?? 0 );
+		if( deltaCount is > 0 and <= 4 && this._realizedRows.Count > 8 ) {
+			HashSet<object>? selectedSet = this.GetSelectedSet();
+			HighlightPalette palette = EnsureHighlightPalette( this );
+			bool allRealized = true;
+			if( e.RemovedItems is { Count: > 0 } ) {
+				for( int i = 0; i < e.RemovedItems.Count; i++ ) {
+					if( this.ContainerFromItem( e.RemovedItems[ i ] ) is TableViewRow row && this._realizedRows.Contains( row ) )
+						this.UpdateRowHighlightCore( row, NormalizeItem( row.Content ), selectedSet, palette );
+					else
+						allRealized = false;
+				}
+			}
+			if( e.AddedItems is { Count: > 0 } ) {
+				for( int i = 0; i < e.AddedItems.Count; i++ ) {
+					if( this.ContainerFromItem( e.AddedItems[ i ] ) is TableViewRow row && this._realizedRows.Contains( row ) )
+						this.UpdateRowHighlightCore( row, NormalizeItem( row.Content ), selectedSet, palette );
+					else
+						allRealized = false;
+				}
+			}
+			if( allRealized )
+				return;
+		}
+		this.RefreshAllRowHighlights();
 	}
 
 	private void ScheduleClearJustAdded()
@@ -593,11 +620,14 @@ public sealed partial class EntryTableView : TableView
 
 	private void MutateSelectionBatch( Action mutate, Func<bool>? notify = null )
 	{
-		UiGuards.RunSuppressed( ref _isUpdatingSelection, mutate );
+		UiGuards.RunSuppressed( ref this._isUpdatingSelection, () => {
+			mutate();
+			this._selectedLookupDirty = true;
+		} );
 
 		if( notify is null || notify() ) {
-			RefreshAllRowHighlights();
-			SelectionBatchCompleted?.Invoke( this, EventArgs.Empty );
+			this.RefreshAllRowHighlights();
+			this.SelectionBatchCompleted?.Invoke( this, EventArgs.Empty );
 		}
 	}
 
@@ -630,23 +660,37 @@ public sealed partial class EntryTableView : TableView
 		UpdateRowHighlightCore( row, NormalizeItem( row.Content ), selectedSet: null, palette );
 	}
 
+	private HashSet<object>? GetSelectedSet()
+	{
+		if( this.SelectionMode == ListViewSelectionMode.None || this.SelectedItems.Count <= 1 )
+			return null;
+		if( this._selectedLookupDirty || this._selectedLookup is null ) {
+			this._selectedLookup ??= new HashSet<object>( this.SelectedItems.Count );
+			this._selectedLookup.Clear();
+			for( int i = 0; i < this.SelectedItems.Count; i++ ) {
+				if( this.SelectedItems[ i ] is { } item )
+					this._selectedLookup.Add( item );
+			}
+			this._selectedLookupDirty = false;
+		}
+		return this._selectedLookup;
+	}
+
 	private void RefreshAllRowHighlights()
 	{
-		if( _realizedRows.Count == 0 )
+		if( this._realizedRows.Count == 0 )
 			return;
-		HashSet<object>? selectedSet = SelectionMode != ListViewSelectionMode.None && SelectedItems.Count > 1
-			? [ .. SelectedItems ]
-			: null;
+		HashSet<object>? selectedSet = this.GetSelectedSet();
 		HighlightPalette palette = EnsureHighlightPalette( this );
-		foreach( TableViewRow row in _realizedRows )
-			UpdateRowHighlightCore( row, NormalizeItem( row.Content ), selectedSet, palette );
+		foreach( TableViewRow row in this._realizedRows )
+			this.UpdateRowHighlightCore( row, NormalizeItem( row.Content ), selectedSet, palette );
 	}
 
 	private void UpdateRowHighlight( TableViewRow row, object? item, int itemIndex = -1 )
-		=> UpdateRowHighlightCore(
+		=> this.UpdateRowHighlightCore(
 			row,
 			NormalizeItem( item ) ?? NormalizeItem( row.Content ),
-			selectedSet: null,
+			this.GetSelectedSet(),
 			EnsureHighlightPalette( row ),
 			itemIndex );
 
@@ -682,7 +726,7 @@ public sealed partial class EntryTableView : TableView
 		int itemIndex = -1 )
 	{
 		int resolvedIndex = UseAlternatingRowColors
-			? ( itemIndex >= 0 ? itemIndex : IndexFromContainer( row ) )
+			? ( itemIndex >= 0 ? itemIndex : ( host.PendingItemIndex >= 0 ? host.PendingItemIndex : IndexFromContainer( row ) ) )
 			: -1;
 		ApplyOverlayVisuals(
 			host,
@@ -1185,18 +1229,18 @@ public sealed partial class EntryTableView : TableView
 
 	private void EnsureRowCellsSoon( TableViewRow row )
 	{
-		if( row.IsLoaded && _realizedRows.Count <= ImmediateRepairRowThreshold )
-		{
-			var (visibleColumns, visibleScrollable) = CountVisibleColumns();
-			if( RepairRowCells( row, visibleColumns, visibleScrollable ) )
-			{
-				_repairRetryCounts.Remove( row );
-				UpdateRowHighlight( row, row.Content );
+		if( row.IsLoaded && this._pendingCellRepairs.Count <= ImmediateRepairRowThreshold ) {
+			(int visibleColumns, int visibleScrollable) = this.CountVisibleColumns();
+			if( row.Cells.Count >= visibleColumns && visibleScrollable == 0 )
+				return;
+			if( this.RepairRowCells( row, visibleColumns, visibleScrollable ) ) {
+				this._repairRetryCounts.Remove( row );
+				this.UpdateRowHighlight( row, row.Content );
 				return;
 			}
 		}
-		if( EnqueueCellRepair( row ) )
-			ScheduleCellRepairDrain();
+		if( this.EnqueueCellRepair( row ) )
+			this.ScheduleCellRepairDrain();
 	}
 
 	private void RepairAllRowCellsSoon()

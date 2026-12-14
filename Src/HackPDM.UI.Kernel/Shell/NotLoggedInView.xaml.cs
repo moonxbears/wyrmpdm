@@ -7,6 +7,7 @@ using HackPDM.UI.Kernel.Hosting;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 
 namespace HackPDM.Shell;
@@ -66,11 +67,14 @@ public sealed partial class NotLoggedInView : Page
 	{
 		this._scope.Clear();
 		this._actionsHost = null;
+		this.SessionGateRoot.Children.Clear();
+		DetachFromVisualParent( this.DefaultGateContent );
 	}
 
 	private void ApplySessionGateContent()
 	{
 		this.SessionGateRoot.Children.Clear();
+		DetachFromVisualParent( this.DefaultGateContent );
 		if( this._components is not null
 			&& this._components.TryCreateElement( UiSlotKeys.ShellSessionGate, this._services, out UIElement? customGate )
 			&& customGate is not null ) {
@@ -93,5 +97,24 @@ public sealed partial class NotLoggedInView : Page
 			this._services,
 			new SlotToolbarOptions( ButtonStyle: buttonStyle ) );
 		this._scope.Add( this._actionsHost );
+	}
+
+	private static void DetachFromVisualParent( UIElement element )
+	{
+		DependencyObject? parent = VisualTreeHelper.GetParent( element );
+		switch( parent ) {
+			case Panel panel:
+			panel.Children.Remove( element );
+			break;
+			case Border border when ReferenceEquals( border.Child, element ):
+			border.Child = null;
+			break;
+			case ContentControl contentControl when ReferenceEquals( contentControl.Content, element ):
+			contentControl.Content = null;
+			break;
+			case ContentPresenter contentPresenter when ReferenceEquals( contentPresenter.Content, element ):
+			contentPresenter.Content = null;
+			break;
+		}
 	}
 }

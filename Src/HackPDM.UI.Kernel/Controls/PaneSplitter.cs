@@ -1,5 +1,6 @@
 using System;
 
+using HackPDM.Core.Configuration;
 using HackPDM.Infrastructure;
 using HackPDM.UI.Kernel.Hosting;
 
@@ -130,7 +131,8 @@ public sealed partial class PaneSplitter : UserControl
 		try {
 			this.ProtectedCursor = InputSystemCursor.Create(
 				isVertical ? InputSystemCursorShape.SizeWestEast : InputSystemCursorShape.SizeNorthSouth );
-		} catch {
+		} catch( Exception ex ) {
+			HackLogger.Debug( nameof( PaneSplitter ), $"Could not assign ProtectedCursor: {ex.Message}", ex );
 		}
 		this.UpdateVisualState();
 	}

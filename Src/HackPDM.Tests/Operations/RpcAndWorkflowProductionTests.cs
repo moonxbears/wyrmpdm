@@ -47,19 +47,26 @@ public sealed class RpcAndWorkflowProductionTests
 	[Fact]
 	public async Task OdooDefaults_InitializeLoginAsync_ConcurrentCalls_LoginOnlyOnce()
 	{
+		using RpcGate gate = new();
 		int loginCount = 0;
 		await using OdooTestHost host = OdooMock.Create()
 			.On( "common", "login", _ =>
 			{
 				Interlocked.Increment( ref loginCount );
-				Thread.Sleep( 60 );
-				return 77;
+				return gate.Enter<int>( 77 );
 			} )
 			.Default( (object?)null )
 			.Host();
 		OdooDefaults.Instance.OdooId = 0;
 
-		await Task.WhenAll( Enumerable.Range( 0, 3 ).Select( _ => OdooDefaults.Instance.InitializeLoginAsync().AsTask() ) );
+		Task[] loginTasks = [ .. Enumerable.Range( 0, 3 ).Select( _ => OdooDefaults.Instance.InitializeLoginAsync().AsTask() ) ];
+		try {
+			gate.WaitStarted();
+			Assert.All( loginTasks, static t => Assert.False( t.IsCompleted ) );
+		} finally {
+			gate.Release();
+		}
+		await Task.WhenAll( loginTasks );
 		Assert.Equal( 1, loginCount );
 		Assert.Equal( 77, OdooDefaults.Instance.OdooId );
 	}
@@ -745,12 +752,13 @@ public sealed class RpcAndWorkflowProductionTests
 
 		watcher.Watch( root1.Path );
 		Directory.Delete( root1.Path, recursive: true );
-		await Task.Delay( 1300 );
 		Assert.False( Directory.Exists( root1.Path ) );
 
 		watcher.Watch( root2.Path );
-		await File.WriteAllTextAsync( root2.Combine( "fresh.txt" ), "ok" );
-		await Task.Delay( 900 );
+		string freshPath = root2.Combine( "fresh.txt" );
+		await File.WriteAllTextAsync( freshPath, "ok" );
+		await TestKit.WaitUntilAsync( () => seen.Any( c => string.Equals( c.FullPath, freshPath, PwaPaths.PathComparison ) ) );
+		Assert.False( Directory.Exists( root1.Path ) );
 		Assert.DoesNotContain( seen, c => c.FullPath.StartsWith( root1.Path, StringComparison.OrdinalIgnoreCase ) );
 	}
 

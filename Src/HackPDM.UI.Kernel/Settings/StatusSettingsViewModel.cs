@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.Threading;
 using System.Threading.Tasks;
 
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -29,6 +30,8 @@ public sealed partial class StatusSettingsViewModel : OperationLockedViewModelBa
 	private readonly LoginSession? _session;
 	private readonly IPdmWorkflowService? _workflow;
 	private readonly IPdmReadClient? _reads;
+	private CancellationTokenSource? _refreshCts;
+	private long _refreshVersion;
 
 	public StatusSettingsViewModel(
 		StatusDialogViewModel statusLog,
@@ -77,19 +80,21 @@ public sealed partial class StatusSettingsViewModel : OperationLockedViewModelBa
 	{
 		this._statusLog.PropertyChanged += this.OnStatusLogPropertyChanged;
 		this.NotifyOperationCommands();
-		_ = this.RefreshSavedDownloadStateAsync();
+		this.ScheduleRefreshSavedDownloadState();
 	}
 
 	protected override void OnDetached()
 	{
 		this._statusLog.PropertyChanged -= this.OnStatusLogPropertyChanged;
+		Interlocked.Increment( ref this._refreshVersion );
+		CtsHelper.CancelAndDispose( ref this._refreshCts );
 	}
 
 	protected override void OnOperationLockChanged()
 	{
 		this.NotifyOperationCommands();
 		if( !this.IsOperationActive ) {
-			_ = this.RefreshSavedDownloadStateAsync();
+			this.ScheduleRefreshSavedDownloadState();
 		}
 	}
 
@@ -111,7 +116,7 @@ public sealed partial class StatusSettingsViewModel : OperationLockedViewModelBa
 			}
 			this.NotifyOperationCommands();
 			if( !this._statusLog.IsInProcess ) {
-				_ = this.RefreshSavedDownloadStateAsync();
+				this.ScheduleRefreshSavedDownloadState();
 			}
 		} );
 	}
@@ -209,12 +214,38 @@ public sealed partial class StatusSettingsViewModel : OperationLockedViewModelBa
 		}
 	}
 
+	private void ScheduleRefreshSavedDownloadState()
+	{
+		Task refreshTask = this.RefreshSavedDownloadStateAsync();
+		if( refreshTask.IsCompleted ) {
+			if( refreshTask.IsFaulted && refreshTask.Exception is { } ex ) {
+				HackLogger.Warn( "StatusSettings", $"Could not inspect saved download checkpoint: {ex.GetBaseException().Message}", ex.GetBaseException() );
+			}
+			return;
+		}
+		_ = refreshTask.ContinueWith(
+			static t => {
+				if( t.Exception is { } ex ) {
+					HackLogger.Warn( "StatusSettings", $"Could not inspect saved download checkpoint: {ex.GetBaseException().Message}", ex.GetBaseException() );
+				}
+			},
+			CancellationToken.None,
+			TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+			TaskScheduler.Default );
+	}
+
 	private async Task RefreshSavedDownloadStateAsync()
 	{
+		long version = Interlocked.Increment( ref this._refreshVersion );
+		CancellationTokenSource cts = CtsHelper.Replace( ref this._refreshCts );
+		CancellationToken token = cts.Token;
 		try {
 			PdmResult<DownloadResumeDto?> result = this._reads is not null
-				? await this._reads.GetResumableDownloadAsync().ConfigureAwait( false )
+				? await this._reads.GetResumableDownloadAsync( token ).ConfigureAwait( false )
 				: PdmResult<DownloadResumeDto?>.Success( null );
+			if( token.IsCancellationRequested || version != Volatile.Read( ref this._refreshVersion ) ) {
+				return;
+			}
 			DownloadResumeDto? saved = result.IsSuccess ? result.Value : null;
 			bool hasSaved = saved is { IsValid: true };
 			string summary = hasSaved
@@ -223,9 +254,15 @@ public sealed partial class StatusSettingsViewModel : OperationLockedViewModelBa
 					: $"{saved.OperationName}: {saved.RemainingVersionIds.Count} file(s) remaining" )
 				: "No unfinished download checkpoint is currently saved.";
 			UiDispatcher.RunOrPost( () => {
+				if( !this.LockGate.IsAttached
+					|| token.IsCancellationRequested
+					|| version != Volatile.Read( ref this._refreshVersion ) ) {
+					return;
+				}
 				this.HasSavedDownload = hasSaved;
 				this.SavedDownloadStatusText = summary;
 			} );
+		} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
 		} catch( Exception ex ) {
 			HackLogger.Warn( "StatusSettings", $"Could not inspect saved download checkpoint: {ex.Message}", ex );
 		}

@@ -293,23 +293,21 @@ public static class WindowStateTracker
 			CaptureNow( save: !string.Equals( PresetKey, WindowPresetKeys.MainWindow, StringComparison.Ordinal ) );
 			IsClosed = true;
 			StopSaveTimer();
-			try
-			{
+			try {
 				if( window.AppWindow is { } appWindow )
 					appWindow.Changed -= OnAppWindowChanged;
+			} catch( Exception ex ) {
+				HackLogger.Debug( nameof( WindowStateTracker ), $"Could not detach AppWindow.Changed on close: {ex.Message}", ex );
 			}
-			catch { }
 			window.Closed -= OnWindowClosed;
 		}
 
 		private static OverlappedPresenterState GetPresenterState( AppWindow appWindow )
 		{
-			try
-			{
+			try {
 				return appWindow.Presenter is OverlappedPresenter o ? o.State : OverlappedPresenterState.Restored;
-			}
-			catch
-			{
+			} catch( Exception ex ) {
+				HackLogger.Debug( nameof( WindowStateTracker ), $"Could not read AppWindow presenter state: {ex.Message}", ex );
 				return OverlappedPresenterState.Restored;
 			}
 		}

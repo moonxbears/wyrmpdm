@@ -51,43 +51,50 @@ public static class PdmOperationStream
 				SingleReader = true,
 			} );
 
-		SynchronousChannelProgress<TOutcome> progress = new( channel.Writer );
+		SynchronousChannelProgress<TOutcome> progress = new( channel.Writer, ct );
+		Task<PdmResult<TOutcome>> work = ProduceAsync( run, channel.Writer, progress, ct );
 
-		Task<PdmResult<TOutcome>> work = Task.Run( async () =>
-		{
-			try
-			{
-				PdmResult<TOutcome> outcome = await run( progress, ct ).ConfigureAwait( false );
-				await progress.FlushAsync().ConfigureAwait( false );
-				await channel.Writer.WriteAsync( new PdmOperationEvent<TOutcome>( Outcome: outcome ), CancellationToken.None ).ConfigureAwait( false );
-				channel.Writer.TryComplete();
-				return outcome;
+		try {
+			await foreach( PdmOperationEvent<TOutcome> item in channel.Reader.ReadAllAsync( ct ).ConfigureAwait( false ) )
+				yield return item;
+		} finally {
+			channel.Writer.TryComplete();
+			try {
+				await work.ConfigureAwait( false );
+			} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
 			}
-			catch( OperationCanceledException ) when( ct.IsCancellationRequested )
-			{
-				await progress.FlushAsync().ConfigureAwait( false );
-				PdmResult<TOutcome> cancelled = PdmResult<TOutcome>.Failure( PdmErrorCode.Cancelled, "Operation cancelled." );
-				await channel.Writer.WriteAsync( new PdmOperationEvent<TOutcome>( Outcome: cancelled ), CancellationToken.None ).ConfigureAwait( false );
-				channel.Writer.TryComplete();
-				return cancelled;
-			}
-			catch( Exception ex )
-			{
-				await progress.FlushAsync().ConfigureAwait( false );
-				PdmResult<TOutcome> failed = PdmResult<TOutcome>.Failure( PdmErrorCode.InternalError, ex.Message );
-				await channel.Writer.WriteAsync( new PdmOperationEvent<TOutcome>( Outcome: failed ), CancellationToken.None ).ConfigureAwait( false );
-				channel.Writer.TryComplete();
-				return failed;
-			}
-		}, CancellationToken.None );
-
-		await foreach( PdmOperationEvent<TOutcome> item in channel.Reader.ReadAllAsync( ct ).ConfigureAwait( false ) )
-			yield return item;
-
-		await work.ConfigureAwait( false );
+		}
 	}
 
-	private sealed class SynchronousChannelProgress<TOutcome>( ChannelWriter<PdmOperationEvent<TOutcome>> writer )
+	private static async Task<PdmResult<TOutcome>> ProduceAsync<TOutcome>(
+		Func<IProgress<PdmProgressEvent>, CancellationToken, Task<PdmResult<TOutcome>>> run,
+		ChannelWriter<PdmOperationEvent<TOutcome>> writer,
+		SynchronousChannelProgress<TOutcome> progress,
+		CancellationToken ct )
+	{
+		PdmResult<TOutcome> outcome;
+		try {
+			outcome = await run( progress, ct ).ConfigureAwait( false );
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
+			outcome = PdmResult<TOutcome>.Failure( PdmErrorCode.Cancelled, "Operation cancelled." );
+		} catch( Exception ex ) {
+			outcome = PdmResult<TOutcome>.Failure( PdmErrorCode.InternalError, ex.Message );
+		}
+
+		try {
+			await progress.FlushAsync().ConfigureAwait( false );
+			await writer.WriteAsync( new PdmOperationEvent<TOutcome>( Outcome: outcome ), ct ).ConfigureAwait( false );
+		} catch( OperationCanceledException ) when( ct.IsCancellationRequested ) {
+		} catch( ChannelClosedException ) {
+		} finally {
+			writer.TryComplete();
+		}
+		return outcome;
+	}
+
+	private sealed class SynchronousChannelProgress<TOutcome>(
+		ChannelWriter<PdmOperationEvent<TOutcome>> writer,
+		CancellationToken ct )
 		: IProgress<PdmProgressEvent>
 	{
 		private readonly Lock _gate = new();
@@ -95,6 +102,9 @@ public static class PdmOperationStream
 
 		public void Report( PdmProgressEvent ev )
 		{
+			if( ct.IsCancellationRequested )
+				return;
+
 			PdmOperationEvent<TOutcome> item = new( Progress: ev );
 			if( ev.Kind == PdmProgressKind.TransferBytes ) {
 				writer.TryWrite( item );
@@ -104,29 +114,31 @@ public static class PdmOperationStream
 			if( writer.TryWrite( item ) )
 				return;
 
-			Task overflow = WriteOverflowSafeAsync( writer, item );
-			lock( _gate )
-				( _overflowWrites ??= [] ).Add( overflow );
+			Task overflow = WriteOverflowSafeAsync( writer, item, ct );
+			lock( this._gate )
+				( this._overflowWrites ??= [] ).Add( overflow );
 		}
 
 		public Task FlushAsync()
 		{
 			Task[]? pending;
-			lock( _gate ) {
-				if( _overflowWrites is not { Count: > 0 } )
+			lock( this._gate ) {
+				if( this._overflowWrites is not { Count: > 0 } )
 					return Task.CompletedTask;
-				pending = [ .. _overflowWrites ];
-				_overflowWrites.Clear();
+				pending = [ .. this._overflowWrites ];
+				this._overflowWrites.Clear();
 			}
 			return Task.WhenAll( pending );
 		}
 
 		private static async Task WriteOverflowSafeAsync(
 			ChannelWriter<PdmOperationEvent<TOutcome>> channelWriter,
-			PdmOperationEvent<TOutcome> item )
+			PdmOperationEvent<TOutcome> item,
+			CancellationToken cancellationToken )
 		{
 			try {
-				await channelWriter.WriteAsync( item, CancellationToken.None ).ConfigureAwait( false );
+				await channelWriter.WriteAsync( item, cancellationToken ).ConfigureAwait( false );
+			} catch( OperationCanceledException ) when( cancellationToken.IsCancellationRequested ) {
 			} catch( ChannelClosedException ) {
 			}
 		}

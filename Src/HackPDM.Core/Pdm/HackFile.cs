@@ -71,25 +71,14 @@ public sealed class HackFile
 		get;
 		set
 		{
-			if( OverwriteDate != default )
+			if( this.OverwriteDate != default )
 			{
-				field = OverwriteDate;
+				field = this.OverwriteDate;
 				return;
 			}
-			if( field == default )
-			{
-				field = value == default
-					? ( Info is { Exists: true } info ? info.LastWriteTime.ToUniversalTime() : default )
-					: value;
-				return;
-			}
-			if( Exists is true )
-			{
-				Info?.LastWriteTime = value;
-				field = value == default ? ( Info?.LastWriteTime.ToUniversalTime() ?? default ) : value;
-				return;
-			}
-			field = value;
+			field = value == default && field == default
+				? ( this.Info is { Exists: true } info ? info.LastWriteTime.ToUniversalTime() : default )
+				: value;
 		}
 	}
 
@@ -183,7 +172,18 @@ public sealed class HackFile
 
 	public HackFile( string? fullPath ) => PopulateFromPath( fullPath, null, initWithFileInfo: true, computeChecksum: true );
 
-	public void SetModifiedDate( DateTime date ) => OverwriteDate = date;
+	public void SetModifiedDate( DateTime date ) => this.OverwriteDate = date;
+
+	public void SetLastWriteTime( DateTime timestamp )
+	{
+		if( timestamp == default )
+			throw new ArgumentOutOfRangeException( nameof( timestamp ), "Timestamp must be non-default." );
+		DateTime utc = timestamp.Kind == DateTimeKind.Local
+			? timestamp.ToUniversalTime()
+			: DateTime.SpecifyKind( timestamp, DateTimeKind.Utc );
+		this.ModifiedDate = utc;
+		this.ApplyLocalAttribute( "set modified date", info => info.LastWriteTimeUtc = utc );
+	}
 	public string? GetChecksum() => Checksum ??= Checksums.OfFile( FullPath );
 
 	internal void ApplyModifiedDateToLocal()

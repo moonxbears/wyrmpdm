@@ -298,7 +298,7 @@ public sealed partial class SearchOdooViewModel : OperationViewModel
 				this.AllVersions,
 				this.PresentLocally,
 				this._searchFilters );
-			Result<List<SearchRow>> result = await this._search.SearchWithStatusAsync( query, token );
+			Result<List<SearchRow>> result = await Task.Run( () => this._search.SearchWithStatusAsync( query, token ), token );
 			if( token.IsCancellationRequested || !ReferenceEquals( Volatile.Read( ref this._searchCts ), localCts ) ) {
 				return;
 			}

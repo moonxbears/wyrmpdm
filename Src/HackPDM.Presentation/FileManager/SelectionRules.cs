@@ -61,7 +61,7 @@ public static class SelectionRules
 
 		for( int g = 0; g < groups.Count; g++ )
 		{
-			var (isExpanded, items) = groups[ g ];
+			(bool isExpanded, IReadOnlyList<EntryRow> items) = groups[ g ];
 			if( isExpanded )
 				continue;
 			for( int i = 0; i < items.Count; i++ )

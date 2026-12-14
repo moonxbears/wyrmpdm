@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -476,25 +478,77 @@ public sealed class PdmReadClient(
 				if( entryIds.Length == 0 )
 					return PdmResult<IReadOnlyDictionary<int, EntryDetailsBundleDto>>.Success( new Dictionary<int, EntryDetailsBundleDto>() );
 
-				Dictionary<int, EntryDetailsBundleDto> result = new( entryIds.Length );
-				foreach( int id in entryIds ) {
-					token.ThrowIfCancellationRequested();
-					EntryDetailQuery single = new( id );
-					IReadOnlyList<VersionHistoryDto> history = query.IncludeHistory
-						? ( await this.GetEntryHistoryCoreAsync( single, token ).ConfigureAwait( false ) ).Value ?? []
-						: [];
-					IReadOnlyList<VersionRelationDto> parents = query.IncludeParents
-						? ( await this.GetEntryParentsCoreAsync( single, token ).ConfigureAwait( false ) ).Value ?? []
-						: [];
-					IReadOnlyList<VersionRelationDto> children = query.IncludeChildren
-						? ( await this.GetEntryChildrenCoreAsync( single, token ).ConfigureAwait( false ) ).Value ?? []
-						: [];
-					IReadOnlyList<VersionPropertyDto> props = query.IncludeProperties
-						? ( await this.GetEntryPropertiesCoreAsync( single, token ).ConfigureAwait( false ) ).Value ?? []
-						: [];
-					result[ id ] = new EntryDetailsBundleDto( id, history, parents, children, props );
+				ConcurrentDictionary<int, EntryDetailsBundleDto> bundles = new();
+				ConcurrentQueue<PdmItemError> itemErrors = new();
+				try {
+					ParallelOptions options = AsyncHelper.ParallelOptions(
+						Math.Min( entryIds.Length, OdooRpc.ChunkParallelism ), token );
+					await Parallel.ForEachAsync( entryIds, options, async ( id, itemCt ) => {
+						EntryDetailQuery single = new( id );
+						Task<PdmResult<IReadOnlyList<VersionHistoryDto>>>? historyTask = query.IncludeHistory
+							? this.GetEntryHistoryCoreAsync( single, itemCt )
+							: null;
+						Task<PdmResult<IReadOnlyList<VersionRelationDto>>>? parentsTask = query.IncludeParents
+							? this.GetEntryParentsCoreAsync( single, itemCt )
+							: null;
+						Task<PdmResult<IReadOnlyList<VersionRelationDto>>>? childrenTask = query.IncludeChildren
+							? this.GetEntryChildrenCoreAsync( single, itemCt )
+							: null;
+						Task<PdmResult<IReadOnlyList<VersionPropertyDto>>>? propsTask = query.IncludeProperties
+							? this.GetEntryPropertiesCoreAsync( single, itemCt )
+							: null;
+
+						PdmResult<IReadOnlyList<VersionHistoryDto>> historyRes = historyTask is not null
+							? await historyTask.ConfigureAwait( false )
+							: PdmResult<IReadOnlyList<VersionHistoryDto>>.Success( [] );
+						PdmResult<IReadOnlyList<VersionRelationDto>> parentsRes = parentsTask is not null
+							? await parentsTask.ConfigureAwait( false )
+							: PdmResult<IReadOnlyList<VersionRelationDto>>.Success( [] );
+						PdmResult<IReadOnlyList<VersionRelationDto>> childrenRes = childrenTask is not null
+							? await childrenTask.ConfigureAwait( false )
+							: PdmResult<IReadOnlyList<VersionRelationDto>>.Success( [] );
+						PdmResult<IReadOnlyList<VersionPropertyDto>> propsRes = propsTask is not null
+							? await propsTask.ConfigureAwait( false )
+							: PdmResult<IReadOnlyList<VersionPropertyDto>>.Success( [] );
+
+						PdmError? firstError = historyRes.Error ?? parentsRes.Error ?? childrenRes.Error ?? propsRes.Error;
+						if( firstError is not null ) {
+							itemErrors.Enqueue( new PdmItemError(
+								id.ToString( CultureInfo.InvariantCulture ),
+								firstError.Code,
+								firstError.Message ) );
+							return;
+						}
+
+						bundles[ id ] = new EntryDetailsBundleDto(
+							id,
+							historyRes.Value ?? [],
+							parentsRes.Value ?? [],
+							childrenRes.Value ?? [],
+							propsRes.Value ?? [] );
+					} ).ConfigureAwait( false );
+				} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
+					return PdmResult<IReadOnlyDictionary<int, EntryDetailsBundleDto>>.Failure( PdmErrorCode.Cancelled, "Cancelled." );
+				} catch( Exception ex ) {
+					return PdmResult<IReadOnlyDictionary<int, EntryDetailsBundleDto>>.Failure( OdooTransport.ClassifyException( ex, token ) );
 				}
-				return PdmResult<IReadOnlyDictionary<int, EntryDetailsBundleDto>>.Success( result );
+
+				Dictionary<int, EntryDetailsBundleDto> result = new( bundles );
+				if( itemErrors.IsEmpty )
+					return PdmResult<IReadOnlyDictionary<int, EntryDetailsBundleDto>>.Success( result );
+
+				PdmItemError[] errors = [ .. itemErrors ];
+				if( result.Count > 0 ) {
+					return PdmResult<IReadOnlyDictionary<int, EntryDetailsBundleDto>>.Partial(
+						result,
+						new PdmError(
+							PdmErrorCode.PartialFailure,
+							$"Failed to load details for {errors.Length} entry(s): {errors[ 0 ].Message}",
+							ItemErrors: errors ) );
+				}
+
+				return PdmResult<IReadOnlyDictionary<int, EntryDetailsBundleDto>>.Failure(
+					new PdmError( errors[ 0 ].Code, errors[ 0 ].Message, ItemErrors: errors ) );
 			},
 			ct );
 	}
@@ -522,13 +576,16 @@ public sealed class PdmReadClient(
 							IsTextOrDate = propDef?.prop_type is "text" or "date",
 						} );
 					}
+					int offset = Math.Max( 0, query.Offset );
+					int limit = Math.Clamp( query.Limit, 1, 5000 );
+					int maxResults = (int)Math.Clamp( (long)offset + limit + 1L, 1L, 5000L );
 					EntrySearchQuery legacyQuery = new(
 						FileName: query.NamePattern ?? "",
 						NameComparer: "ilike",
 						CheckedOutToMe: false,
 						DeletedRemotely: query.IncludeDeleted,
 						LocalOnly: false,
-						MaxResults: Math.Clamp( query.Limit, 1, 5000 ),
+						MaxResults: maxResults,
 						Properties: propRows,
 						AllVersions: query.AllVersions || !query.LatestOnly,
 						PresentLocally: query.PresentLocally );
@@ -538,8 +595,7 @@ public sealed class PdmReadClient(
 						return PdmResult<SearchResultsDto>.Failure( PdmErrorCode.UpstreamError, res.Error );
 
 					List<SearchRow> rows = res.Value ?? [];
-					int offset = Math.Max( 0, query.Offset );
-					SearchResultItemDto[] items = [ .. rows.Skip( offset ).Take( query.Limit ).Select( static r => new SearchResultItemDto(
+					SearchResultItemDto[] items = [ .. rows.Skip( offset ).Take( limit ).Select( static r => new SearchResultItemDto(
 						EntryId: r.Id ?? 0,
 						LatestVersionId: 0,
 						Name: r.Name ?? "",
@@ -746,6 +802,8 @@ public sealed class PdmReadClient(
 	private async Task<PdmResult<IReadOnlyList<VersionRelationDto>>> GetEntryParentsCoreAsync(
 		EntryDetailQuery query, CancellationToken ct )
 	{
+		if( query.EntryId <= 0 )
+			return PdmResult<IReadOnlyList<VersionRelationDto>>.Failure( PdmErrorCode.InvalidInput, "EntryId must be positive." );
 		try {
 			List<ParentRow> rows = await this._details
 				.GetParentsAsync( new EntryRow { Id = query.EntryId, LatestId = query.VersionId }, query.AllVersions, ct )
@@ -770,6 +828,8 @@ public sealed class PdmReadClient(
 	private async Task<PdmResult<IReadOnlyList<VersionRelationDto>>> GetEntryChildrenCoreAsync(
 		EntryDetailQuery query, CancellationToken ct )
 	{
+		if( query.EntryId <= 0 )
+			return PdmResult<IReadOnlyList<VersionRelationDto>>.Failure( PdmErrorCode.InvalidInput, "EntryId must be positive." );
 		try {
 			List<ChildrenRow> rows = await this._details.GetChildrenAsync( new EntryRow { Id = query.EntryId, LatestId = query.VersionId }, ct ).ConfigureAwait( false );
 			return PdmResult<IReadOnlyList<VersionRelationDto>>.Success(
@@ -792,6 +852,8 @@ public sealed class PdmReadClient(
 	private async Task<PdmResult<IReadOnlyList<VersionPropertyDto>>> GetEntryPropertiesCoreAsync(
 		EntryDetailQuery query, CancellationToken ct )
 	{
+		if( query.EntryId <= 0 )
+			return PdmResult<IReadOnlyList<VersionPropertyDto>>.Failure( PdmErrorCode.InvalidInput, "EntryId must be positive." );
 		try {
 			List<PropertiesRow> rows = await this._details.GetPropertiesAsync( new EntryRow { Id = query.EntryId, LatestId = query.VersionId }, ct ).ConfigureAwait( false );
 			return PdmResult<IReadOnlyList<VersionPropertyDto>>.Success(

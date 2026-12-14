@@ -125,19 +125,19 @@ public sealed class LogDrainBuffer
 		_drainPriority.Clear();
 		int limit = drainAllPriority || cap <= 0 ? int.MaxValue : cap;
 		int drainedSuccess = 0;
-		while( _pendingPriority.TryPeek( out var entry ) )
+		while( this._pendingPriority.TryPeek( out (long Seq, BasicStatusMessage Msg) entry ) )
 		{
 			if( entry.Msg.Status == StatusMessage.SUCCESS && drainedSuccess >= limit )
 				break;
-			_drainPriority.Add( _pendingPriority.Dequeue() );
+			this._drainPriority.Add( this._pendingPriority.Dequeue() );
 			if( entry.Msg.Status == StatusMessage.SUCCESS )
 				drainedSuccess++;
 		}
 
-		_drainTransient.Clear();
-		long seqCutoff = _pendingPriority.TryPeek( out var next ) ? next.Seq : long.MaxValue;
-		while( _pendingTransient.TryPeek( out var entry ) && entry.Seq < seqCutoff )
-			_drainTransient.Add( _pendingTransient.Dequeue() );
+		this._drainTransient.Clear();
+		long seqCutoff = this._pendingPriority.TryPeek( out (long Seq, BasicStatusMessage Msg) next ) ? next.Seq : long.MaxValue;
+		while( this._pendingTransient.TryPeek( out (long Seq, BasicStatusMessage Msg) entry ) && entry.Seq < seqCutoff )
+			this._drainTransient.Add( this._pendingTransient.Dequeue() );
 
 		latestFromQueue = _pendingTransient.Count == 0 ? _latestQueuedProcessing : null;
 		if( _pendingTransient.Count == 0 )
@@ -191,7 +191,7 @@ public sealed class LogDrainBuffer
 			? Math.Max( 0, _statusScratch.Count - nonTransientCount - Math.Max( 0, cap - nonTransientCount ) )
 			: 0;
 
-		foreach( var (msg, isTransient) in _statusScratch )
+		foreach( (BasicStatusMessage msg, bool isTransient) in this._statusScratch )
 		{
 			if( isTransient && toSkip > 0 )
 				toSkip--;

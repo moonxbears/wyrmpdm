@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security;
 
 using HackPDM.Core.Primitives;
 
@@ -130,7 +131,7 @@ public static class HackSettingsRules
 				current = next;
 			}
 			return Path.GetFullPath( current );
-		} catch {
+		} catch( Exception ex ) when( IsRecoverablePathOrIoException( ex ) ) {
 			return fullPath;
 		}
 	}
@@ -139,8 +140,11 @@ public static class HackSettingsRules
 	{
 		try {
 			return probe();
-		} catch {
+		} catch( Exception ex ) when( IsRecoverablePathOrIoException( ex ) ) {
 			return null;
 		}
 	}
+
+	private static bool IsRecoverablePathOrIoException( Exception ex )
+		=> ex is ArgumentException or NotSupportedException or PathTooLongException or IOException or UnauthorizedAccessException or SecurityException;
 }

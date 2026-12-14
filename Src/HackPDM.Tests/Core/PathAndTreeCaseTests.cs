@@ -1,3 +1,4 @@
+using HackPDM.Tests.Compatibility;
 using HackPDM.Tests.Operations;
 
 namespace HackPDM.Tests.Core;
@@ -60,12 +61,9 @@ public sealed class PathAndTreeCaseTests
 		Assert.Equal( 1, list.LocalAndRemoteCount );
 	}
 
-	[Fact]
+	[UnixFact]
 	public async Task EntryListService_PreservesDistinctLocalCaseDuplicatesOnLinux()
 	{
-		if( OperatingSystem.IsWindows() )
-			return;
-
 		using PwaScope pwa = new( create: true );
 		File.WriteAllText( Path.Combine( pwa.Absolute, "dup.txt" ), "lower" );
 		File.WriteAllText( Path.Combine( pwa.Absolute, "Dup.txt" ), "upper" );

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 
+using HackPDM.Tests.Core;
 
 namespace HackPDM.Tests.Client;
 
@@ -170,12 +171,10 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 		Assert.True( verify.GlobalData.ColumnsSettings.Columns.ContainsKey( "Col29" ) );
 	}
 
-	[Fact]
+	[NonRootUnixFact]
+	[System.Runtime.Versioning.UnsupportedOSPlatform( "windows" )]
 	public async Task OpenAndSave_ProtectsUnreadableSettingsFile_WhenNoBackupExists()
 	{
-		if( OperatingSystem.IsWindows() || string.Equals( Environment.UserName, "root", StringComparison.Ordinal ) )
-			return;
-
 		const string originalContent = "{\"OdooServer\":\"keep-me\"}";
 		await File.WriteAllTextAsync( this.SettingsPath, originalContent );
 		File.SetUnixFileMode( this.SettingsPath, UnixFileMode.None );
@@ -268,8 +267,8 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 		queued.WorkspaceLayout.FoldersPaneWidth = 222;
 		backend.QueueSaveUiConfig( queued );
 
-		// Give the debounced worker a moment to enter WaitForDebounceDeadlineAsync.
-		await Task.Delay( 25 );
+		// Yield once so the debounced worker can schedule before FlushUiConfigAsync cancels it.
+		await Task.Yield();
 
 		AppUiConfig flushed = new();
 		flushed.WorkspaceLayout.FoldersPaneWidth = 444;
@@ -297,7 +296,7 @@ public sealed class M3_1AppSettingsStoreTests : IDisposable
 		AppUiConfig stalePending = new();
 		stalePending.WorkspaceLayout.FoldersPaneWidth = 399;
 		backend.QueueSaveUiConfig( stalePending );
-		await Task.Delay( 25 );
+		await Task.Yield();
 
 		AppUiConfig external = new();
 		external.WorkspaceLayout.FoldersPaneWidth = 515;

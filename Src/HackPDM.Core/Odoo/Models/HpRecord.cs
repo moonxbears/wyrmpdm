@@ -304,6 +304,14 @@ public abstract class HpRecord<T> : HpRecordBase where T : HpRecord<T>, IOdooMod
 	private static TResult[]? NullIfEmpty<TResult>( Result<TResult[]> result )
 		=> result.Value is { Length: > 0 } records ? records : null;
 
+	private static TResult[] UnwrapOrThrow<TResult>( Result<TResult[]> result )
+	{
+		if( !result.Ok ) {
+			throw new OdooException( result.Error ?? "Odoo RPC request failed." );
+		}
+		return result.Value ?? [];
+	}
+
 	public static async ValueTask<T?> GetRecordByIdAsync(
 		int recordId, string[]? excludedFields = null, string[]? includedFields = null,
 		string[]? insertFields = null, CancellationToken token = default )
@@ -312,6 +320,15 @@ public abstract class HpRecord<T> : HpRecordBase where T : HpRecord<T>, IOdooMod
 			: ( await GetRecordsByIdsAsync(
 				[ recordId ], excludedFields: excludedFields, includedFields: includedFields,
 				insertFields: insertFields, token: token ).ConfigureAwait( false ) )?.FirstOrDefault();
+
+	internal static async ValueTask<T?> GetRecordByIdOrThrowAsync(
+		int recordId, string[]? excludedFields = null, string[]? includedFields = null,
+		string[]? insertFields = null, CancellationToken token = default )
+		=> recordId == 0
+			? default
+			: ( await GetRecordsByIdsOrThrowAsync(
+				[ recordId ], excludedFields: excludedFields, includedFields: includedFields,
+				insertFields: insertFields, token: token ).ConfigureAwait( false ) ).FirstOrDefault();
 
 	public static async ValueTask<T[]?> GetRecordsByIdsAsync(
 		IReadOnlyList<int>? recordIds, OdooDomain? searchFilters = null, string[]? excludedFields = null,
@@ -327,6 +344,20 @@ public abstract class HpRecord<T> : HpRecordBase where T : HpRecord<T>, IOdooMod
 				fields, timeoutMs: timeoutMs, token: token ).ConfigureAwait( false ) );
 	}
 
+	internal static async ValueTask<T[]> GetRecordsByIdsOrThrowAsync(
+		IReadOnlyList<int>? recordIds, OdooDomain? searchFilters = null, string[]? excludedFields = null,
+		string[]? includedFields = null, string[]? insertFields = null, int timeoutMs = 90000, CancellationToken token = default )
+	{
+		if( recordIds is { Count: 0 } )
+			return [];
+		FieldSelection fields = new( excludedFields, includedFields, insertFields );
+		return UnwrapOrThrow( searchFilters is null
+			? await Repository<T>.ReadAsync( recordIds ?? [], fields, timeoutMs, token ).ConfigureAwait( false )
+			: await Repository<T>.SearchReadAsync(
+				recordIds is not null ? searchFilters.And( nameof( id ), "in", recordIds ) : searchFilters,
+				fields, timeoutMs: timeoutMs, token: token ).ConfigureAwait( false ) );
+	}
+
 	public static async ValueTask<TOther[]?> GetRelatedRecordByIdsAsync<TOther>(
 		IReadOnlyList<int> recordIds, string relatedFieldName, string[]? excludedFields = null,
 		string[]? includedFields = null, string[]? insertFields = null, CancellationToken token = default )
@@ -334,6 +365,15 @@ public abstract class HpRecord<T> : HpRecordBase where T : HpRecord<T>, IOdooMod
 		=> recordIds.Count == 0
 			? null
 			: NullIfEmpty( await Repository<T>.RelatedAsync<TOther>(
+				recordIds, relatedFieldName, new( excludedFields, includedFields, insertFields ), token: token ).ConfigureAwait( false ) );
+
+	internal static async ValueTask<TOther[]> GetRelatedRecordByIdsOrThrowAsync<TOther>(
+		IReadOnlyList<int> recordIds, string relatedFieldName, string[]? excludedFields = null,
+		string[]? includedFields = null, string[]? insertFields = null, CancellationToken token = default )
+		where TOther : HpRecord<TOther>, IOdooModel<TOther>, new()
+		=> recordIds.Count == 0
+			? []
+			: UnwrapOrThrow( await Repository<T>.RelatedAsync<TOther>(
 				recordIds, relatedFieldName, new( excludedFields, includedFields, insertFields ), token: token ).ConfigureAwait( false ) );
 }
 

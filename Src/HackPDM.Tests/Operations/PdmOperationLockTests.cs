@@ -181,7 +181,9 @@ public sealed class PdmOperationLockTests
 	{
 		PdmOperationLock opLock = new();
 		using ManualResetEventSlim go = new( false );
+		using ManualResetEventSlim winnerEntered = new( false );
 		using ManualResetEventSlim releaseWinner = new( false );
+		using CountdownEvent losersDone = new( 31 );
 		int winners = 0;
 
 		Task[] racers = [ .. Enumerable.Range( 0, 32 ).Select( i => Task.Run( () =>
@@ -191,15 +193,22 @@ public sealed class PdmOperationLockTests
 			if( lease is not null )
 			{
 				Interlocked.Increment( ref winners );
-				releaseWinner.Wait( TestKit.Timeout );
+				winnerEntered.Set();
+				Assert.True( releaseWinner.Wait( TestKit.Timeout ) );
+			} else {
+				losersDone.Signal();
 			}
 		} ) ) ];
 
-		go.Set();
-		await Task.Delay( 50 );
-		Assert.Equal( 1, Volatile.Read( ref winners ) );
-		Assert.True( opLock.IsLocked );
-		releaseWinner.Set();
+		try {
+			go.Set();
+			Assert.True( winnerEntered.Wait( TestKit.Timeout ) );
+			Assert.True( losersDone.Wait( TestKit.Timeout ) );
+			Assert.Equal( 1, Volatile.Read( ref winners ) );
+			Assert.True( opLock.IsLocked );
+		} finally {
+			releaseWinner.Set();
+		}
 		await Task.WhenAll( racers );
 		Assert.Equal( 1, winners );
 		Assert.False( opLock.IsLocked );

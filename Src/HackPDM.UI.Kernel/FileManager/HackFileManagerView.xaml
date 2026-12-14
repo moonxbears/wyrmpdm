@@ -108,6 +108,7 @@
 				MinHeight="26"
 				Padding="14,0,6,0"
 				ColumnSpacing="8"
+				Loaded="GroupedEntryRow_Loaded"
 				Tag="GroupedEntryRow" />
 		</DataTemplate>
 		<controls:EntryGroupTemplateSelector
@@ -528,6 +529,61 @@
 							IsHitTestVisible="False"
 							IsIndeterminate="{x:Bind ViewModel.IsDetailsLoading, Mode=OneWay}"
 							Visibility="{x:Bind ViewModel.IsDetailsLoading, Mode=OneWay}" />
+						<Border
+							x:Name="DetailsLoadingOverlay"
+							MinWidth="240"
+							Margin="12,56,12,12"
+							Padding="20,14"
+							HorizontalAlignment="Center"
+							VerticalAlignment="Center"
+							Background="{ThemeResource SurfaceBrush}"
+							BorderBrush="{ThemeResource OutlineVariantBrush}"
+							BorderThickness="1"
+							CornerRadius="8"
+							IsHitTestVisible="False"
+							Visibility="{x:Bind ViewModel.ShowDetailsLoadingOverlay, Mode=OneWay}">
+							<StackPanel HorizontalAlignment="Center" Spacing="8">
+								<ProgressRing
+									Width="28"
+									Height="28"
+									HorizontalAlignment="Center"
+									IsActive="{x:Bind ViewModel.ShowDetailsLoadingOverlay, Mode=OneWay}" />
+								<TextBlock
+									HorizontalAlignment="Center"
+									Style="{StaticResource BodyMedium}"
+									Text="{x:Bind ViewModel.DetailsLoadingStatus, Mode=OneWay}"
+									TextAlignment="Center" />
+							</StackPanel>
+						</Border>
+						<TextBlock
+							x:Name="DetailsEmptyHint"
+							Margin="16,56,16,16"
+							HorizontalAlignment="Center"
+							VerticalAlignment="Center"
+							Foreground="{ThemeResource OnSurfaceVariantBrush}"
+							IsHitTestVisible="False"
+							Style="{StaticResource BodyMedium}"
+							Text="{x:Bind ViewModel.DetailsEmptyMessage, Mode=OneWay}"
+							TextAlignment="Center"
+							TextWrapping="Wrap"
+							Visibility="{x:Bind ViewModel.ShowDetailsEmptyState, Mode=OneWay}" />
+						<InfoBar
+							x:Name="DetailsLoadErrorBanner"
+							Margin="12,56,12,12"
+							VerticalAlignment="Top"
+							IsClosable="False"
+							IsOpen="{x:Bind ViewModel.HasDetailsError, Mode=OneWay}"
+							Message="{x:Bind ViewModel.DetailsErrorMessage, Mode=OneWay}"
+							Severity="Error"
+							Title="Unable to load entry details"
+							Visibility="{x:Bind ViewModel.HasDetailsError, Mode=OneWay}">
+							<InfoBar.ActionButton>
+								<Button
+									Command="{x:Bind ViewModel.RetryDetailsCommand}"
+									Content="Retry"
+									Style="{StaticResource FilledTonalButtonStyle}" />
+							</InfoBar.ActionButton>
+						</InfoBar>
 					</Grid>
 				</Border>
 

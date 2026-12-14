@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.IO.Enumeration;
+
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
@@ -33,8 +36,6 @@ public sealed class QueryTree : IQueryTree
 				return null;
 
 			string rootName = remoteRoot.name is { Length: > 0 } rn ? rn.Trim() : OdooDefaults.Instance.ServerRootName;
-			Task<(HashSet<string> Paths, bool RootExists)> localScanTask = Task.Run(
-				() => LocalTreePathSet( HackDefaults.Instance.PwaPathAbsolute, rootName, token ), token );
 
 			progress?.Report( "Fetching folder structure from Odoo…" );
 			Result<SubdirectoryDto> tree = await remoteRoot
@@ -48,13 +49,12 @@ public sealed class QueryTree : IQueryTree
 			}
 
 			progress?.Report( "Merging local workspace folders…" );
-			(HashSet<string> localPaths, bool rootExists) = await localScanTask.ConfigureAwait( false );
-			return await Task.Run( () => Shape( remote, rootName, localPaths, rootExists, token ), token )
-				.ConfigureAwait( false );
+			(HashSet<string> localPaths, bool rootExists) = LocalTreePathSet( HackDefaults.Instance.PwaPathAbsolute, rootName, token );
+			return Shape( remote, rootName, localPaths, rootExists, token );
 		}
 		catch( OperationCanceledException )
 		{
-			return null;
+			throw;
 		}
 		catch( Exception exception )
 		{
@@ -73,7 +73,11 @@ public sealed class QueryTree : IQueryTree
 			? rootName.Trim()
 			: ( remote.Name is { Length: > 0 } rn ? rn.Trim() : OdooDefaults.Instance.ServerRootName );
 		HashSet<string> remotePaths = new( StringComparer.OrdinalIgnoreCase );
-		HashSet<string> localPathsIgnoreCase = new( localPaths, StringComparer.OrdinalIgnoreCase );
+		bool needsIgnoreCaseCopy = localPaths.Count > 0
+			&& !( localPaths is HashSet<string> localSet && ReferenceEquals( localSet.Comparer, StringComparer.OrdinalIgnoreCase ) );
+		HashSet<string>? localPathsIgnoreCase = needsIgnoreCaseCopy
+			? new HashSet<string>( localPaths, StringComparer.OrdinalIgnoreCase )
+			: null;
 
 		DirectoryNode BuildRemote( SubdirectoryDto dir, string? parentPath )
 		{
@@ -83,42 +87,85 @@ public sealed class QueryTree : IQueryTree
 			string treePath = parentPath is null ? name : $"{parentPath}\\{name}";
 			remotePaths.Add( treePath );
 
+			bool existsLocally = parentPath is null
+				? rootExists
+				: ( localPaths.Contains( treePath ) || ( localPathsIgnoreCase is not null && localPathsIgnoreCase.Contains( treePath ) ) );
 			DirectoryNode node = new( name, dir.Id )
 			{
-				ExistsLocally = parentPath is null
-					? rootExists
-					: ( localPaths.Contains( treePath ) || localPathsIgnoreCase.Contains( treePath ) ),
+				ExistsLocally = existsLocally,
 				IsDeleted = dir.IsDeleted,
 			};
-			foreach( SubdirectoryDto child in dir.Directories )
+			foreach( SubdirectoryDto child in dir.Directories ) {
 				node.Children.Add( BuildRemote( child, treePath ) );
+			}
 			return node;
 		}
 
 		DirectoryNode root = BuildRemote( remote, parentPath: null );
-		DirectoryTreeMerger.AddLocalDirectories( root, localPaths.Where( p => !remotePaths.Contains( p ) ) );
+		if( localPaths.Count > 0 ) {
+			DirectoryTreeMerger.AddLocalDirectories( root, localPaths.Where( p => !remotePaths.Contains( p ) ) );
+		}
 		root.SortRecursive();
 		return root;
 	}
 
-	private static (HashSet<string> Paths, bool RootExists) LocalTreePathSet(
+	internal static (HashSet<string> Paths, bool RootExists) LocalTreePathSet(
 		string pwa, string rootName, CancellationToken token )
 	{
 		HashSet<string> set = new( PwaPaths.PathComparer );
-		if( string.IsNullOrEmpty( pwa ) || !Directory.Exists( pwa ) )
+		if( string.IsNullOrEmpty( pwa ) || !Directory.Exists( pwa ) ) {
 			return ( set, false );
+		}
 
 		string normalizedPwa = PwaPaths.NormalizeFull( pwa );
 		int prefixLen = normalizedPwa.Length;
-		foreach( string dir in Directory.EnumerateDirectories( normalizedPwa, "*", FileOps.RecursiveEnumOptions ) )
+		FileSystemEnumerable<string> directories = new(
+			normalizedPwa,
+			( ref FileSystemEntry entry ) => BuildLocalTreePath( entry.Directory, entry.FileName, prefixLen, rootName ),
+			FileOps.RecursiveEnumOptions )
 		{
+			ShouldIncludePredicate = static ( ref FileSystemEntry entry ) => entry.IsDirectory,
+		};
+
+		foreach( string treePath in directories ) {
 			token.ThrowIfCancellationRequested();
-			if( dir.Length <= prefixLen )
-				continue;
-			ReadOnlySpan<char> tail = dir.AsSpan( prefixLen ).Trim( "\\/" );
-			if( !tail.IsEmpty )
-				set.Add( string.Concat( rootName, "\\", tail ).Replace( '/', '\\' ) );
+			if( treePath.Length > 0 ) {
+				set.Add( treePath );
+			}
 		}
 		return ( set, true );
+	}
+
+	private static string BuildLocalTreePath( ReadOnlySpan<char> parentDirectory, ReadOnlySpan<char> folderName, int prefixLen, string rootName )
+	{
+		if( folderName.IsEmpty ) {
+			return string.Empty;
+		}
+		ReadOnlySpan<char> parentTail = parentDirectory.Length > prefixLen
+			? parentDirectory.Slice( prefixLen ).Trim( "\\/" )
+			: ReadOnlySpan<char>.Empty;
+
+		int totalLen = rootName.Length + 1 + ( parentTail.IsEmpty ? 0 : parentTail.Length + 1 ) + folderName.Length;
+		char[]? rented = totalLen > 512 ? ArrayPool<char>.Shared.Rent( totalLen ) : null;
+		try {
+			Span<char> buffer = rented is not null ? rented.AsSpan( 0, totalLen ) : stackalloc char[ totalLen ];
+			int pos = 0;
+			rootName.AsSpan().CopyTo( buffer );
+			pos += rootName.Length;
+			buffer[ pos++ ] = '\\';
+			if( !parentTail.IsEmpty ) {
+				Span<char> tailDest = buffer.Slice( pos, parentTail.Length );
+				parentTail.CopyTo( tailDest );
+				tailDest.Replace( '/', '\\' );
+				pos += parentTail.Length;
+				buffer[ pos++ ] = '\\';
+			}
+			folderName.CopyTo( buffer.Slice( pos, folderName.Length ) );
+			return new string( buffer );
+		} finally {
+			if( rented is not null ) {
+				ArrayPool<char>.Shared.Return( rented );
+			}
+		}
 	}
 }

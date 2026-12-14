@@ -68,10 +68,9 @@ public sealed partial class HackFileManagerView : Page
 	private readonly PreviewHostController _previewHost;
 	private readonly CancellationTokenSource _leaveCts = new();
 	private readonly UiSubscriptionScope _pageScope = new();
-	private readonly UiSubscriptionScope _detailTableScope = new();
 	private readonly UiSubscriptionScope _changesPanelScope = new();
 	private readonly LazySlotConnector _lazySlots;
-	private readonly HashSet<string> _wiredDetailTables = new( StringComparer.Ordinal );
+	private readonly Dictionary<string, (EntryTableView Table, UiSubscriptionScope Scope)> _wiredDetailTables = new( StringComparer.Ordinal );
 	private readonly Dictionary<string, SlotMenuHost<HistorySelectionContext>> _inspectorContextMenus = new( StringComparer.OrdinalIgnoreCase );
 
 	private SlotToolbarHost<FileManagerToolbarContext>? _headerLeftHost;
@@ -92,6 +91,7 @@ public sealed partial class HackFileManagerView : Page
 	private bool _loaded;
 	private bool _left;
 	private bool _restorePending = true;
+	private bool _statusBarLeftRefreshQueued;
 
 	public HackFileManagerView( HackFileManagerViewModel viewModel, IEditionServiceProvider services )
 	{
@@ -256,10 +256,13 @@ public sealed partial class HackFileManagerView : Page
 		this.VersionTabs?.Detach();
 		this._lazySlots.Dispose();
 		this._changesPanelScope.Dispose();
-		this._detailTableScope.Dispose();
+		foreach( (EntryTableView _, UiSubscriptionScope scope) in this._wiredDetailTables.Values ) {
+			scope.Dispose();
+		}
+		this._wiredDetailTables.Clear();
 		this._pageScope.Dispose();
 		this._inspectorContextMenus.Clear();
-		this._wiredDetailTables.Clear();
+		this._statusBarLeftRefreshQueued = false;
 
 		this._headerLeftHost = null;
 		this._headerRightHost = null;
@@ -642,7 +645,7 @@ public sealed partial class HackFileManagerView : Page
 	private async Task LoadTreeAfterLayoutAsync( (IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? pendingLocate )
 	{
 		try {
-			if( !await CtsHelper.DelayAsync( this.ViewModel.HasKeptTree ? 16 : 30, this._leaveCts.Token ) || this._left ) {
+			if( this._leaveCts.IsCancellationRequested || this._left ) {
 				return;
 			}
 			await this.ViewModel.LoadDirectoryTreeAsync();
@@ -950,7 +953,7 @@ public sealed partial class HackFileManagerView : Page
 			case nameof( HackFileManagerViewModel.EntriesLabelLocal ):
 			case nameof( HackFileManagerViewModel.EntriesLabelRemote ):
 			case nameof( HackFileManagerViewModel.EntriesLabelModified ):
-			this._statusBarLeftHost?.RefreshState();
+			this.ScheduleStatusBarLeftRefresh();
 			break;
 			case nameof( HackFileManagerViewModel.SelectionLabel ):
 			this._statusBarRightHost?.RefreshState();
@@ -1052,15 +1055,42 @@ public sealed partial class HackFileManagerView : Page
 		}
 	}
 
-	private void OnDetailTableRealized( string tabName, EntryTableView table )
+	private void ScheduleStatusBarLeftRefresh()
 	{
-		if( !this._wiredDetailTables.Add( tabName ) ) {
+		if( this._left || this._statusBarLeftRefreshQueued || this._statusBarLeftHost is null ) {
 			return;
 		}
+		if( this.DispatcherQueue is not { } queue ) {
+			this._statusBarLeftHost.RefreshState();
+			return;
+		}
+		this._statusBarLeftRefreshQueued = true;
+		if( !queue.TryEnqueue( () => {
+			this._statusBarLeftRefreshQueued = false;
+			if( !this._left ) {
+				this._statusBarLeftHost?.RefreshState();
+			}
+		} ) ) {
+			this._statusBarLeftRefreshQueued = false;
+			this._statusBarLeftHost.RefreshState();
+		}
+	}
+
+	private void OnDetailTableRealized( string tabName, EntryTableView table )
+	{
+		if( this._wiredDetailTables.TryGetValue( tabName, out (EntryTableView Table, UiSubscriptionScope Scope) existing ) ) {
+			if( ReferenceEquals( existing.Table, table ) ) {
+				return;
+			}
+			existing.Scope.Dispose();
+			_ = this._wiredDetailTables.Remove( tabName );
+		}
+
+		UiSubscriptionScope tableScope = new();
 		switch( tabName ) {
 			case PdmConstants.HistoryTab:
-			_ = this._detailTableScope.Add( table.AttachSelection( this.SyncHistorySelection ) );
-			_ = this._detailTableScope.Add( EntryTableView.AttachRowDoubleTapped(
+			_ = tableScope.Add( table.AttachSelection( this.SyncHistorySelection ) );
+			_ = tableScope.Add( EntryTableView.AttachRowDoubleTapped(
 				table,
 				() => {
 					if( this._services.Commands.CanExecute( FileManagerKernelDefaults.CmdHistoryDownloadWithDeps ) ) {
@@ -1072,20 +1102,25 @@ public sealed partial class HackFileManagerView : Page
 				} ) );
 			break;
 			case PdmConstants.ParentTab:
-			this.WireRelatedDetailTable<ParentRow>( table, "parent", static r => (r.Version, r.BasePath, r.Name) );
+			this.WireRelatedDetailTable<ParentRow>( tableScope, table, "parent", static r => (r.Version, r.BasePath, r.Name) );
 			break;
 			case PdmConstants.ChildTab:
-			this.WireRelatedDetailTable<ChildrenRow>( table, "child", static r => (r.Version, r.BasePath, r.Name) );
+			this.WireRelatedDetailTable<ChildrenRow>( tableScope, table, "child", static r => (r.Version, r.BasePath, r.Name) );
 			break;
+			default:
+			tableScope.Dispose();
+			return;
 		}
+		this._wiredDetailTables[ tabName ] = (table, tableScope);
 	}
 
 	private void WireRelatedDetailTable<TRow>(
+		UiSubscriptionScope tableScope,
 		EntryTableView table,
 		string kind,
 		Func<TRow, (int Version, string? BasePath, string? Name)> extract ) where TRow : class
 	{
-		_ = this._detailTableScope.Add( table.AttachSelection( () => {
+		_ = tableScope.Add( table.AttachSelection( () => {
 			if( this.ViewModel.IsClearingDetails ) {
 				return;
 			}
@@ -1103,7 +1138,7 @@ public sealed partial class HackFileManagerView : Page
 			_ = this.ViewModel.PreviewVersionAsync( version, localPath );
 		} ) );
 
-		_ = this._detailTableScope.Add( EntryTableView.AttachRowDoubleTapped( table, async () => {
+		_ = tableScope.Add( EntryTableView.AttachRowDoubleTapped( table, async () => {
 			try {
 				if( table.SelectedItems is [ TRow row ] ) {
 					(int _, string? basePath, string? rowName) = extract( row );
@@ -1121,9 +1156,19 @@ public sealed partial class HackFileManagerView : Page
 			return;
 		}
 		this.ViewModel.SelectedDetailTab = tabName;
-		if( hasAdded && this.ViewModel.SelectedEntries is [ { } single ] ) {
-			_ = this.LoadDetailTabAndCustomViewAsync( single );
+		if( !hasAdded ) {
+			return;
 		}
+		if( this.ViewModel.SelectedEntries is not [ { } single ] ) {
+			this.ViewModel.NotifyDetailsPresentationChanged();
+			return;
+		}
+		if( this._hasPendingDetailEntry || !ReferenceEquals( this.ViewModel.CurrentDetailEntry, single ) ) {
+			this.CancelPendingSelectionDetails();
+			this.StartSelectionDetailsRefresh( single );
+			return;
+		}
+		_ = this.LoadDetailTabAndCustomViewAsync( single );
 	}
 
 	private async Task LoadDetailTabAndCustomViewAsync( EntryRow entry )

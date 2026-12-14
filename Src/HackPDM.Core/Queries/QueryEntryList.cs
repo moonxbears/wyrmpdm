@@ -62,13 +62,12 @@ public sealed class QueryEntryList : IQueryEntryList
 		IProgress<EntryLoadProgress>? progress, CancellationToken token )
 	{
 		string? localFolder = treePath is null ? PwaPaths.Vault : PwaPaths.ToAbsolute( treePath );
-		Task<Dictionary<string, FileInfo>> localScanTask = treePath is not null && localFolder is not null
-			? Task.Run( () => ScanLocalDirectory( localFolder ), token )
-			: Task.FromResult( new Dictionary<string, FileInfo>( PwaPaths.PathComparer ) );
-
 		IReadOnlyList<RemoteEntryDto>? remote = await FetchRemoteEntriesAsync(
 			directoryId, includeDeleted, progress, token ).ConfigureAwait( false );
-		Dictionary<string, FileInfo> localFilesByPath = await localScanTask.ConfigureAwait( false );
+		token.ThrowIfCancellationRequested();
+		Dictionary<string, FileInfo> localFilesByPath = treePath is not null && localFolder is not null
+			? ScanLocalDirectory( localFolder )
+			: new Dictionary<string, FileInfo>( PwaPaths.PathComparer );
 		token.ThrowIfCancellationRequested();
 
 		string? folderRelPath = localFolder is not null && ( remote is { Count: > 0 } || localFilesByPath.Count > 0 )
@@ -137,7 +136,9 @@ public sealed class QueryEntryList : IQueryEntryList
 		int? checkoutNodeId = entry.CheckoutNodeId;
 		string? checkoutNodeName = !string.IsNullOrWhiteSpace( entry.CheckoutNodeName )
 			? entry.CheckoutNodeName
-			: checkoutNodeId is int nid ? lookups.HpNodes?.FirstOrDefault( n => n.id == nid )?.name : null;
+			: checkoutNodeId is int nid && lookups.IdToNode.TryGetValue( nid, out HpNode? cachedNode )
+				? cachedNode.name
+				: null;
 
 		object latestChecksum = (object?)ResolveRemoteChecksum( entry ) ?? false;
 		FileStatus status = EntryStatusResolver.ResolveRemote(
@@ -176,13 +177,11 @@ public sealed class QueryEntryList : IQueryEntryList
 	{
 		OdooLookupCache lookups = defaults.Lookups;
 		string extension = file.TypeExt?.ToLowerInvariant() ?? "";
-		bool knownType = lookups.TryResolveType( file.Name, out HpType? resolvedType );
+		bool knownType = lookups.TryResolveTypeAndCategory( file.Name, out HpType? resolvedType, out HpCategory? resolvedCategory );
 		FileStatus status = EntryStatusResolver.ResolveLocal(
 			lookups.RestrictTypes is true, filterUnknownTypes,
 			knownType, EntryStatusResolver.IsFilteredName( file.Name ) );
-		HpCategory? category = lookups.TryResolveCategory( file.Name, out HpCategory? resolvedCategory )
-			? resolvedCategory
-			: lookups.ExtToCat.GetValueOrDefault( extension );
+		HpCategory? category = resolvedCategory ?? lookups.ExtToCat.GetValueOrDefault( extension );
 		string displayType = !string.IsNullOrWhiteSpace( resolvedType?.file_ext )
 			? resolvedType.file_ext.Trim().TrimStart( '.' )
 			: extension.TrimStart( '.' );
@@ -211,42 +210,75 @@ public sealed class QueryEntryList : IQueryEntryList
 	private static async Task<IReadOnlyList<RemoteEntryDto>?> FetchRemoteEntriesAsync(
 		int? directoryId, bool includeDeleted, IProgress<EntryLoadProgress>? progress, CancellationToken token )
 	{
-		if( directoryId is not int id || id == 0 )
+		if( directoryId is not int id || id == 0 ) {
 			return null;
+		}
 		progress?.Report( new EntryLoadProgress( "Fetching entries from Odoo…" ) );
-		Result<IReadOnlyList<RemoteEntryDto>> entries = await HpDirectory
-			.GetEntriesAsync( id, includeDeleted, token ).ConfigureAwait( false );
+		Result<OdooRow> rawEntries = await OdooRpc.ExecuteAsync<OdooRow>(
+			HpDirectory.ModelName,
+			"get_entries",
+			[ new object?[] { id, includeDeleted } ],
+			OdooRpc.LongTimeout,
+			token ).ConfigureAwait( false );
 		token.ThrowIfCancellationRequested();
-		if( !entries.Ok )
-		{
-			HackLogger.Error( "EntryList", $"Entries of directory {id} could not be read: {entries.Error}" );
-			throw new OdooException( $"Could not load directory entries: {entries.Error}" );
+		if( !rawEntries.Ok ) {
+			HackLogger.Error( "EntryList", $"Entries of directory {id} could not be read: {rawEntries.Error}" );
+			throw new OdooException( $"Could not load directory entries: {rawEntries.Error}" );
 		}
 
-		IReadOnlyList<RemoteEntryDto>? list = entries.Value;
-		if( list is not { Count: > 0 } )
+		OdooRow? rawMap = rawEntries.Value;
+		IReadOnlyList<RemoteEntryDto> list = RemoteEntryDto.ListFrom( rawMap );
+		if( list.Count == 0 ) {
 			return list;
+		}
 
-		int[] missingNodeIds = [ .. list
-			.Where( static e => e.CheckoutUserId is > 0 && e.CheckoutNodeId is null && e.Id > 0 )
-			.Select( static e => e.Id )
-			.Distinct() ];
-		if( missingNodeIds.Length == 0 )
+		int[] missingNodeIds = CollectMissingCheckoutNodeIds( list, rawMap );
+		if( missingNodeIds.Length == 0 ) {
 			return list;
+		}
 
 		Dictionary<int, (int? NodeId, string? NodeName)> nodesByEntry = await OdooVersionQueries
 			.FetchCheckoutNodesByEntryIdsAsync( missingNodeIds, token ).ConfigureAwait( false );
-		if( nodesByEntry.Count == 0 )
+		if( nodesByEntry.Count == 0 ) {
 			return list;
+		}
 
 		List<RemoteEntryDto> enriched = new( list.Count );
-		foreach( RemoteEntryDto item in list )
-		{
+		foreach( RemoteEntryDto item in list ) {
 			enriched.Add( nodesByEntry.TryGetValue( item.Id, out (int? NodeId, string? NodeName) node )
 				? item with { CheckoutNodeId = node.NodeId, CheckoutNodeName = node.NodeName }
 				: item );
 		}
 		return enriched;
+	}
+
+	private static int[] CollectMissingCheckoutNodeIds(
+		IReadOnlyList<RemoteEntryDto> list,
+		IReadOnlyDictionary<string, object?>? rawMap )
+	{
+		List<int>? missing = null;
+		for( int i = 0; i < list.Count; i++ ) {
+			RemoteEntryDto entry = list[ i ];
+			if( entry.CheckoutUserId is not > 0 || entry.CheckoutNodeId is not null || entry.Id <= 0 ) {
+				continue;
+			}
+			if( HasExplicitCheckoutNode( rawMap, entry.Name ) ) {
+				continue;
+			}
+			missing ??= [];
+			if( !missing.Contains( entry.Id ) ) {
+				missing.Add( entry.Id );
+			}
+		}
+		return missing is null ? [] : [ .. missing ];
+	}
+
+	private static bool HasExplicitCheckoutNode( IReadOnlyDictionary<string, object?>? rawMap, string entryName )
+	{
+		return rawMap is not null
+			&& rawMap.TryGetValue( entryName, out object? rawEntry )
+			&& rawEntry is IReadOnlyDictionary<string, object?> row
+			&& row.ContainsKey( "checkout_node" );
 	}
 
 	private static bool TryFastChecksum( RemoteEntryDto? entry, long localLength, out string? checksum )
@@ -271,20 +303,25 @@ public sealed class QueryEntryList : IQueryEntryList
 	{
 		HackFile?[] resolved = new HackFile?[ remote.Count ];
 		List<(int Index, FileInfo Info)> toHash = [];
+		string normalizedLocalFolder = Path.GetFullPath( localFolder );
+		bool isWindows = OperatingSystem.IsWindows();
 		Dictionary<string, FileInfo>? byNameCi = null;
 
-		for( int i = 0; i < remote.Count; i++ )
-		{
+		for( int i = 0; i < remote.Count; i++ ) {
 			RemoteEntryDto entry = remote[ i ];
 			if( entry.FullName is not { } remotePath || PwaPaths.ContainsTraversalSegment( remotePath )
-				|| !LocalFileWriter.IsSingleSafeFileName( entry.Name ) )
+				|| !LocalFileWriter.IsSingleSafeFileName( entry.Name ) ) {
 				continue;
+			}
 
-			if( !localFilesByPath.TryGetValue( Path.Combine( localFolder, entry.Name ), out FileInfo? localInfo ) )
-			{
-				byNameCi ??= BuildCaseInsensitiveNameMap( localFilesByPath );
-				if( !byNameCi.TryGetValue( entry.Name, out localInfo ) || matchedPaths.Contains( localInfo.FullName ) )
+			if( !localFilesByPath.TryGetValue( Path.Combine( normalizedLocalFolder, entry.Name ), out FileInfo? localInfo ) ) {
+				if( isWindows ) {
 					continue;
+				}
+				byNameCi ??= BuildCaseInsensitiveNameMap( localFilesByPath );
+				if( !byNameCi.TryGetValue( entry.Name, out localInfo ) || matchedPaths.Contains( localInfo.FullName ) ) {
+					continue;
+				}
 			}
 
 			matchedPaths.Add( localInfo.FullName );
@@ -409,26 +446,25 @@ public sealed class QueryEntryList : IQueryEntryList
 		return sha1;
 	}
 
-	private Task<HackFile?> ReadLocalFileWithRetryAsync( string localPath, RemoteEntryDto? remote, CancellationToken token )
-		=> Task.Run( async () =>
+	private async Task<HackFile?> ReadLocalFileWithRetryAsync( string localPath, RemoteEntryDto? remote, CancellationToken token )
+	{
+		for( int attempt = 0; ; attempt++ )
 		{
-			for( int attempt = 0; ; attempt++ )
+			token.ThrowIfCancellationRequested();
+			if( !File.Exists( localPath ) )
+				return null;
+			HackFile? local = HackFile.GetFromPath( localPath, computeChecksum: false ) is { Exists: true } hack ? hack : null;
+			if( local is null )
+				return null;
+			if( TryFastChecksum( remote, local.FileSize ?? 0, out string? fastChecksum ) )
 			{
-				token.ThrowIfCancellationRequested();
-				if( !File.Exists( localPath ) )
-					return null;
-				HackFile? local = HackFile.GetFromPath( localPath, computeChecksum: false ) is { Exists: true } hack ? hack : null;
-				if( local is null )
-					return null;
-				if( TryFastChecksum( remote, local.FileSize ?? 0, out string? fastChecksum ) )
-				{
-					local.Checksum = fastChecksum;
-					return local;
-				}
-				local.Checksum = local.Info is { } info ? GetOrComputeChecksum( info ) : Checksums.OfFile( localPath );
-				if( local.Checksum is not null || attempt >= RetryDelaysMs.Length || !File.Exists( localPath ) )
-					return local;
-				await Task.Delay( RetryDelaysMs[ attempt ], token ).ConfigureAwait( false );
+				local.Checksum = fastChecksum;
+				return local;
 			}
-		}, token );
+			local.Checksum = local.Info is { } info ? this.GetOrComputeChecksum( info ) : Checksums.OfFile( localPath );
+			if( local.Checksum is not null || attempt >= RetryDelaysMs.Length || !File.Exists( localPath ) )
+				return local;
+			await Task.Delay( RetryDelaysMs[ attempt ], token ).ConfigureAwait( false );
+		}
+	}
 }

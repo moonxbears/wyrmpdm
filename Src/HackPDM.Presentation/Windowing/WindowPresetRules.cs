@@ -52,7 +52,7 @@ public static class WindowPresetRules
 		bool isWindows,
 		IWindowPresetProvider? presetProvider = null )
 	{
-		var (minW, minH) = MinimumDimensionsFor( name, isWindows, presetProvider );
+		(int minW, int minH) = MinimumDimensionsFor( name, isWindows, presetProvider );
 		int defaultW = fallback?.PositionAndSize.z is > 0 ? fallback.PositionAndSize.z : 900;
 		int defaultH = fallback?.PositionAndSize.w is > 0 ? fallback.PositionAndSize.w : 620;
 
@@ -81,10 +81,20 @@ public static class WindowPresetRules
 	}
 
 	public static int DipToPhysical( int dip, double scale )
-		=> (int)Math.Round( Math.Max( 1, dip ) * Math.Max( 1.0, scale ) );
+	{
+		if( !double.IsFinite( scale ) || scale <= 0.0 ) {
+			throw new ArgumentOutOfRangeException( nameof( scale ), scale, "Display scale must be a finite positive number." );
+		}
+		return ( int )Math.Round( Math.Max( 1, dip ) * Math.Max( 1.0, scale ) );
+	}
 
 	public static int PhysicalToDip( int px, double scale )
-		=> scale > 0 ? (int)Math.Round( px / scale ) : px;
+	{
+		if( !double.IsFinite( scale ) || scale <= 0.0 ) {
+			throw new ArgumentOutOfRangeException( nameof( scale ), scale, "Display scale must be a finite positive number." );
+		}
+		return ( int )Math.Round( px / scale );
+	}
 
 	public static ResolvedWindowBounds ClampToWorkArea(
 		int currentX,

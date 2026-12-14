@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
@@ -116,10 +117,12 @@ public static partial class Assets
 
 	internal static bool TryGetUri( string key, [NotNullWhen( true )] out string? uri )
 	{
-		if( Interlocked.CompareExchange( ref _localOverridesStarted, 1, 0 ) == 0 )
-			_ = Task.Run( LoadLocalOverridesCore );
-		if( Volatile.Read( ref _localOverrides ) is { } overrides && overrides.TryGetValue( key, out uri ) )
+		if( Interlocked.CompareExchange( ref _localOverridesStarted, 1, 0 ) == 0 ) {
+			EntryIcons.TrackBackgroundTask( Task.Run( LoadLocalOverridesCore ), nameof( LoadLocalOverridesCore ) );
+		}
+		if( Volatile.Read( ref _localOverrides ) is { } overrides && overrides.TryGetValue( key, out uri ) ) {
 			return true;
+		}
 		return BundledAssetMap.TryGetValue( key, out uri );
 	}
 
@@ -168,6 +171,43 @@ public static class EntryIcons
 
 	private static IAssetRegistry? s_assetRegistry;
 	private static int _targetTypeDipSize = ResolveInitialTypeDipSize();
+	private static bool s_serverTypesObserved;
+#if !WINDOWS
+	private static readonly string[] s_prewarmStatusKeys =
+		[ "cm", "co", "dt", "ft", "if", "lm", "lo", "nv", "ro" ];
+	private static readonly string[] s_prewarmTypeKeys =
+	[
+		GenericFile, "sldprt", "sldasm", "slddrw", "prt", "asm", "drw",
+		"step", "stp", "iges", "igs", "dxf", "dwg", "pdf", "xlsx", "xls",
+		"docx", "doc", "csv", "txt", "xml", "json", "png", "jpg", "zip",
+	];
+	private static readonly ConcurrentDictionary<(string Path, int Size), byte[]> s_preRasterizedSvgs = new();
+	private static int s_prewarmStarted;
+#endif
+	private static readonly ConcurrentDictionary<Task, byte> s_backgroundTasks = new();
+	private static int s_cacheGeneration;
+
+	internal static void TrackBackgroundTask( Task task, string operationName )
+	{
+		if( task.IsCompleted ) {
+			if( task.IsFaulted && task.Exception is { } ex ) {
+				HackLogger.Debug( nameof( EntryIcons ), $"{operationName} failed: {ex.GetBaseException().Message}", ex.GetBaseException() );
+			}
+			return;
+		}
+		s_backgroundTasks[ task ] = 0;
+		_ = task.ContinueWith(
+			static ( completed, state ) => {
+				s_backgroundTasks.TryRemove( completed, out _ );
+				if( completed.IsFaulted && completed.Exception is { } ex ) {
+					HackLogger.Debug( nameof( EntryIcons ), $"{( string )state!} failed: {ex.GetBaseException().Message}", ex.GetBaseException() );
+				}
+			},
+			operationName,
+			CancellationToken.None,
+			TaskContinuationOptions.ExecuteSynchronously,
+			TaskScheduler.Default );
+	}
 
 	private static int TargetStatusDipSize => Math.Max( MinIconDipSize, ( int )Math.Ceiling( _targetTypeDipSize * StatusToTypeRatio ) );
 
@@ -198,6 +238,9 @@ public static class EntryIcons
 
 	private static ImageSource? Asset( string key, bool isStatus )
 	{
+#if !WINDOWS
+		EnsurePrewarmStarted();
+#endif
 		string cacheKey = isStatus ? $"{StatusKeyPrefix}{key}" : key;
 		if( Cache.TryGetValue( cacheKey, out ImageSource? cached ) ) {
 			return cached;
@@ -263,28 +306,113 @@ public static class EntryIcons
 	private static ImageSource? CreateSvgSource( string uri, int rasterPixels )
 	{
 		string? path = TryResolveLocalAssetPath( uri );
-		if( path is null || !File.Exists( path ) ) {
+		if( path is null ) {
 			return null;
 		}
-		try {
-			using FileStream fs = File.OpenRead( path );
-			return RasterizeSvgStream( fs, rasterPixels, uri );
-		} catch( Exception ex ) {
-			HackLogger.Debug( nameof( EntryIcons ), $"SVG icon '{uri}' failed to open: {ex.Message}", ex );
-			return null;
+		int minDesktopPixels = ComputeRasterPixels( DefaultTypeIconDipSize, GetDisplayScale() );
+		int size = Math.Clamp( Math.Max( rasterPixels, minDesktopPixels ), MinRasterPixels, MaxRasterPixels );
+		if( s_preRasterizedSvgs.TryGetValue( (path, size), out byte[]? cachedPixels ) ) {
+			return CreateWriteableBitmapFromBgra( cachedPixels, size );
 		}
+
+		WriteableBitmap placeholder = new( size, size );
+		int generation = Volatile.Read( ref s_cacheGeneration );
+		TrackBackgroundTask( Task.Run( () => {
+			try {
+				if( !File.Exists( path ) ) {
+					return;
+				}
+				using FileStream fs = File.OpenRead( path );
+				byte[]? pixels = TryRasterizeSvgStreamToPixels( fs, size, uri );
+				if( pixels is null ) {
+					return;
+				}
+				if( Volatile.Read( ref s_cacheGeneration ) != generation ) {
+					return;
+				}
+				s_preRasterizedSvgs[ (path, size) ] = pixels;
+				UiDispatcher.RunOrPost( () => {
+					if( Volatile.Read( ref s_cacheGeneration ) == generation ) {
+						BitmapImageLoader.CopyBgraPixels( placeholder, pixels );
+					}
+				} );
+			} catch( Exception ex ) {
+				HackLogger.Debug( nameof( EntryIcons ), $"SVG icon '{uri}' failed to open: {ex.Message}", ex );
+			}
+		} ), $"DecodeSvg:{uri}" );
+		return placeholder;
 	}
 
 	private static ImageSource? CreateSvgSourceFromBytes( ReadOnlyMemory<byte> utf8SvgBytes, int rasterPixels, string key )
 	{
-		using MemoryStream ms = new( utf8SvgBytes.ToArray(), writable: false );
-		return RasterizeSvgStream( ms, rasterPixels, key );
-	}
-
-	private static ImageSource? RasterizeSvgStream( Stream stream, int rasterPixels, string label )
-	{
 		int minDesktopPixels = ComputeRasterPixels( DefaultTypeIconDipSize, GetDisplayScale() );
 		int size = Math.Clamp( Math.Max( rasterPixels, minDesktopPixels ), MinRasterPixels, MaxRasterPixels );
+		byte[] rawBytes = utf8SvgBytes.ToArray();
+		WriteableBitmap placeholder = new( size, size );
+		int generation = Volatile.Read( ref s_cacheGeneration );
+		TrackBackgroundTask( Task.Run( () => {
+			using MemoryStream ms = new( rawBytes, writable: false );
+			byte[]? pixels = TryRasterizeSvgStreamToPixels( ms, size, key );
+			if( pixels is null || Volatile.Read( ref s_cacheGeneration ) != generation ) {
+				return;
+			}
+			UiDispatcher.RunOrPost( () => {
+				if( Volatile.Read( ref s_cacheGeneration ) == generation ) {
+					BitmapImageLoader.CopyBgraPixels( placeholder, pixels );
+				}
+			} );
+		} ), $"DecodeSvgBytes:{key}" );
+		return placeholder;
+	}
+
+	private static void EnsurePrewarmStarted()
+	{
+		if( Interlocked.CompareExchange( ref s_prewarmStarted, 1, 0 ) != 0 ) {
+			return;
+		}
+		double scale = GetDisplayScale();
+		int minDesktopPixels = ComputeRasterPixels( DefaultTypeIconDipSize, scale );
+		int typePixels = Math.Clamp( Math.Max( ComputeRasterPixels( _targetTypeDipSize, scale ), minDesktopPixels ), MinRasterPixels, MaxRasterPixels );
+		int statusPixels = Math.Clamp( Math.Max( ComputeRasterPixels( TargetStatusDipSize, scale ), minDesktopPixels ), MinRasterPixels, MaxRasterPixels );
+		TrackBackgroundTask( Task.Run( () => PrewarmCommonIconsCore( typePixels, statusPixels ) ), nameof( PrewarmCommonIconsCore ) );
+	}
+
+	private static void PrewarmCommonIconsCore( int typePixels, int statusPixels )
+	{
+		PrewarmKeys( s_prewarmStatusKeys, statusPixels );
+		PrewarmKeys( s_prewarmTypeKeys, typePixels );
+	}
+
+	private static void PrewarmKeys( string[] keys, int size )
+	{
+		for( int i = 0; i < keys.Length; i++ ) {
+			if( !Assets.TryGetUri( keys[ i ], out string? uri )
+				|| !uri.EndsWith( ".svg", StringComparison.OrdinalIgnoreCase )
+				|| TryResolveLocalAssetPath( uri ) is not { } path
+				|| s_preRasterizedSvgs.ContainsKey( (path, size) )
+				|| !File.Exists( path ) ) {
+				continue;
+			}
+			try {
+				using FileStream fs = File.OpenRead( path );
+				if( TryRasterizeSvgStreamToPixels( fs, size, uri ) is { } pixels ) {
+					_ = s_preRasterizedSvgs.TryAdd( (path, size), pixels );
+				}
+			} catch( Exception ex ) {
+				HackLogger.Debug( nameof( EntryIcons ), $"Prewarm SVG '{uri}' skipped: {ex.Message}", ex );
+			}
+		}
+	}
+
+	private static WriteableBitmap CreateWriteableBitmapFromBgra( byte[] pixels, int size )
+	{
+		WriteableBitmap bitmap = new( size, size );
+		BitmapImageLoader.CopyBgraPixels( bitmap, pixels );
+		return bitmap;
+	}
+
+	private static byte[]? TryRasterizeSvgStreamToPixels( Stream stream, int size, string label )
+	{
 		try {
 			using SKSvg svg = new();
 			SKPicture? picture = svg.Load( stream );
@@ -308,12 +436,7 @@ public static class EntryIcons
 				canvas.DrawPicture( picture, in matrix, null );
 			}
 
-			WriteableBitmap bitmap = new( size, size );
-			using( Stream pixels = bitmap.PixelBuffer.AsStream() ) {
-				pixels.Write( skBitmap.GetPixelSpan() );
-			}
-			bitmap.Invalidate();
-			return bitmap;
+			return skBitmap.GetPixelSpan().ToArray();
 		} catch( Exception ex ) {
 			HackLogger.Debug( nameof( EntryIcons ), $"SVG icon '{label}' failed to rasterize: {ex.Message}", ex );
 			return null;
@@ -323,22 +446,49 @@ public static class EntryIcons
 	private static ImageSource CreateRasterSource( string uri, int decodePixels )
 	{
 		if( !uri.EndsWith( ".gif", StringComparison.OrdinalIgnoreCase )
-			&& TryResolveLocalAssetPath( uri ) is { } path
-			&& File.Exists( path ) )
-		{
+			&& TryResolveLocalAssetPath( uri ) is { } path ) {
 			int minDesktopPixels = ComputeDecodePixels( DefaultTypeIconDipSize, GetDisplayScale() );
-			int targetWidth = Math.Clamp( Math.Max( decodePixels, minDesktopPixels ), MinRasterPixels, MaxRasterPixels );
-			if( BitmapImageLoader.TryCreateWriteableBitmapFromFile( path, targetWidth ) is { } wb )
-				return wb;
+			int targetSize = Math.Clamp( Math.Max( decodePixels, minDesktopPixels ), MinRasterPixels, MaxRasterPixels );
+			WriteableBitmap placeholder = new( targetSize, targetSize );
+			int generation = Volatile.Read( ref s_cacheGeneration );
+			TrackBackgroundTask( Task.Run( () => {
+				byte[]? pixels = BitmapImageLoader.TryDecodeSquareBgraFromFile( path, targetSize );
+				if( pixels is null || Volatile.Read( ref s_cacheGeneration ) != generation ) {
+					return;
+				}
+				UiDispatcher.RunOrPost( () => {
+					if( Volatile.Read( ref s_cacheGeneration ) == generation ) {
+						BitmapImageLoader.CopyBgraPixels( placeholder, pixels );
+					}
+				} );
+			} ), $"DecodeRaster:{uri}" );
+			return placeholder;
 		}
 		return new BitmapImage( new Uri( uri ) ) { DecodePixelWidth = decodePixels };
 	}
 
 	private static ImageSource? CreateRasterSourceFromBytes( ReadOnlyMemory<byte> bytes, int decodePixels )
 	{
+		if( bytes.Length == 0 ) {
+			return null;
+		}
 		int minDesktopPixels = ComputeDecodePixels( DefaultTypeIconDipSize, GetDisplayScale() );
-		int targetWidth = Math.Clamp( Math.Max( decodePixels, minDesktopPixels ), MinRasterPixels, MaxRasterPixels );
-		return BitmapImageLoader.TryCreateWriteableBitmap( bytes.ToArray(), targetWidth );
+		int targetSize = Math.Clamp( Math.Max( decodePixels, minDesktopPixels ), MinRasterPixels, MaxRasterPixels );
+		byte[] rawBytes = bytes.ToArray();
+		WriteableBitmap placeholder = new( targetSize, targetSize );
+		int generation = Volatile.Read( ref s_cacheGeneration );
+		TrackBackgroundTask( Task.Run( () => {
+			byte[]? pixels = BitmapImageLoader.TryDecodeSquareBgra( rawBytes, targetSize );
+			if( pixels is null || Volatile.Read( ref s_cacheGeneration ) != generation ) {
+				return;
+			}
+			UiDispatcher.RunOrPost( () => {
+				if( Volatile.Read( ref s_cacheGeneration ) == generation ) {
+					BitmapImageLoader.CopyBgraPixels( placeholder, pixels );
+				}
+			} );
+		} ), "DecodeRasterBytes" );
+		return placeholder;
 	}
 
 	private static string? TryResolveLocalAssetPath( string uri )
@@ -410,6 +560,10 @@ public static class EntryIcons
 
 	public static ImageSource? ForType( string? extension )
 	{
+		if( !s_serverTypesObserved && OdooDefaults.Instance.ExtToType.Count > 0 ) {
+			s_serverTypesObserved = true;
+			TypeCache.Clear();
+		}
 		if( string.IsNullOrWhiteSpace( extension ) )
 			return Asset( GenericFile );
 		if( TypeCache.TryGetValue( extension, out ImageSource? cached ) )
@@ -423,9 +577,7 @@ public static class EntryIcons
 			return TypeCache[ extension ] = resolved;
 
 		ImageSource? fallback = Asset( GenericFile );
-		if( OdooDefaults.Instance.ExtToType.Count > 0 )
-			TypeCache[ extension ] = fallback;
-		return fallback;
+		return TypeCache[ extension ] = fallback;
 	}
 
 	public static ImageSource? ForStatus( FileStatus status )
@@ -453,10 +605,15 @@ public static class EntryIcons
 
 	internal static void InvalidateAllCache()
 	{
+		Interlocked.Increment( ref s_cacheGeneration );
 		Cache.Clear();
 		TypeCache.Clear();
 		Array.Clear( StatusCache );
 		Array.Clear( StatusCached );
+#if !WINDOWS
+		s_preRasterizedSvgs.Clear();
+		Volatile.Write( ref s_prewarmStarted, 0 );
+#endif
 	}
 
 	private static ImageSource? ServerTypeIcon( string extension )
@@ -472,11 +629,25 @@ public static class EntryIcons
 
 #if WINDOWS
 		BitmapImage image = new() { DecodePixelWidth = ComputeDecodePixels( _targetTypeDipSize, GetDisplayScale() ) };
-		_ = LoadBitmapBytesAsync( image, bytes );
+		TrackBackgroundTask( LoadBitmapBytesAsync( image, bytes ), $"ServerTypeIcon:{extension}" );
 		return Cache[ key ] = image;
 #else
 		int decodePixels = ComputeDecodePixels( Math.Max( _targetTypeDipSize, DefaultTypeIconDipSize ), GetDisplayScale() );
-		return Cache[ key ] = BitmapImageLoader.TryCreateWriteableBitmap( bytes, decodePixels );
+		int targetSize = Math.Clamp( decodePixels, MinRasterPixels, MaxRasterPixels );
+		WriteableBitmap placeholder = new( targetSize, targetSize );
+		int generation = Volatile.Read( ref s_cacheGeneration );
+		TrackBackgroundTask( Task.Run( () => {
+			byte[]? pixels = BitmapImageLoader.TryDecodeSquareBgra( bytes, targetSize );
+			if( pixels is null || Volatile.Read( ref s_cacheGeneration ) != generation ) {
+				return;
+			}
+			UiDispatcher.RunOrPost( () => {
+				if( Volatile.Read( ref s_cacheGeneration ) == generation ) {
+					BitmapImageLoader.CopyBgraPixels( placeholder, pixels );
+				}
+			} );
+		} ), $"ServerTypeIcon:{extension}" );
+		return Cache[ key ] = placeholder;
 #endif
 	}
 

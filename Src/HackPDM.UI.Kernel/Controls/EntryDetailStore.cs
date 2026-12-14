@@ -22,7 +22,8 @@ public sealed record DetailTabStoreHandler(
 	string TabId,
 	Func<EntryRow, CancellationToken, Func<bool>?, Task> LoadAsync,
 	Func<string, bool, bool> Sort,
-	Action Clear );
+	Action Clear,
+	Func<int>? GetCount = null );
 
 /// <summary>
 /// Open, extensible observable backing store and loader for entry detail inspector tabs
@@ -91,6 +92,21 @@ public sealed class EntryDetailStore
 		this._loadedTabs.Remove( tabName );
 	}
 
+	public bool IsTabRegistered( string? tabName )
+	{
+		return !string.IsNullOrWhiteSpace( tabName ) && this._handlers.ContainsKey( tabName );
+	}
+
+	public int GetTabItemCount( string? tabName )
+	{
+		if( string.IsNullOrWhiteSpace( tabName )
+			|| !this._handlers.TryGetValue( tabName, out DetailTabStoreHandler? handler )
+			|| handler.GetCount is null ) {
+			return -1;
+		}
+		return handler.GetCount();
+	}
+
 	public bool IsTabLoaded( string? tabName, EntryRow entry )
 	{
 		return tabName is not null && this._loadedEntryKey == EntryKeyOf( entry ) && this._loadedTabs.Contains( tabName );
@@ -132,7 +148,7 @@ public sealed class EntryDetailStore
 				PdmConstants.HistoryTab,
 				EntryKeyOf( entry ),
 				this.History,
-				this._details.GetHistoryAsync( entry, token ),
+				Task.Run( () => this._details.GetHistoryAsync( entry, token ), token ),
 				token,
 				canApply ),
 			( field, desc ) => SortByKey( this.History, field, desc, static f => f switch {
@@ -143,7 +159,8 @@ public sealed class EntryDetailStore
 				nameof( HistoryRow.RelDate ) => static r => r.RelDate,
 				_ => null,
 			} ),
-			() => this.History.ClearIfNonEmpty() ) );
+			() => this.History.ClearIfNonEmpty(),
+			() => this.History.Count ) );
 
 		this.RegisterTab( new DetailTabStoreHandler(
 			PdmConstants.ParentTab,
@@ -153,7 +170,7 @@ public sealed class EntryDetailStore
 					PdmConstants.ParentTab,
 					EntryKeyOf( entry ),
 					this.Parents,
-					this._details.GetParentsAsync( entry, requestedAllVersions, token ),
+					Task.Run( () => this._details.GetParentsAsync( entry, requestedAllVersions, token ), token ),
 					token,
 					() => this.WhereUsedAllVersions == requestedAllVersions && ( canApply?.Invoke() ?? true ) );
 			},
@@ -163,7 +180,8 @@ public sealed class EntryDetailStore
 				nameof( ParentRow.BasePath ) => static r => r.BasePath ?? string.Empty,
 				_ => null,
 			} ),
-			() => this.Parents.ClearIfNonEmpty() ) );
+			() => this.Parents.ClearIfNonEmpty(),
+			() => this.Parents.Count ) );
 
 		this.RegisterTab( new DetailTabStoreHandler(
 			PdmConstants.ChildTab,
@@ -171,7 +189,7 @@ public sealed class EntryDetailStore
 				PdmConstants.ChildTab,
 				EntryKeyOf( entry ),
 				this.Children,
-				this._details.GetChildrenAsync( entry, token ),
+				Task.Run( () => this._details.GetChildrenAsync( entry, token ), token ),
 				token,
 				canApply ),
 			( field, desc ) => SortByKey( this.Children, field, desc, static f => f switch {
@@ -180,7 +198,8 @@ public sealed class EntryDetailStore
 				nameof( ChildrenRow.BasePath ) => static r => r.BasePath ?? string.Empty,
 				_ => null,
 			} ),
-			() => this.Children.ClearIfNonEmpty() ) );
+			() => this.Children.ClearIfNonEmpty(),
+			() => this.Children.Count ) );
 
 		this.RegisterTab( new DetailTabStoreHandler(
 			PdmConstants.PropertiesTab,
@@ -188,7 +207,7 @@ public sealed class EntryDetailStore
 				PdmConstants.PropertiesTab,
 				EntryKeyOf( entry ),
 				this.Properties,
-				this._details.GetPropertiesAsync( entry, token ),
+				Task.Run( () => this._details.GetPropertiesAsync( entry, token ), token ),
 				token,
 				canApply ),
 			( field, desc ) => SortByKey( this.Properties, field, desc, static f => f switch {
@@ -199,7 +218,8 @@ public sealed class EntryDetailStore
 				nameof( PropertiesRow.ValueData ) => static r => r.ValueData as IComparable ?? r.ValueData?.ToString(),
 				_ => null,
 			} ),
-			() => this.Properties.ClearIfNonEmpty() ) );
+			() => this.Properties.ClearIfNonEmpty(),
+			() => this.Properties.Count ) );
 
 		this.RegisterTab( new DetailTabStoreHandler(
 			PdmConstants.InfoTab,
@@ -207,7 +227,7 @@ public sealed class EntryDetailStore
 				PdmConstants.InfoTab,
 				EntryKeyOf( entry ),
 				this.Versions,
-				this._details.GetVersionInfoAsync( entry, token ),
+				Task.Run( () => this._details.GetVersionInfoAsync( entry, token ), token ),
 				token,
 				canApply ),
 			( field, desc ) => SortByKey( this.Versions, field, desc, static f => f switch {
@@ -222,7 +242,8 @@ public sealed class EntryDetailStore
 				nameof( VersionRow.OdooCompletePath ) => static r => r.OdooCompletePath ?? string.Empty,
 				_ => null,
 			} ),
-			() => this.Versions.ClearIfNonEmpty() ) );
+			() => this.Versions.ClearIfNonEmpty(),
+			() => this.Versions.Count ) );
 	}
 
 	private static (int? Id, int? LatestId, string? FullName, FileStatus Status) EntryKeyOf( EntryRow entry )

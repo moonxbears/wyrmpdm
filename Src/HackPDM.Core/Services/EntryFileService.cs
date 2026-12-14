@@ -33,7 +33,9 @@ public interface IEntryFileService
 	Task<HpVersion?> GetVersionAsync( int versionId );
 	bool HasConflictingLocalCopy( HpVersion version );
 	Task<bool> HasConflictingLocalCopyAsync( HpVersion version, CancellationToken token = default )
-		=> Task.Run( () => HasConflictingLocalCopy( version ), token );
+		=> token.IsCancellationRequested
+			? Task.FromCanceled<bool>( token )
+			: Task.FromResult( this.HasConflictingLocalCopy( version ) );
 	Task<string> DownloadVersionAsync( HpVersion version, bool toTemp );
 	Task<string> DownloadVersionAsync( HpVersion version, bool toTemp, CancellationToken token )
 		=> DownloadVersionAsync( version, toTemp );
@@ -131,8 +133,10 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 					&& Path.GetDirectoryName( path ) is { Length: > 0 } dir && opened.Add( dir ) )
 					ShellLauncher.OpenFolder( dir );
 			}
-			catch
+			catch( Exception ex ) when( ex is not OperationCanceledException )
 			{
+				HackLogger.Warn( nameof( EntryFileService ),
+					$"Could not open containing folder for '{entry.Name}': {ex.Message}", ex );
 			}
 		}
 	}
@@ -215,7 +219,9 @@ public sealed class EntryFileService( IPdmOperationLock? operationLock = null ) 
 	}
 
 	public Task<bool> HasConflictingLocalCopyAsync( HpVersion version, CancellationToken token = default )
-		=> Task.Run( () => HasConflictingLocalCopy( version ), token );
+		=> token.IsCancellationRequested
+			? Task.FromCanceled<bool>( token )
+			: Task.FromResult( this.HasConflictingLocalCopy( version ) );
 
 	public Task<string> DownloadVersionAsync( HpVersion version, bool toTemp )
 		=> DownloadVersionAsync( version, toTemp, CancellationToken.None );

@@ -36,6 +36,7 @@ public sealed partial class HackFileManagerViewModel
 	private bool _watcherScheduledForOverflow;
 	private bool _watcherDrainRunning;
 	private long _lastTreePushTick = long.MinValue / 2;
+	private Task? _watchStartTask;
 
 	private void InitializeWatcher()
 	{
@@ -54,9 +55,14 @@ public sealed partial class HackFileManagerViewModel
 			this._localFiles.Overflowed += this.OnLocalChangesLost;
 		}
 		CancellationToken token = this._pageCancellation.Token;
-		_ = Task.Run( () => {
-			if( !token.IsCancellationRequested && !this.IsDisposed ) {
-				this._localFiles.Watch( vaultPath );
+		this._watchStartTask = Task.Run( () => {
+			try {
+				if( !token.IsCancellationRequested && !this.IsDisposed ) {
+					this._localFiles.Watch( vaultPath );
+				}
+			} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
+			} catch( Exception ex ) {
+				HackLogger.Warn( "FileManager", $"Starting local vault watcher for '{vaultPath}' failed: {ex.Message}", ex );
 			}
 		}, token );
 	}

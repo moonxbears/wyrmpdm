@@ -26,23 +26,76 @@ public enum FileManagerRefresh
 public sealed class FileManagerState( Func<string, bool>? directoryExists = null )
 {
 	public const int MaxCachedEntries = 5000;
+	public const int MaxCachedFolders = 16;
 	public const string DefaultEntriesTabId = "kernel.fm.tab.entries";
 	public const string DefaultChangesTabId = "kernel.fm.tab.changes";
 
 	private sealed record PendingLocateRequest( IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure );
+	private readonly record struct EntriesCacheKey( string? Path, bool IncludeDeleted );
+	private sealed record class EntriesCacheEntry( EntriesCacheKey Key, string? OriginalPath, EntryListResult Result );
+
+	private sealed class EntriesCacheKeyComparer : IEqualityComparer<EntriesCacheKey>
+	{
+		public static EntriesCacheKeyComparer Instance { get; } = new();
+
+		public bool Equals( EntriesCacheKey x, EntriesCacheKey y )
+			=> x.IncludeDeleted == y.IncludeDeleted
+				&& string.Equals( x.Path, y.Path, StringComparison.OrdinalIgnoreCase );
+
+		public int GetHashCode( EntriesCacheKey obj )
+			=> HashCode.Combine(
+				obj.Path is null ? 0 : StringComparer.OrdinalIgnoreCase.GetHashCode( obj.Path ),
+				obj.IncludeDeleted );
+	}
 
 	private readonly Func<string, bool>? _directoryExists = directoryExists;
-	private EntryListResult? _entries;
-	private string? _entriesPath;
-	private bool _entriesIncludeDeleted;
+	private readonly Lock _entriesGate = new();
+	private readonly Dictionary<EntriesCacheKey, LinkedListNode<EntriesCacheEntry>> _entriesByKey = new( EntriesCacheKeyComparer.Instance );
+	private readonly LinkedList<EntriesCacheEntry> _entriesLru = new();
+	private DirectoryNode? _tree;
+	private string? _selectedPath;
+	private FileManagerRefresh _stale;
+	private string? _activeEntriesPath;
 	private int _staleVersion;
+	private int _livePages;
 	private PendingLocateRequest? _pendingLocate;
 
 	public ISessionStateBag Extensions { get; } = new SessionStateBag();
 
-	public DirectoryNode? Tree { get; set; }
+	public DirectoryNode? Tree
+	{
+		get
+		{
+			lock( this._entriesGate ) {
+				return this._tree;
+			}
+		}
+		set
+		{
+			lock( this._entriesGate ) {
+				this._tree = value;
+			}
+		}
+	}
+
 	public DirectoryRef? SelectedDirectory { get; set; }
-	public string? SelectedPath { get; set; }
+
+	public string? SelectedPath
+	{
+		get
+		{
+			lock( this._entriesGate ) {
+				return this._selectedPath;
+			}
+		}
+		set
+		{
+			lock( this._entriesGate ) {
+				this._selectedPath = value;
+			}
+		}
+	}
+
 	public HashSet<string> ExpandedPaths { get; } = new( StringComparer.OrdinalIgnoreCase );
 	public IReadOnlyList<string> SelectedEntryNames { get; set; } = [];
 	public string ActiveWorkspaceTabId { get; set; } = DefaultEntriesTabId;
@@ -51,9 +104,30 @@ public sealed class FileManagerState( Func<string, bool>? directoryExists = null
 	public bool IsGroupingEnabled { get; set; }
 	public string? GroupField { get; set; }
 	public (string Field, bool Descending)? Sort { get; set; }
-	public FileManagerRefresh Stale { get; private set; }
+
+	public FileManagerRefresh Stale
+	{
+		get
+		{
+			lock( this._entriesGate ) {
+				return this._stale;
+			}
+		}
+		private set
+		{
+			lock( this._entriesGate ) {
+				this._stale = value;
+			}
+		}
+	}
+
 	public int StaleVersion => Volatile.Read( ref this._staleVersion );
-	public int LivePages { get; set; }
+
+	public int LivePages
+	{
+		get => Volatile.Read( ref this._livePages );
+		set => Volatile.Write( ref this._livePages, value );
+	}
 
 	public event Func<IReadOnlyList<string>, string?, Task>? LocateRequested;
 	public event Func<IReadOnlyList<string>, string?, bool, Task>? LocateWithOptionsRequested;
@@ -64,49 +138,103 @@ public sealed class FileManagerState( Func<string, bool>? directoryExists = null
 	public void RememberEntries( string? treePath, bool includeDeleted, EntryListResult result )
 	{
 		ArgumentNullException.ThrowIfNull( result );
-		bool small = result.Rows.Count <= MaxCachedEntries;
-		this._entries = small ? result : null;
-		this._entriesPath = small ? treePath : null;
-		this._entriesIncludeDeleted = includeDeleted;
-		this.Stale &= ~FileManagerRefresh.Entries;
+		EntriesCacheKey key = CreateEntriesCacheKey( treePath, includeDeleted );
+		lock( this._entriesGate ) {
+			this._activeEntriesPath = treePath;
+			if( result.Rows.Count > MaxCachedEntries ) {
+				this.RemoveCachedEntryLocked( key );
+			} else if( this._entriesByKey.TryGetValue( key, out LinkedListNode<EntriesCacheEntry>? existing ) ) {
+				existing.Value = new EntriesCacheEntry( key, treePath, result );
+				this._entriesLru.Remove( existing );
+				this._entriesLru.AddFirst( existing );
+			} else {
+				LinkedListNode<EntriesCacheEntry> node = new( new EntriesCacheEntry( key, treePath, result ) );
+				this._entriesLru.AddFirst( node );
+				this._entriesByKey[ key ] = node;
+				while( this._entriesByKey.Count > MaxCachedFolders && this._entriesLru.Last is { } oldest ) {
+					this._entriesLru.RemoveLast();
+					this._entriesByKey.Remove( oldest.Value.Key );
+				}
+			}
+			this._stale &= ~FileManagerRefresh.Entries;
+		}
 	}
 
 	public bool TryGetEntries( string? treePath, bool includeDeleted, [MaybeNullWhen( false )] out EntryListResult result )
 	{
-		result = this._entries;
-		return this._entries is not null
-			&& ( this.Stale & FileManagerRefresh.Entries ) == 0
-			&& this._entriesIncludeDeleted == includeDeleted
-			&& PwaPaths.SameTreePath( this._entriesPath, treePath );
+		EntriesCacheKey key = CreateEntriesCacheKey( treePath, includeDeleted );
+		lock( this._entriesGate ) {
+			if( ( this._stale & FileManagerRefresh.Entries ) == 0
+				&& this._entriesByKey.TryGetValue( key, out LinkedListNode<EntriesCacheEntry>? node ) ) {
+				this._entriesLru.Remove( node );
+				this._entriesLru.AddFirst( node );
+				this._activeEntriesPath = treePath;
+				result = node.Value.Result;
+				return true;
+			}
+			result = null;
+			return false;
+		}
 	}
 
 	public void MarkStale( FileManagerRefresh what )
 	{
-		if( what != FileManagerRefresh.None ) {
-			Interlocked.Increment( ref this._staleVersion );
+		if( what == FileManagerRefresh.None ) {
+			return;
 		}
-		this.Stale |= what;
-		if( ( what & FileManagerRefresh.Entries ) != 0 ) {
-			this._entries = null;
+
+		Interlocked.Increment( ref this._staleVersion );
+		lock( this._entriesGate ) {
+			this._stale |= what;
+			if( ( what & FileManagerRefresh.Entries ) != 0 ) {
+				this.ClearEntriesCacheLocked();
+			}
 		}
-		if( what != FileManagerRefresh.None ) {
-			this.Extensions.NotifyStale();
-		}
+
+		this.Extensions.NotifyStale();
 	}
 
 	public void TreeRefreshed( DirectoryNode tree )
 	{
 		ArgumentNullException.ThrowIfNull( tree );
-		this.Tree = tree;
-		this.Stale &= ~FileManagerRefresh.Tree;
+		lock( this._entriesGate ) {
+			this._tree = tree;
+			this._stale &= ~FileManagerRefresh.Tree;
+		}
+	}
+
+	public HashSet<string> SnapshotExpandedPaths()
+	{
+		lock( this._entriesGate ) {
+			return new HashSet<string>( this.ExpandedPaths, StringComparer.OrdinalIgnoreCase );
+		}
+	}
+
+	public bool AddExpandedPath( string path )
+	{
+		ArgumentNullException.ThrowIfNull( path );
+		lock( this._entriesGate ) {
+			return this.ExpandedPaths.Add( path );
+		}
+	}
+
+	public bool RemoveExpandedPath( string path )
+	{
+		ArgumentNullException.ThrowIfNull( path );
+		lock( this._entriesGate ) {
+			return this.ExpandedPaths.Remove( path );
+		}
 	}
 
 	public void LocalFilesChanged( IReadOnlyList<LocalFileChange>? changes, Func<string, bool>? directoryExists = null )
 	{
-		if( this.LivePages > 0 ) {
-			return;
-		}
+		bool live = this.LivePages > 0;
+		(DirectoryNode? treeSnapshot, string? activePath) = this.CaptureTreeAndActivePath();
 		if( changes is null || changes.Count > 250 ) {
+			if( live ) {
+				this.InvalidateBackgroundCachedFolders( activePath, static ( cachedPath, active ) => !PwaPaths.SameTreePath( cachedPath, active ) );
+				return;
+			}
 			this.MarkStale( FileManagerRefresh.All );
 			return;
 		}
@@ -118,41 +246,112 @@ public sealed class FileManagerState( Func<string, bool>? directoryExists = null
 			string? itemPath = PwaPaths.ToServerName( change.FullPath );
 			bool isDir = change.IsDirectory
 				|| ( change.Kind != LocalChangeKind.Deleted && checkDirectory is not null && checkDirectory( change.FullPath ) )
-				|| ( change.Kind == LocalChangeKind.Deleted && this.Tree is not null
-					&& PwaPaths.Segments( itemPath ) is { Length: > 0 } segs && this.Tree.FindBySegments( segs ) is not null );
+				|| ( change.Kind == LocalChangeKind.Deleted && treeSnapshot is not null
+					&& PwaPaths.Segments( itemPath ) is { Length: > 0 } segs && treeSnapshot.FindBySegments( segs ) is not null );
 
 			if( isDir ) {
 				what |= FileManagerRefresh.Tree;
-				if( this._entriesPath is not null && PwaPaths.IsSameOrAncestorTreePath( itemPath, this._entriesPath ) ) {
-					what |= FileManagerRefresh.Entries;
+				if( itemPath is not null ) {
+					this.InvalidateMatchingCachedFolders(
+						itemPath,
+						live ? activePath : null,
+						static ( cachedPath, target ) => PwaPaths.IsSameOrAncestorTreePath( target, cachedPath ) );
+					if( activePath is not null && PwaPaths.IsSameOrAncestorTreePath( itemPath, activePath ) ) {
+						what |= FileManagerRefresh.Entries;
+					}
 				}
-			} else if( this._entriesPath is not null
-				&& PwaPaths.SameTreePath( PwaPaths.ToServerName( Path.GetDirectoryName( change.FullPath ) ), this._entriesPath ) ) {
-				what |= FileManagerRefresh.Entries;
-			}
-			if( what == FileManagerRefresh.All ) {
-				break;
+			} else {
+				string? parentPath = PwaPaths.ToServerName( Path.GetDirectoryName( change.FullPath ) );
+				if( parentPath is not null ) {
+					this.InvalidateMatchingCachedFolders(
+						parentPath,
+						live ? activePath : null,
+						static ( cachedPath, target ) => PwaPaths.SameTreePath( target, cachedPath ) );
+					if( activePath is not null && PwaPaths.SameTreePath( parentPath, activePath ) ) {
+						what |= FileManagerRefresh.Entries;
+					}
+				}
 			}
 		}
 
-		if( what != FileManagerRefresh.None ) {
+		if( !live && what != FileManagerRefresh.None ) {
 			this.MarkStale( what );
 		}
 	}
 
 	public void Reset()
 	{
-		this.Tree = null;
-		this.SelectedDirectory = null;
-		this.SelectedPath = null;
-		this.ExpandedPaths.Clear();
-		this._entries = null;
-		this._entriesPath = null;
-		this.SelectedEntryNames = [];
-		this.ActiveWorkspaceTabId = DefaultEntriesTabId;
+		lock( this._entriesGate ) {
+			this._tree = null;
+			this.SelectedDirectory = null;
+			this._selectedPath = null;
+			this.ExpandedPaths.Clear();
+			this.ClearEntriesCacheLocked();
+			this.SelectedEntryNames = [];
+			this.ActiveWorkspaceTabId = DefaultEntriesTabId;
+			this._stale = FileManagerRefresh.None;
+		}
 		Interlocked.Exchange( ref this._pendingLocate, null );
 		this.Extensions.ClearAll();
-		this.Stale = FileManagerRefresh.None;
+	}
+
+	private static EntriesCacheKey CreateEntriesCacheKey( string? treePath, bool includeDeleted )
+	{
+		string? normalized = treePath is null ? null : treePath.Trim().Replace( '/', '\\' ).Trim( '\\' );
+		return new EntriesCacheKey( normalized, includeDeleted );
+	}
+
+	private (DirectoryNode? Tree, string? ActivePath) CaptureTreeAndActivePath()
+	{
+		lock( this._entriesGate ) {
+			return (this._tree, this._selectedPath ?? this._activeEntriesPath);
+		}
+	}
+
+	private void RemoveCachedEntryLocked( EntriesCacheKey key )
+	{
+		if( this._entriesByKey.Remove( key, out LinkedListNode<EntriesCacheEntry>? node ) ) {
+			this._entriesLru.Remove( node );
+		}
+	}
+
+	private void ClearEntriesCacheLocked()
+	{
+		this._entriesByKey.Clear();
+		this._entriesLru.Clear();
+		this._activeEntriesPath = null;
+	}
+
+	private void InvalidateBackgroundCachedFolders( string? preservedActivePath, Func<string?, string?, bool> shouldEvict )
+	{
+		lock( this._entriesGate ) {
+			LinkedListNode<EntriesCacheEntry>? current = this._entriesLru.First;
+			while( current is not null ) {
+				LinkedListNode<EntriesCacheEntry>? next = current.Next;
+				if( shouldEvict( current.Value.OriginalPath, preservedActivePath ) ) {
+					this._entriesByKey.Remove( current.Value.Key );
+					this._entriesLru.Remove( current );
+				}
+				current = next;
+			}
+		}
+	}
+
+	private void InvalidateMatchingCachedFolders( string targetPath, string? preservedActivePath, Func<string?, string, bool> isAffected )
+	{
+		lock( this._entriesGate ) {
+			LinkedListNode<EntriesCacheEntry>? current = this._entriesLru.First;
+			while( current is not null ) {
+				LinkedListNode<EntriesCacheEntry>? next = current.Next;
+				string? cachedPath = current.Value.OriginalPath;
+				bool skipActive = preservedActivePath is not null && PwaPaths.SameTreePath( cachedPath, preservedActivePath );
+				if( !skipActive && cachedPath is not null && isAffected( cachedPath, targetPath ) ) {
+					this._entriesByKey.Remove( current.Value.Key );
+					this._entriesLru.Remove( current );
+				}
+				current = next;
+			}
+		}
 	}
 
 	public Task RequestLocateAsync( IReadOnlyList<string> segmentsBelowRoot, string? fileName, bool notifyOnFailure = true )

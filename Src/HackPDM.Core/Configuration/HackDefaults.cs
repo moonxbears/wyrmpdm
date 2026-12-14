@@ -43,59 +43,120 @@ public sealed class HackDefaults
 	public const string PersistDownloadResumeKey = "PersistDownloadResume";
 	public const string PwaPathAbsoluteKey = "PWAPathAbsolute";
 
+	private static HackDefaults s_instance = new();
+	private readonly Lock _gate = new();
 	private ISettingsProvider? _settingsProvider;
 	private string? _cachedPwaAbsolute;
+	private string? _cachedPwaRelative;
 	private string? _relativeFor;
 
-	public static HackDefaults Instance { get; set; } = new();
+	public static HackDefaults Instance
+	{
+		get => Volatile.Read( ref s_instance );
+		set => Volatile.Write( ref s_instance, value ?? new HackDefaults() );
+	}
 
 	public ISettingsProvider? SettingsProvider
 	{
-		get => _settingsProvider;
+		get
+		{
+			lock( this._gate )
+				return this._settingsProvider;
+		}
 		set
 		{
-			if( !ReferenceEquals( _settingsProvider, value ) )
+			lock( this._gate )
 			{
-				_settingsProvider = value;
-				_cachedPwaAbsolute = null;
+				if( !ReferenceEquals( this._settingsProvider, value ) )
+				{
+					this._settingsProvider = value;
+					this._cachedPwaAbsolute = null;
+					this._cachedPwaRelative = null;
+					this._relativeFor = null;
+				}
 			}
 		}
 	}
 
 	public string PwaPathAbsolute
 	{
-		get => _cachedPwaAbsolute ??= _settingsProvider?.Get<string>( PwaPathAbsoluteKey ) ?? "";
+		get
+		{
+			ISettingsProvider? provider;
+			lock( this._gate )
+			{
+				if( this._cachedPwaAbsolute is { } cached )
+					return cached;
+				provider = this._settingsProvider;
+			}
+			string resolved = provider?.Get<string>( PwaPathAbsoluteKey ) ?? "";
+			lock( this._gate )
+			{
+				if( ReferenceEquals( this._settingsProvider, provider ) )
+					this._cachedPwaAbsolute ??= resolved;
+				return this._cachedPwaAbsolute ?? resolved;
+			}
+		}
 		set
 		{
-			_cachedPwaAbsolute = value ?? "";
-			_settingsProvider?.Set( PwaPathAbsoluteKey, value );
+			string normalized = value ?? "";
+			ISettingsProvider? provider;
+			lock( this._gate )
+			{
+				this._cachedPwaAbsolute = normalized;
+				provider = this._settingsProvider;
+			}
+			provider?.Set( PwaPathAbsoluteKey, value );
 		}
 	}
 
 	public bool PersistDownloadResume
 	{
-		get => _settingsProvider?.Get( PersistDownloadResumeKey, true ) ?? true;
-		set => _settingsProvider?.Set( PersistDownloadResumeKey, value );
+		get
+		{
+			ISettingsProvider? provider;
+			lock( this._gate )
+				provider = this._settingsProvider;
+			return provider?.Get( PersistDownloadResumeKey, true ) ?? true;
+		}
+		set
+		{
+			ISettingsProvider? provider;
+			lock( this._gate )
+				provider = this._settingsProvider;
+			provider?.Set( PersistDownloadResumeKey, value );
+		}
 	}
 
-	public void SetPwaPathCached( string? value ) => _cachedPwaAbsolute = value ?? "";
+	public void SetPwaPathCached( string? value )
+	{
+		lock( this._gate )
+			this._cachedPwaAbsolute = value ?? "";
+	}
 
 	public string PwaPathRelative
 	{
 		get
 		{
-			string absolute = PwaPathAbsolute;
-			if( field is null || _relativeFor != absolute )
+			string absolute = this.PwaPathAbsolute;
+			lock( this._gate )
 			{
-				field = Path.GetFileName( Path.TrimEndingDirectorySeparator( absolute ) );
-				_relativeFor = absolute;
+				if( this._cachedPwaRelative is null || !string.Equals( this._relativeFor, absolute, StringComparison.Ordinal ) )
+				{
+					this._cachedPwaRelative = Path.GetFileName( Path.TrimEndingDirectorySeparator( absolute ) );
+					this._relativeFor = absolute;
+				}
+				return this._cachedPwaRelative;
 			}
-			return field;
 		}
 		set
 		{
-			field = value;
-			_relativeFor = PwaPathAbsolute;
+			string absolute = this.PwaPathAbsolute;
+			lock( this._gate )
+			{
+				this._cachedPwaRelative = value;
+				this._relativeFor = absolute;
+			}
 		}
 	}
 

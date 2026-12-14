@@ -10,6 +10,7 @@ using HackPDM.Presentation.Contracts;
 using HackPDM.Presentation.Events;
 using HackPDM.Presentation.Pipelines;
 using HackPDM.Presentation.Slots;
+using HackPDM.Storage;
 
 namespace HackPDM.UI.Kernel.Hosting;
 
@@ -44,6 +45,7 @@ internal sealed class PluginManager : IPluginManager
 	private readonly List<ModuleRecord> _ordered = [];
 	private readonly Dictionary<string, ModuleRecord> _byId = new( StringComparer.OrdinalIgnoreCase );
 	private readonly List<PluginDiagnostic> _diagnostics = [];
+	private readonly List<Task> _pendingRollbacks = [];
 
 	private readonly SealedPdmServices _pdm;
 	private readonly ContributionSlotStore _slots;
@@ -102,7 +104,8 @@ internal sealed class PluginManager : IPluginManager
 		PreviewRendererRegistry previewRenderers,
 		ResourceRegistry resources,
 		AssetRegistry assets,
-		FontRegistry fonts )
+		FontRegistry fonts,
+		IReadOnlyList<Task>? initialPendingRollbacks = null )
 	{
 		ArgumentNullException.ThrowIfNull( orderedModules );
 		ArgumentNullException.ThrowIfNull( initialScopes );
@@ -132,6 +135,9 @@ internal sealed class PluginManager : IPluginManager
 		this._resources = resources;
 		this._assets = assets;
 		this._fonts = fonts;
+		if( initialPendingRollbacks is { Count: > 0 } ) {
+			this._pendingRollbacks.AddRange( initialPendingRollbacks );
+		}
 
 		for( int i = 0; i < orderedModules.Count; i++ ) {
 			IFeatureModule module = orderedModules[ i ];
@@ -192,7 +198,7 @@ internal sealed class PluginManager : IPluginManager
 		}
 	}
 
-	internal void RunRegisterSchema()
+	internal async Task RunRegisterSchemaAsync()
 	{
 		for( int i = 0; i < this._ordered.Count; i++ ) {
 			ModuleRecord record = this._ordered[ i ];
@@ -202,7 +208,7 @@ internal sealed class PluginManager : IPluginManager
 				ScopedSchemaRegistry schemaRegistry = new( this._pdm.SettingsSchemasRegistry, scopedPresets, record.Scope );
 				record.Module.RegisterSchema( schemaRegistry );
 			} catch( Exception ex ) {
-				this.RollbackSync( record, "RegisterSchema", ex );
+				await this.RollbackAsync( record, "RegisterSchema", ex ).ConfigureAwait( false );
 				if( record.Manifest.IsBuiltIn ) {
 					throw;
 				}
@@ -253,7 +259,7 @@ internal sealed class PluginManager : IPluginManager
 				record.Module.Configure( scopedServices );
 				this.SetState( record, PluginLoadState.Configured, error: null );
 			} catch( Exception ex ) {
-				this.RollbackSync( record, "Configure", ex );
+				this.RollbackConfigurePhase( record, ex );
 				if( record.Manifest.IsBuiltIn ) {
 					throw;
 				}
@@ -266,6 +272,7 @@ internal sealed class PluginManager : IPluginManager
 		if( Interlocked.Exchange( ref this._started, 1 ) != 0 ) {
 			return;
 		}
+		await this.FlushPendingRollbacksAsync( ct );
 		EditionServiceProvider provider = this.RequireProvider();
 
 		for( int i = 0; i < this._ordered.Count; i++ ) {
@@ -428,6 +435,8 @@ internal sealed class PluginManager : IPluginManager
 			return;
 		}
 
+		await this.FlushPendingRollbacksAsync( ct ).ConfigureAwait( false );
+
 		IReadOnlyList<IAppLifecycleHook> hooks = this._lifecycleHooks.GetAppHooks();
 		for( int i = 0; i < hooks.Count; i++ ) {
 			try {
@@ -476,12 +485,28 @@ internal sealed class PluginManager : IPluginManager
 			}
 		}
 
+		try {
+			await AppSettingsStore.DisposeAsync().ConfigureAwait( false );
+		} catch( Exception ex ) {
+			HackLogger.Warn( nameof( PluginManager ), $"Settings backend disposal during shutdown failed: {ex.Message}", ex );
+		}
+
 		this._pdm.Dispose();
 
 		try {
 			await HackLogger.FlushAsync().ConfigureAwait( false );
-		} catch {
+		} catch( Exception ex ) {
+			HackLogger.Debug( nameof( PluginManager ), $"Logger flush during shutdown: {ex.Message}", ex );
 		}
+	}
+
+	/// <summary>Best-effort synchronous resource disposal invoked during fatal crash termination.</summary>
+	internal void ShutdownSyncOnCrash()
+	{
+		if( Interlocked.Exchange( ref this._shutdownStarted, 1 ) != 0 ) {
+			return;
+		}
+		this._pdm.Dispose();
 	}
 
 	private async Task HandleReverseDependentsAsync( string moduleId, bool cascade, bool isRevoke, CancellationToken ct )
@@ -568,15 +593,8 @@ internal sealed class PluginManager : IPluginManager
 		await this._container.SetModuleActiveAsync( moduleId, isActive ).ConfigureAwait( false );
 	}
 
-	private async Task RevokeOwnerAcrossRegistriesAsync( ModuleRecord record )
+	private void RevokeSyncRegistries( string moduleId )
 	{
-		string moduleId = record.Manifest.Id;
-		try {
-			await record.Scope.RevokeAllAsync().ConfigureAwait( false );
-		} catch( Exception ex ) {
-			this.RecordDiagnostic( moduleId, "RevokeScope", "Warning", ex.Message, ex );
-		}
-
 		using( this._slots.BeginBatch() ) {
 			_ = this._slots.RevokeOwner( moduleId );
 			_ = this._windowPresets.RevokeOwner( moduleId );
@@ -599,23 +617,76 @@ internal sealed class PluginManager : IPluginManager
 			_ = this._assets.RevokeOwner( moduleId );
 			_ = this._fonts.RevokeOwner( moduleId );
 		}
+	}
 
+	private async Task RevokeOwnerAcrossRegistriesAsync( ModuleRecord record )
+	{
+		string moduleId = record.Manifest.Id;
+		try {
+			await record.Scope.RevokeAllAsync().ConfigureAwait( false );
+		} catch( Exception ex ) {
+			this.RecordDiagnostic( moduleId, "RevokeScope", "Warning", ex.Message, ex );
+		}
+
+		this.RevokeSyncRegistries( moduleId );
 		await this._container.RevokeOwnerAsync( moduleId ).ConfigureAwait( false );
 	}
 
-	private void RollbackSync( ModuleRecord record, string phase, Exception error )
+	private void RollbackConfigurePhase( ModuleRecord record, Exception error )
 	{
-		this.RecordDiagnostic( record.Manifest.Id, phase, "Error", error.Message, error );
-		HackLogger.Error( nameof( PluginManager ), $"Module '{record.Manifest.Id}' failed in {phase}: {error.Message}", error );
-		this.RevokeOwnerAcrossRegistriesAsync( record ).GetAwaiter().GetResult();
+		string moduleId = record.Manifest.Id;
+		this.RecordDiagnostic( moduleId, "Configure", "Error", error.Message, error );
+		HackLogger.Error( nameof( PluginManager ), $"Module '{moduleId}' failed in Configure: {error.Message}", error );
+
+		ValueTask scopeVt = record.Scope.RevokeAllAsync();
+		if( !scopeVt.IsCompletedSuccessfully ) {
+			this.TrackPendingRollback( this.ObserveRollbackValueTaskAsync( scopeVt, moduleId, "RevokeScope" ) );
+		}
+
+		this.RevokeSyncRegistries( moduleId );
+
+		ValueTask containerVt = this._container.RevokeOwnerAsync( moduleId );
+		if( !containerVt.IsCompletedSuccessfully ) {
+			this.TrackPendingRollback( this.ObserveRollbackValueTaskAsync( containerVt, moduleId, "RevokeContainer" ) );
+		}
+
 		this.SetState( record, PluginLoadState.Faulted, error.Message );
+	}
+
+	private void TrackPendingRollback( Task task )
+	{
+		lock( this._gate ) {
+			this._pendingRollbacks.Add( task );
+		}
+	}
+
+	private async Task ObserveRollbackValueTaskAsync( ValueTask task, string moduleId, string step )
+	{
+		try {
+			await task.ConfigureAwait( false );
+		} catch( Exception ex ) {
+			this.RecordDiagnostic( moduleId, step, "Warning", ex.Message, ex );
+		}
+	}
+
+	private async Task FlushPendingRollbacksAsync( CancellationToken ct )
+	{
+		Task[] pending;
+		lock( this._gate ) {
+			if( this._pendingRollbacks.Count == 0 ) {
+				return;
+			}
+			pending = [ .. this._pendingRollbacks ];
+			this._pendingRollbacks.Clear();
+		}
+		await Task.WhenAll( pending ).WaitAsync( ct ).ConfigureAwait( false );
 	}
 
 	private async Task RollbackAsync( ModuleRecord record, string phase, Exception error )
 	{
 		this.RecordDiagnostic( record.Manifest.Id, phase, "Error", error.Message, error );
 		HackLogger.Error( nameof( PluginManager ), $"Module '{record.Manifest.Id}' failed in {phase}: {error.Message}", error );
-		await this.RevokeOwnerAcrossRegistriesAsync( record );
+		await this.RevokeOwnerAcrossRegistriesAsync( record ).ConfigureAwait( false );
 		this.SetState( record, PluginLoadState.Faulted, error.Message );
 	}
 

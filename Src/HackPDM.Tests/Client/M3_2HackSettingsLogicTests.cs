@@ -1,3 +1,4 @@
+using HackPDM.Tests.Core;
 
 namespace HackPDM.Tests.Client;
 
@@ -50,27 +51,25 @@ public sealed class M3_2HackSettingsLogicTests : IDisposable
 		static path => Directory.ResolveLinkTarget( path, returnFinalTarget: true )?.FullName
 			?? File.ResolveLinkTarget( path, returnFinalTarget: true )?.FullName );
 
-	[Fact]
+	[SymlinkFact]
 	public void ArePathsOverlapping_DetectsSymlinkPointingToVaultWhenSupported()
 	{
-		string realVault = _temp.SubDir( "real_vault" );
-		string linkTemp = _temp.Combine( "link_temp" );
-		if( !SymlinkVaultScope.TryLinkDirectory( linkTemp, realVault ) )
-			return;
+		string realVault = this._temp.SubDir( "real_vault" );
+		string linkTemp = this._temp.Combine( "link_temp" );
+		Assert.True( SymlinkVaultScope.TryLinkDirectory( linkTemp, realVault ), "Expected directory symlink creation to succeed." );
 		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, linkTemp, s_osLinkProbe ) );
 		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, Path.Combine( linkTemp, "sub" ), s_osLinkProbe ) );
 	}
 
-	[Fact]
+	[SymlinkFact]
 	public void ArePathsOverlapping_DetectsAncestorDirectorySymlinksForExistingAndMissingLeaves()
 	{
-		string caseRoot = _temp.SubDir( $"ancestor-{Guid.NewGuid():N}" );
+		string caseRoot = this._temp.SubDir( $"ancestor-{Guid.NewGuid():N}" );
 		string realParent = Path.Combine( caseRoot, "real_parent" );
 		string realVault = Path.Combine( realParent, "vault" );
 		string linkParent = Path.Combine( caseRoot, "link_parent" );
 		Directory.CreateDirectory( realVault );
-		if( !SymlinkVaultScope.TryLinkDirectory( linkParent, realParent ) )
-			return;
+		Assert.True( SymlinkVaultScope.TryLinkDirectory( linkParent, realParent ), "Expected directory symlink creation to succeed." );
 
 		string linkedVault = Path.Combine( linkParent, "vault" );
 		Assert.True( HackSettingsRules.ArePathsOverlapping( realVault, linkedVault, s_osLinkProbe ) );

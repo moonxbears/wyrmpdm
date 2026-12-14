@@ -1,3 +1,5 @@
+using System.Threading.Channels;
+
 using HackPDM.Core.Application;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
@@ -68,12 +70,23 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 	private const int MaxRecoveryAttempts = 5;
 	private static readonly TimeSpan Quiet = TimeSpan.FromMilliseconds( 400 );
 
-	private readonly object _gate = new();
-	private readonly object _flushDispatchLock = new();
+	private readonly Lock _gate = new();
+	private readonly Lock _flushDispatchLock = new();
 	private readonly LocalChangeBatcher _batcher = new( Quiet );
 	private readonly IWatcherNoiseFilterRegistry _noiseFilters;
 	private readonly Timer _flush;
 	private readonly Timer _burstSettle;
+	private readonly CancellationTokenSource _lifecycleCts = new();
+	private readonly Channel<(string Path, long Generation)> _folderScanChannel = Channel.CreateBounded<(string Path, long Generation)>(
+		new BoundedChannelOptions( MaxPendingChanges )
+		{
+			SingleReader = true,
+			SingleWriter = false,
+			FullMode = BoundedChannelFullMode.DropOldest,
+		} );
+	private Task? _folderScanTask;
+	private Task? _recoveryTask;
+	private CancellationTokenSource? _watchCts;
 	private FileSystemWatcher? _watcher;
 	private string? _folder;
 	private long _watchGeneration;
@@ -83,7 +96,7 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 	private bool _disposed;
 	private long _lastOverflowEmitTick = long.MinValue / 2;
 	private int _consecutiveOverflows;
-	private int _recoveryScheduled;
+	private long _recoveryGeneration;
 	private int _suspendCount;
 
 	public event Action<IReadOnlyList<LocalFileChange>>? Changed;
@@ -157,17 +170,31 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 
 	public void Dispose()
 	{
-		lock( _flushDispatchLock ) {
-			lock( _gate ) {
-				if( _disposed )
+		CancellationTokenSource? watchCts;
+		lock( this._flushDispatchLock ) {
+			lock( this._gate ) {
+				if( this._disposed )
 					return;
-				_disposed = true;
-				StopWatchingLocked();
-				ResetBatchAndTimersLocked();
-				_flush.Dispose();
-				_burstSettle.Dispose();
+				this._disposed = true;
+				watchCts = this._watchCts;
+				this._watchCts = null;
+				this.StopWatchingLocked();
+				this.ResetBatchAndTimersLocked();
+				this._flush.Dispose();
+				this._burstSettle.Dispose();
 			}
 		}
+
+		this._folderScanChannel.Writer.TryComplete();
+		this._lifecycleCts.Cancel();
+		if( watchCts is not null ) {
+			try {
+				watchCts.Cancel();
+			} catch( ObjectDisposedException ) {
+			}
+			watchCts.Dispose();
+		}
+		this._lifecycleCts.Dispose();
 	}
 
 	internal void SimulateChangeForTest( string path, LocalChangeKind kind, bool isDirectory = false )
@@ -212,21 +239,22 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 			else if( !Directory.Exists( folder ) )
 				return;
 
-			long gen = Interlocked.Increment( ref _watchGeneration );
+			long gen = Interlocked.Increment( ref this._watchGeneration );
+			this._watchCts = CancellationTokenSource.CreateLinkedTokenSource( this._lifecycleCts.Token );
 			watcher = new( folder ) {
 				IncludeSubdirectories = true,
 				NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite
 					| NotifyFilters.Size | NotifyFilters.Attributes | NotifyFilters.CreationTime,
 				InternalBufferSize = 64 * 1024,
 			};
-			watcher.Created += ( _, e ) => HandlePathEvent( e.FullPath, LocalChangeKind.Created, gen );
-			watcher.Changed += ( _, e ) => HandlePathEvent( e.FullPath, LocalChangeKind.Updated, gen );
-			watcher.Deleted += ( _, e ) => HandlePathEvent( e.FullPath, LocalChangeKind.Deleted, gen );
-			watcher.Renamed += ( _, e ) => HandleRenamedEvent( e.OldFullPath, e.FullPath, gen );
-			watcher.Error += ( _, e ) => OnWatcherError( folder, watcher, e.GetException() );
-			watcher.EnableRaisingEvents = !IsSuspended;
-			_watcher = watcher;
-			_folder = folder;
+			watcher.Created += ( _, e ) => this.HandlePathEvent( e.FullPath, LocalChangeKind.Created, gen );
+			watcher.Changed += ( _, e ) => this.HandlePathEvent( e.FullPath, LocalChangeKind.Updated, gen );
+			watcher.Deleted += ( _, e ) => this.HandlePathEvent( e.FullPath, LocalChangeKind.Deleted, gen );
+			watcher.Renamed += ( _, e ) => this.HandleRenamedEvent( e.OldFullPath, e.FullPath, gen );
+			watcher.Error += ( _, e ) => this.OnWatcherError( folder, watcher, e.GetException() );
+			watcher.EnableRaisingEvents = !this.IsSuspended;
+			this._watcher = watcher;
+			this._folder = folder;
 		} catch( Exception e ) {
 			watcher?.Dispose();
 			HackLogger.Warn( "FileWatcher", $"File watcher could not watch '{folder}': {e.Message}", e );
@@ -235,25 +263,25 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 
 	private void HandleRenamedEvent( string oldPath, string newPath, long gen )
 	{
-		if( ShouldIgnoreEvent( gen ) )
+		if( this.ShouldIgnoreEvent( gen ) )
 			return;
 		bool isDir = Directory.Exists( newPath );
-		Add( oldPath, LocalChangeKind.Deleted, isDir, gen );
-		Add( newPath, LocalChangeKind.Created, isDir, gen );
+		this.Add( oldPath, LocalChangeKind.Deleted, isDir, gen );
+		this.Add( newPath, LocalChangeKind.Created, isDir, gen );
 		if( isDir )
-			_ = Task.Run( () => AddContentsOfNewFolder( newPath, gen ) );
+			this.EnqueueFolderScan( newPath, gen );
 	}
 
 	private void HandlePathEvent( string path, LocalChangeKind kind, long gen )
 	{
-		if( ShouldIgnoreEvent( gen ) )
+		if( this.ShouldIgnoreEvent( gen ) )
 			return;
 		bool isDir = kind != LocalChangeKind.Deleted && Directory.Exists( path );
 		if( kind == LocalChangeKind.Updated && isDir )
 			return;
-		Add( path, kind, isDir, gen );
+		this.Add( path, kind, isDir, gen );
 		if( kind == LocalChangeKind.Created && isDir )
-			_ = Task.Run( () => AddContentsOfNewFolder( path, gen ) );
+			this.EnqueueFolderScan( path, gen );
 	}
 
 	private void OnWatcherError( string folder, FileSystemWatcher failedWatcher, Exception ex )
@@ -262,16 +290,25 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 		bool shouldRecover = false;
 		bool emitOverflowNow = false;
 		int recoveryDelayMs = 1000;
-		lock( _gate ) {
-			suspended = IsSuspended;
-			if( !_disposed && ReferenceEquals( _watcher, failedWatcher ) ) {
-				DisposeWatcherLocked();
-				shouldRecover = !suspended;
-			}
-			if( !suspended && !_disposed ) {
-				_consecutiveOverflows = Math.Min( _consecutiveOverflows + 1, 4 );
-				recoveryDelayMs = Math.Min( 3000, 1000 * ( 1 << Math.Min( _consecutiveOverflows - 1, 2 ) ) );
-				EnterBurstLocked( Math.Max( BurstSettleMs, recoveryDelayMs + 250 ), out emitOverflowNow );
+		long recoveryGen = 0;
+		CancellationToken watchToken = CancellationToken.None;
+		lock( this._gate ) {
+			if( this._disposed || !ReferenceEquals( this._watcher, failedWatcher ) )
+				return;
+
+			suspended = this.IsSuspended;
+			this.DisposeWatcherLocked();
+			if( !suspended ) {
+				long currentGen = Volatile.Read( ref this._watchGeneration );
+				if( this._watchCts is not null && this._recoveryGeneration != currentGen ) {
+					this._recoveryGeneration = currentGen;
+					recoveryGen = currentGen;
+					watchToken = this._watchCts.Token;
+					shouldRecover = true;
+				}
+				this._consecutiveOverflows = Math.Min( this._consecutiveOverflows + 1, 4 );
+				recoveryDelayMs = Math.Min( 3000, 1000 * ( 1 << Math.Min( this._consecutiveOverflows - 1, 2 ) ) );
+				this.EnterBurstLocked( Math.Max( BurstSettleMs, recoveryDelayMs + 250 ), out emitOverflowNow );
 			}
 		}
 
@@ -280,30 +317,46 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 		if( emitOverflowNow ) {
 			HackLogger.Warn( "FileWatcher",
 				$"File watcher error for '{folder}': {ex.Message}; triggering resync and restarting watch", ex );
-			Overflowed?.Invoke();
+			this.Overflowed?.Invoke();
 		}
-		if( shouldRecover && Interlocked.Exchange( ref _recoveryScheduled, 1 ) == 0 )
-			_ = Task.Run( () => RecoverWatcherAsync( folder, recoveryDelayMs ) );
+		if( shouldRecover ) {
+			Task recovery = this.RecoverWatcherAsync( folder, recoveryDelayMs, recoveryGen, watchToken );
+			lock( this._gate ) {
+				if( !this._disposed )
+					this._recoveryTask = recovery;
+			}
+		}
 	}
 
-	private async Task RecoverWatcherAsync( string folder, int delayMs )
+	private async Task RecoverWatcherAsync( string folder, int delayMs, long expectedGeneration, CancellationToken token )
 	{
 		try {
 			for( int attempt = 0; attempt < MaxRecoveryAttempts; attempt++ ) {
-				await Task.Delay( delayMs ).ConfigureAwait( false );
-				lock( _gate ) {
-					if( _disposed || !string.Equals( _folder, folder, PwaPaths.PathComparison ) || _watcher is not null )
+				await Task.Delay( delayMs, token ).ConfigureAwait( false );
+				lock( this._gate ) {
+					if( this._disposed
+						|| token.IsCancellationRequested
+						|| Volatile.Read( ref this._watchGeneration ) != expectedGeneration
+						|| !string.Equals( this._folder, folder, PwaPaths.PathComparison )
+						|| this._watcher is not null )
 						return;
-					if( !IsSuspended ) {
-						StartWatchingLocked( folder, createIfMissing: false );
-						if( _watcher is not null )
+					if( !this.IsSuspended ) {
+						this.StartWatchingLocked( folder, createIfMissing: false );
+						if( this._watcher is not null )
 							return;
 					}
 				}
 				delayMs = Math.Min( 3000, delayMs * 2 );
 			}
+		} catch( OperationCanceledException ) {
+			// Watch stopped or watcher disposed during recovery backoff.
+		} catch( Exception ex ) {
+			HackLogger.Warn( "FileWatcher", $"File watcher recovery failed for '{folder}': {ex.Message}", ex );
 		} finally {
-			Interlocked.Exchange( ref _recoveryScheduled, 0 );
+			lock( this._gate ) {
+				if( this._recoveryGeneration == expectedGeneration )
+					this._recoveryGeneration = 0;
+			}
 		}
 	}
 
@@ -334,9 +387,39 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 		PauseTimersLocked();
 	}
 
-	private void AddContentsOfNewFolder( string path, long generation )
+	private void EnqueueFolderScan( string path, long generation )
 	{
-		if( ShouldIgnoreEvent( generation ) )
+		lock( this._gate ) {
+			if( this._disposed || this.ShouldIgnoreEvent( generation ) )
+				return;
+			if( this._folderScanTask is null ) {
+				CancellationToken token = this._lifecycleCts.Token;
+				this._folderScanTask = Task.Factory.StartNew(
+					() => this.ProcessFolderScansAsync( token ),
+					token,
+					TaskCreationOptions.DenyChildAttach,
+					TaskScheduler.Default ).Unwrap();
+			}
+		}
+		this._folderScanChannel.Writer.TryWrite( (path, generation) );
+	}
+
+	private async Task ProcessFolderScansAsync( CancellationToken token )
+	{
+		try {
+			await foreach( (string path, long generation) in this._folderScanChannel.Reader.ReadAllAsync( token ).ConfigureAwait( false ) ) {
+				this.AddContentsOfNewFolder( path, generation, token );
+			}
+		} catch( OperationCanceledException ) {
+			// Watcher disposed.
+		} catch( Exception ex ) {
+			HackLogger.Warn( "FileWatcher", $"Folder scan loop faulted: {ex.Message}", ex );
+		}
+	}
+
+	private void AddContentsOfNewFolder( string path, long generation, CancellationToken token )
+	{
+		if( token.IsCancellationRequested || this.ShouldIgnoreEvent( generation ) )
 			return;
 		try {
 			DirectoryInfo dir = new( path );
@@ -344,12 +427,13 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 				return;
 			int scanned = 0;
 			foreach( FileSystemInfo entry in dir.EnumerateFileSystemInfos( "*", FileOps.RecursiveEnumOptions ) ) {
-				if( ShouldIgnoreEvent( generation ) || scanned++ >= MaxScannedInNewFolder )
+				if( token.IsCancellationRequested || this.ShouldIgnoreEvent( generation ) || scanned++ >= MaxScannedInNewFolder )
 					break;
 				bool isDir = ( entry.Attributes & FileAttributes.Directory ) != 0;
-				Add( entry.FullName, LocalChangeKind.Created, isDir, generation );
+				this.Add( entry.FullName, LocalChangeKind.Created, isDir, generation );
 			}
 		} catch( Exception e ) when( e is IOException or UnauthorizedAccessException ) {
+			HackLogger.Debug( "FileWatcher", $"Could not scan new folder '{path}': {e.Message}" );
 		}
 	}
 
@@ -429,18 +513,28 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 
 	private void StopWatchingLocked()
 	{
-		Interlocked.Increment( ref _watchGeneration );
-		_batcher.Clear();
-		DisposeWatcherLocked();
-		_folder = null;
+		Interlocked.Increment( ref this._watchGeneration );
+		if( this._watchCts is { } watchCts ) {
+			this._watchCts = null;
+			try {
+				watchCts.Cancel();
+			} catch( ObjectDisposedException ) {
+			}
+			watchCts.Dispose();
+		}
+		this.ResetBatchAndTimersLocked();
+		this._consecutiveOverflows = 0;
+		this.DisposeWatcherLocked();
+		this._folder = null;
 	}
 
 	private void DisposeWatcherLocked()
 	{
 		try {
-			_watcher?.Dispose();
-		} catch {
+			this._watcher?.Dispose();
+		} catch( Exception ex ) {
+			HackLogger.Debug( "FileWatcher", $"Error disposing FileSystemWatcher: {ex.Message}" );
 		}
-		_watcher = null;
+		this._watcher = null;
 	}
 }

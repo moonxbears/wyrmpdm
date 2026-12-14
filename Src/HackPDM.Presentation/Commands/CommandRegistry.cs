@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -168,22 +169,43 @@ public sealed class CommandRegistry : ICommandRegistry, ICommandDispatcher
 
 		List<ICommandInterceptor> matchingInterceptors = this.GetMatchingInterceptors( commandId );
 		List<ICommandInterceptor> entered = new( matchingInterceptors.Count );
-		for( int i = 0; i < matchingInterceptors.Count; i++ ) {
-			ICommandInterceptor interceptor = matchingInterceptors[ i ];
-			if( !await interceptor.OnExecutingAsync( commandId, parameter, ct ).ConfigureAwait( false ) )
-				return;
-			entered.Add( interceptor );
-		}
-
+		bool vetoed = false;
 		Exception? failure = null;
 		try {
+			for( int i = 0; i < matchingInterceptors.Count; i++ ) {
+				ICommandInterceptor interceptor = matchingInterceptors[ i ];
+				if( !await interceptor.OnExecutingAsync( commandId, parameter, ct ).ConfigureAwait( false ) ) {
+					vetoed = true;
+					return;
+				}
+				entered.Add( interceptor );
+			}
+
 			await descriptor.ExecuteAsync( parameter, ct ).ConfigureAwait( false );
 		} catch( Exception ex ) {
 			failure = ex;
 			throw;
 		} finally {
-			for( int i = entered.Count - 1; i >= 0; i-- ) {
-				await entered[ i ].OnExecutedAsync( commandId, parameter, failure, ct ).ConfigureAwait( false );
+			if( !vetoed && entered.Count > 0 ) {
+				List<Exception>? cleanupErrors = null;
+				for( int i = entered.Count - 1; i >= 0; i-- ) {
+					try {
+						await entered[ i ].OnExecutedAsync( commandId, parameter, failure, ct ).ConfigureAwait( false );
+					} catch( Exception ex ) {
+						cleanupErrors ??= [];
+						cleanupErrors.Add( ex );
+					}
+				}
+
+				if( cleanupErrors is { Count: > 0 } ) {
+					if( failure is not null ) {
+						throw new AggregateException( [ failure, .. cleanupErrors ] );
+					}
+					if( cleanupErrors.Count == 1 ) {
+						ExceptionDispatchInfo.Capture( cleanupErrors[ 0 ] ).Throw();
+					}
+					throw new AggregateException( cleanupErrors );
+				}
 			}
 		}
 	}

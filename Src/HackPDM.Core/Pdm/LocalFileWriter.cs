@@ -154,20 +154,18 @@ public static class LocalFileWriter
 	}
 
 	private static Task<bool> PlaceMoveAsync( HackFile file, string? targetPath, string sourcePath )
-		=> PlaceAsync( file, targetPath, target => Task.Run( () =>
+		=> PlaceAsync( file, targetPath, target =>
 		{
 			PrepareDestination( target );
 			File.Move( sourcePath, target, overwrite: true );
-		} ) );
+			return Task.CompletedTask;
+		} );
 
-	private static async Task WriteBytesAsync( string targetPath, byte[] bytes, CancellationToken token )
+	private static Task WriteBytesAsync( string targetPath, byte[] bytes, CancellationToken token )
 	{
-		await Task.Run( () =>
-		{
-			token.ThrowIfCancellationRequested();
-			PrepareDestination( targetPath );
-		}, token ).ConfigureAwait( false );
-		await AtomicFileStore.WriteAtomicAsync( targetPath, bytes, token: token ).ConfigureAwait( false );
+		token.ThrowIfCancellationRequested();
+		PrepareDestination( targetPath );
+		return AtomicFileStore.WriteAtomicAsync( targetPath, bytes, token: token );
 	}
 
 	private static async Task<bool> PlaceAsync( HackFile file, string? targetPath, Func<string, Task> write )

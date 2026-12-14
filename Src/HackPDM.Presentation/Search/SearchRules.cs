@@ -242,8 +242,7 @@ public static class SearchRules
 		if( contributors is not null ) {
 			IReadOnlyList<ISearchFilterContributor> list = contributors.GetContributors();
 			if( list.Count > 0 ) {
-				Dictionary<string, object?> extraParams = new( StringComparer.Ordinal );
-				SearchQueryContributionContext ctx = new( fileName, localOnly, props, extraParams );
+				SearchQueryContributionContext ctx = new( fileName, localOnly, props );
 				for( int i = 0; i < list.Count; i++ ) {
 					list[ i ].ContributeToQuery( ctx );
 				}
@@ -273,11 +272,11 @@ public static class SearchRules
 		};
 	}
 
-	public static bool HasSessionOrLookupsChanged(
+	public static bool HasSessionOrLookupsChanged<TLookups>(
 		string? previousAccountKey,
 		string currentAccountKey,
-		object? previousLookups,
-		object currentLookups )
+		TLookups? previousLookups,
+		TLookups currentLookups ) where TLookups : class
 		=> !ReferenceEquals( previousLookups, currentLookups )
 			|| ( previousAccountKey is not null && !string.Equals( previousAccountKey, currentAccountKey, StringComparison.OrdinalIgnoreCase ) );
 

@@ -30,6 +30,8 @@ public sealed partial class HackApp : Application
 
 	private bool _shutdownCompleted;
 	private bool _shutdownInProgress;
+	private Task? _tempDirTask;
+	private Task? _windowClosedShutdownTask;
 
 	public HackApp()
 	{
@@ -68,7 +70,8 @@ public sealed partial class HackApp : Application
 			if( this.RequestedTheme != target ) {
 				this.RequestedTheme = target;
 			}
-		} catch {
+		} catch( Exception ex ) {
+			HackLogger.Debug( "App", $"Could not sync RequestedTheme: {ex.Message}", ex );
 		}
 	}
 
@@ -105,7 +108,8 @@ public sealed partial class HackApp : Application
 			} else if( ex is not null ) {
 				HackLogger.Critical( "App", $"Fatal error in {source}: {ex.Message}", ex );
 			}
-		} catch {
+		} catch( Exception logEx ) {
+			Console.Error.WriteLine( $"Failed writing crash dump for {source}: {logEx}" );
 		}
 		TerminateIfNotSmokeTest();
 	}
@@ -171,7 +175,7 @@ public sealed partial class HackApp : Application
 			mainWindow.Activate();
 			WindowHelper.FinishActivation( mainWindow, startupPreset );
 
-			EnsureTempDirectoryAsync();
+			this.EnsureTempDirectoryAsync();
 			HackLogger.Info(
 				"App",
 				$"HackPDM {ClientUpdate.CurrentText} started "
@@ -196,13 +200,13 @@ public sealed partial class HackApp : Application
 		sp.GetOptional<ITypographyController>()?.ApplyStartupResources( this.Resources, config );
 	}
 
-	private static void EnsureTempDirectoryAsync()
+	private void EnsureTempDirectoryAsync()
 	{
 		if( string.IsNullOrEmpty( PdmConstants.TemporaryPath ) ) {
 			return;
 		}
 		string tempPath = PdmConstants.TemporaryPath;
-		_ = Task.Run( () => {
+		this._tempDirTask = Task.Run( () => {
 			try {
 				Directory.CreateDirectory( tempPath );
 			} catch( Exception ex ) {
@@ -267,10 +271,11 @@ public sealed partial class HackApp : Application
 		this._shutdownInProgress = true;
 		this._shutdownCompleted = true;
 		CaptureAllStateSafe( logErrors: false );
-		_ = Task.Run( async () => {
+		this._windowClosedShutdownTask = Task.Run( async () => {
 			try {
 				await HackAppHost.ShutdownAsync().WaitAsync( TimeSpan.FromSeconds( 4 ) ).ConfigureAwait( false );
-			} catch {
+			} catch( Exception ex ) {
+				HackLogger.Warn( "App", $"Host shutdown on window close failed: {ex.Message}", ex );
 			}
 		} );
 	}

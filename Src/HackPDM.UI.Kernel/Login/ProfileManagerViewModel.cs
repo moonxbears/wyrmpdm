@@ -67,7 +67,7 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 	private CancellationTokenSource? _operationCts;
 	private CancellationTokenSource? _inspectCts;
 	private Task? _inspectTask;
-	private bool _batchingSessionLogs;
+	private int _batchingSessionLogs;
 	private StatusCounts _counts;
 	private string _activeProfileId = string.Empty;
 
@@ -831,7 +831,15 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 						}
 					}
 					if( shouldSignOut && wf is not null ) {
-						_ = wf.SignOutAsync( CancellationToken.None );
+						_ = wf.SignOutAsync( CancellationToken.None ).ContinueWith(
+							static signOutTask => {
+								if( signOutTask.Exception is { } signOutEx ) {
+									HackLogger.Warn( "Login", $"Background sign-out after cancellation failed: {signOutEx.GetBaseException().Message}", signOutEx.GetBaseException() );
+								}
+							},
+							CancellationToken.None,
+							TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+							TaskScheduler.Default );
 					}
 				},
 				(capturedSession, myGen, ( Task )initTask, capturedWorkflow),
@@ -1031,11 +1039,14 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 			string fingerprint = string.Join( '|', findings.Select( static f => $"{(int)f.Status}:{f.Category}:{f.Message}" ) );
 			if( forceLog || !string.Equals( this._session.LastReadinessFingerprint, fingerprint, StringComparison.Ordinal ) ) {
 				this._session.LastReadinessFingerprint = fingerprint;
-				UiGuards.RunSuppressed( ref this._batchingSessionLogs, () => {
+				Volatile.Write( ref this._batchingSessionLogs, 1 );
+				try {
 					foreach( (StatusMessage status, string category, string message) in findings ) {
 						this._session.AddStatus( status, category, message );
 					}
-				} );
+				} finally {
+					Volatile.Write( ref this._batchingSessionLogs, 0 );
+				}
 				this.SyncFromSession();
 			}
 
@@ -1215,7 +1226,7 @@ public sealed partial class ProfileManagerViewModel : OperationLockedViewModelBa
 
 	private void OnSessionMessageLogged( BasicStatusMessage entry )
 	{
-		if( this._batchingSessionLogs ) {
+		if( Volatile.Read( ref this._batchingSessionLogs ) != 0 ) {
 			return;
 		}
 		UiDispatcher.RunOrPost( () => {

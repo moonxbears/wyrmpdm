@@ -357,6 +357,11 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		if( this._settingsWindow is { } win ) {
 			win.Closed -= this.OnSettingsWindowClosed;
 			this._settingsWindow = null;
+			try {
+				win.Close();
+			} catch( Exception ex ) {
+				HackLogger.Debug( "StatusDialog", $"Closing status settings window on unload: {ex.Message}", ex );
+			}
 		}
 		this.HideHoverPopup();
 	}

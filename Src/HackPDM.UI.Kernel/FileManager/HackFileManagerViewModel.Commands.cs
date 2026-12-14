@@ -591,16 +591,32 @@ public sealed partial class HackFileManagerViewModel
 			string vaultRoot = this.ResolveVaultRoot();
 
 			if( mode != EntryOpenMode.LatestRemote && this._services is not null ) {
-				for( int i = 0; i < this.SelectedEntries.Count; i++ ) {
-					EntryRow entry = this.SelectedEntries[ i ];
-					bool hasLocal = entry.ReprType is EntryReprType.Local or EntryReprType.Both;
-					string? localPath = hasLocal
-						? PathCopyRules.ResolveEntryAbsolutePath( entry, this.LastSelectedNodePath, vaultRoot: vaultRoot )
-						: null;
-					if( !string.IsNullOrWhiteSpace( localPath ) && File.Exists( localPath ) ) {
+				List<EntryRow> selectedSnapshot = [ .. this.SelectedEntries ];
+				string? selectedNodePath = this.LastSelectedNodePath;
+				CancellationToken ct = this._pageCancellation.Token;
+				List<(EntryRow Entry, string? ExistingLocalPath)> resolved = await Task.Run( () => {
+					List<(EntryRow Entry, string? ExistingLocalPath)> items = new( selectedSnapshot.Count );
+					for( int i = 0; i < selectedSnapshot.Count; i++ ) {
+						ct.ThrowIfCancellationRequested();
+						EntryRow entry = selectedSnapshot[ i ];
+						bool hasLocal = entry.ReprType is EntryReprType.Local or EntryReprType.Both;
+						string? localPath = hasLocal
+							? PathCopyRules.ResolveEntryAbsolutePath( entry, selectedNodePath, vaultRoot: vaultRoot )
+							: null;
+						string? existingPath = !string.IsNullOrWhiteSpace( localPath ) && File.Exists( localPath )
+							? localPath
+							: null;
+						items.Add( (entry, existingPath) );
+					}
+					return items;
+				}, ct );
+
+				for( int i = 0; i < resolved.Count; i++ ) {
+					(EntryRow entry, string? existingLocalPath) = resolved[ i ];
+					if( existingLocalPath is not null ) {
 						bool handled = await this._fileOpenHandlers.TryOpenAsync(
-							new FileOpenContext( entry, localPath, IsReadOnlyPreview: false, this._services ),
-							this._pageCancellation.Token );
+							new FileOpenContext( entry, existingLocalPath, IsReadOnlyPreview: false, this._services ),
+							ct );
 						if( handled ) {
 							continue;
 						}

@@ -151,12 +151,14 @@ public static class RowSizing
 	private const double ColumnChromeOverhead = 16.0;
 	private const double DefaultNonTextWidth = ColumnChromeOverhead + 12.0;
 	private const int PruneInterval = 256;
+	private const int MaxZeroCellReenqueues = 4;
 
 	private sealed class AppliedStyleState
 	{
 		public int Revision;
 		public double RowHeight = double.NaN;
 		public int CellCount = -1;
+		public int ZeroCellReenqueueCount;
 	}
 
 	private sealed class FallbackTypographyController : ITypographyController
@@ -234,6 +236,8 @@ public static class RowSizing
 		"Registered", typeof( bool ), typeof( RowSizing ), new PropertyMetadata( false ) );
 
 	public static event Action? GroupedColumnsChanged;
+
+	internal static int SettingsRevision => s_settingsRevision;
 
 	/// <summary>Configures typography, config store, and folder-tree adorner resolvers supplied by the host.</summary>
 	public static void Configure(
@@ -582,17 +586,19 @@ public static class RowSizing
 
 	private static double ResolveIconContainerRowHeight( FrameworkElement element, ITypographyController typography )
 	{
-		if( element.FindAncestor<TableView>() is { } table ) {
-			if( table.RowHeight > 0 ) {
-				return table.RowHeight;
+		if( VisualTreeHelper.GetParent( element ) is not null ) {
+			if( element.FindAncestor<TableView>() is { } table ) {
+				if( table.RowHeight > 0 ) {
+					return table.RowHeight;
+				}
+				double bh = GetBaseHeight( table );
+				return typography.ComputeRowHeight( double.IsNaN( bh ) ? DisplaySettings.DefaultRowHeight : bh );
 			}
-			double bh = GetBaseHeight( table );
-			return typography.ComputeRowHeight( double.IsNaN( bh ) ? DisplaySettings.DefaultRowHeight : bh );
-		}
-		if( element.FindAncestor<ListViewItem>() is { } item ) {
-			double bh = GetBaseHeight( item );
-			if( !double.IsNaN( bh ) ) {
-				return Math.Max( DisplaySettings.MinRowHeight, typography.ComputeRowHeight( bh ) );
+			if( element.FindAncestor<ListViewItem>() is { } item ) {
+				double bh = GetBaseHeight( item );
+				if( !double.IsNaN( bh ) ) {
+					return Math.Max( DisplaySettings.MinRowHeight, typography.ComputeRowHeight( bh ) );
+				}
 			}
 		}
 		return typography.ComputeRowHeight( DisplaySettings.DefaultRowHeight );
@@ -607,10 +613,17 @@ public static class RowSizing
 		int cellCount = row is TableViewRow tableRow ? tableRow.Cells.Count : -1;
 
 		AppliedStyleState state = s_styledContainers.GetOrCreateValue( row );
+		bool hasTableColumns = table is { Columns.Count: > 0 };
 		if( state.Revision == s_settingsRevision
 			&& Math.Abs( state.RowHeight - rowH ) < 0.05
-			&& ( cellCount < 0 || ( cellCount > 0 && state.CellCount == cellCount ) ) ) {
+			&& ( cellCount < 0
+				|| ( state.CellCount == cellCount
+					&& ( cellCount > 0 || !hasTableColumns || state.ZeroCellReenqueueCount >= MaxZeroCellReenqueues ) ) ) ) {
 			return;
+		}
+
+		if( state.Revision != s_settingsRevision ) {
+			state.ZeroCellReenqueueCount = 0;
 		}
 
 		ApplySubtreeVisuals( row, typography, includeHeaders: false, rowH );
@@ -619,7 +632,13 @@ public static class RowSizing
 		state.CellCount = cellCount;
 
 		if( cellCount == 0 ) {
+			if( !hasTableColumns || !row.IsLoaded || state.ZeroCellReenqueueCount >= MaxZeroCellReenqueues ) {
+				return;
+			}
+			state.ZeroCellReenqueueCount++;
 			row.DispatcherQueue?.TryEnqueue( () => ApplyTableRowIfStale( row, table ) );
+		} else {
+			state.ZeroCellReenqueueCount = 0;
 		}
 	}
 
@@ -684,6 +703,8 @@ public static class RowSizing
 				case FrameworkElement fe when GetScalesIcon( fe ):
 				ApplyIconScale( fe, typography, containerRowHeight );
 				return false;
+				case Canvas:
+				return false;
 				default:
 				return true;
 			}
@@ -722,6 +743,8 @@ public static class RowSizing
 				if( Math.Abs( icon.IconSize - iconSize ) > 0.05 ) {
 					icon.IconSize = iconSize;
 				}
+				return false;
+				case Canvas:
 				return false;
 				case TextBlock tb when !VisualTreeWalker.IsIconFont( tb.FontFamily ):
 				if( !ReferenceEquals( tb.FontFamily, font ) ) {

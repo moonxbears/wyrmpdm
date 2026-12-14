@@ -189,6 +189,17 @@ public sealed class KitBotFactAttribute : FactAttribute
 	}
 }
 
+/// <summary>A [Fact] that is skipped unless the (gitignored) legacy SolidWorks support_files binaries are present.</summary>
+public sealed class RealSupportFilesFactAttribute : FactAttribute
+{
+	public RealSupportFilesFactAttribute()
+	{
+		if( SwSamples.RealRoot is null ) {
+			this.Skip = "support_files/ real sample binaries (old.SLDPRT, old.SLDASM, new.SLDASM) are not present (gitignored).";
+		}
+	}
+}
+
 /// <summary>SolidWorks 2014-and-earlier files (OLE compound files), from the tracked samples.</summary>
 public class SwFileReaderOleTests
 {
@@ -855,13 +866,11 @@ public sealed class SwFileReaderRobustnessTests : IDisposable
 		Assert.Equal( "Config-2", SwFileReader.ConfigurationNames( emptyStore, [ 2 ] )[ 2 ] );
 	}
 
-	[Fact]
+	[RealSupportFilesFact]
 	public void RealSupportFiles_WhenPresentOnDisk_MatchExpectedMetadata()
 	{
-		if( SwSamples.RealRoot is null )
-			return;
-
-		string oldPart = Path.Combine( SwSamples.RealRoot, "old.SLDPRT" );
+		Assert.NotNull( SwSamples.RealRoot );
+		string oldPart = Path.Combine( SwSamples.RealRoot!, "old.SLDPRT" );
 		string oldAsm = Path.Combine( SwSamples.RealRoot, "old.SLDASM" );
 		string newAsm = Path.Combine( SwSamples.RealRoot, "new.SLDASM" );
 		Assert.Equal( SwStreamStore.ContainerFormat.Ole, SwStreamStore.Open( oldPart ).Format );

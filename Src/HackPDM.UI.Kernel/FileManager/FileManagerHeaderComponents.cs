@@ -226,15 +226,20 @@ internal sealed class CopyPathComponentFactory : IComponentFactory<FileManagerTo
 
 		async void ShowCopiedFeedback()
 		{
-			int version = Interlocked.Increment( ref feedbackVersion );
-			copyIcon.Glyph = "\uE8FB";
-			copyLabel.Text = "Copied";
-			if( !await CtsHelper.DelayAsync( 1400, context.LifetimeToken ) ) {
-				return;
-			}
-			if( version == Volatile.Read( ref feedbackVersion ) ) {
-				copyIcon.Glyph = "\uE8C8";
-				copyLabel.Text = "Copy path";
+			try {
+				int version = Interlocked.Increment( ref feedbackVersion );
+				copyIcon.Glyph = "\uE8FB";
+				copyLabel.Text = "Copied";
+				if( !await CtsHelper.DelayAsync( 1400, context.LifetimeToken ) ) {
+					return;
+				}
+				if( version == Volatile.Read( ref feedbackVersion ) ) {
+					copyIcon.Glyph = "\uE8C8";
+					copyLabel.Text = "Copy path";
+				}
+			} catch( OperationCanceledException ) {
+			} catch( Exception ex ) {
+				HackLogger.Debug( "FileManager", $"Copy-path feedback update failed: {ex.Message}", ex );
 			}
 		}
 
@@ -316,7 +321,7 @@ internal sealed class SubfoldersComponentFactory : IComponentFactory<FileManager
 
 		void SyncState()
 		{
-			int childCount = controller?.GetSubfolderNodes().Count ?? 0;
+			int childCount = controller?.ActiveView?.SubfolderCount ?? controller?.GetSubfolderNodes().Count ?? 0;
 			button.Visibility = ( childCount > 0 ).ToVisibility();
 			if( childCount > 0 ) {
 				label.Text = $"{childCount} subfolder{( childCount == 1 ? string.Empty : "s" )}";

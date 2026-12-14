@@ -77,10 +77,13 @@ public static class AsyncHelper
 	public static async Task<bool> AsyncRunner(
 		Func<Task> function, string statusHeader = "Status", CancellationTokenSource? tokenSource = null )
 	{
+		ArgumentNullException.ThrowIfNull( function );
+		_ = statusHeader;
 		CancellationToken token = tokenSource?.Token ?? CancellationToken.None;
 		try
 		{
-			await Task.Run( function, token ).ConfigureAwait( false );
+			token.ThrowIfCancellationRequested();
+			await function().ConfigureAwait( false );
 			return true;
 		}
 		catch( OperationCanceledException ) when( token.IsCancellationRequested )

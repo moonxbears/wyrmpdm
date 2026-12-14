@@ -140,11 +140,10 @@ public sealed class HackLoggerTests : IDisposable
 		Assert.Contains( "Queued line 39", combined );
 	}
 
-	[Fact]
+	[NonRootUnixFact]
+	[System.Runtime.Versioning.UnsupportedOSPlatform( "windows" )]
 	public async Task RotateLogFile_WhenMoveFails_FallsBackToAppendWithoutDroppingBatch()
 	{
-		if( OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable( "USER" ) == "root" )
-			return;
 		string day = DateTimeOffset.UtcNow.ToString( "yyyyMMdd" );
 		string activePath = _tempDir.WriteText( $"hackpdm-{day}.log", new string( 'X', 5000 ) );
 		File.SetUnixFileMode( activePath, UnixFileMode.UserRead | UnixFileMode.UserWrite );

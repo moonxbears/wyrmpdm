@@ -84,12 +84,9 @@ public static class UiDispatcher
 			: YieldFallbackAsync( token );
 	}
 
-	public static async Task YieldSliceAsync( CancellationToken token = default )
+	public static Task YieldSliceAsync( CancellationToken token = default )
 	{
-		await YieldAsync( DispatcherQueuePriority.Low, token );
-#if !WINDOWS
-		await Task.Delay( 1, token );
-#endif
+		return YieldAsync( DispatcherQueuePriority.Low, token );
 	}
 
 	/// <summary>
@@ -108,18 +105,12 @@ public static class UiDispatcher
 	}
 
 	/// <summary>
-	/// Yields one UI frame/slice without throwing on cancellation, returning
+	/// Yields one UI dispatcher turn without sleeping on an OS timer, returning
 	/// <see langword="false"/> if <paramref name="token"/> was canceled.
 	/// </summary>
-	public static async Task<bool> TryYieldSliceAsync( CancellationToken token = default )
+	public static Task<bool> TryYieldSliceAsync( CancellationToken token = default )
 	{
-		if( !await TryYieldAsync( DispatcherQueuePriority.Low, token ) )
-			return false;
-#if !WINDOWS
-		if( !await AsyncDelay.WaitAsync( 1, token ) )
-			return false;
-#endif
-		return !token.IsCancellationRequested;
+		return TryYieldAsync( DispatcherQueuePriority.Low, token );
 	}
 
 	internal static Task EnqueueAsync(

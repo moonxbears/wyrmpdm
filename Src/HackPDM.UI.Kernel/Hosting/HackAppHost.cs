@@ -106,11 +106,13 @@ public static class HackAppHost
 		}
 		try {
 			state.Pdm.DisposeLocalFilesIfCreated();
-		} catch {
+		} catch( Exception ex ) {
+			HackLogger.Warn( nameof( HackAppHost ), $"Crash cleanup of local file watcher failed: {ex.Message}", ex );
 		}
 		try {
-			state.Plugins.ShutdownAsync( CancellationToken.None ).Wait( TimeSpan.FromSeconds( 1 ) );
-		} catch {
+			state.Plugins.ShutdownSyncOnCrash();
+		} catch( Exception ex ) {
+			HackLogger.Warn( nameof( HackAppHost ), $"Crash cleanup of plugin host failed: {ex.Message}", ex );
 		}
 	}
 
@@ -247,6 +249,7 @@ public sealed class HackAppHostBuilder
 		// Construct SealedPdmServices AFTER Phase 0 + afterSchemaRegistered so settings preload sees all resolvers.
 		Dictionary<string, PluginRegistrationScope> moduleScopes = new( ordered.Count, StringComparer.OrdinalIgnoreCase );
 		Dictionary<string, Exception> phaseZeroFailures = new( StringComparer.OrdinalIgnoreCase );
+		List<Task> pendingPhaseZeroRollbacks = [];
 		for( int i = 0; i < ordered.Count; i++ ) {
 			IFeatureModule module = ordered[ i ];
 			PluginRegistrationScope scope = new( module.Manifest.Id );
@@ -257,7 +260,10 @@ public sealed class HackAppHostBuilder
 				module.RegisterSchema( schemaRegistry );
 			} catch( Exception ex ) {
 				HackLogger.Error( nameof( HackAppHostBuilder ), $"Module '{module.Manifest.Id}' RegisterSchema failed: {ex.Message}", ex );
-				scope.RevokeAllAsync().AsTask().GetAwaiter().GetResult();
+				ValueTask revokeTask = scope.RevokeAllAsync();
+				if( !revokeTask.IsCompletedSuccessfully ) {
+					pendingPhaseZeroRollbacks.Add( ObservePhaseZeroRevokeAsync( revokeTask, module.Manifest.Id ) );
+				}
 				_ = windowPresets.RevokeOwner( module.Manifest.Id );
 				phaseZeroFailures[ module.Manifest.Id ] = ex;
 				if( module.Manifest.IsBuiltIn ) {
@@ -351,6 +357,15 @@ public sealed class HackAppHostBuilder
 			() => provider.GetOptional<IThemeController>() );
 
 		return new EditionHostState( pdm, provider, plugins );
+	}
+
+	private static async Task ObservePhaseZeroRevokeAsync( ValueTask revokeTask, string moduleId )
+	{
+		try {
+			await revokeTask.ConfigureAwait( false );
+		} catch( Exception ex ) {
+			HackLogger.Warn( nameof( HackAppHostBuilder ), $"Phase 0 scope revocation failed for '{moduleId}': {ex.Message}", ex );
+		}
 	}
 }
 

@@ -28,7 +28,7 @@ internal static class OdooRpc
 		"get_entries", "get_all_entry_ids", "get_children_directories_by_id",
 		"get_recursive_dependency_versions", "get_recursive_dependency_entries",
 		"get_recursive_dependency_entries_by_entries", "dependency_graph",
-		"read_contents", "upload_chunk", "has_group",
+		"read_contents", "has_group",
 	}.ToFrozenSet( StringComparer.Ordinal );
 
 	private static bool IsIdempotentCall( string service, string method, IReadOnlyList<object?> args )
@@ -215,6 +215,12 @@ internal static class OdooRpc
 		CancellationToken token,
 		int? parallelism = null )
 	{
+		ArgumentNullException.ThrowIfNull( items );
+		ArgumentOutOfRangeException.ThrowIfNegativeOrZero( chunkSize );
+		ArgumentNullException.ThrowIfNull( fetch );
+
+		if( items.Count == 0 )
+			return [];
 		if( items.Count <= chunkSize )
 			return [ await OperationPauseController.RunScopedAsync( pause, () => fetch( items, token ), token )
 				.ConfigureAwait( false ) ];

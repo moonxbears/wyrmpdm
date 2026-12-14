@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 #if !WINDOWS
 using System.IO;
 #endif
@@ -256,30 +257,30 @@ public static class BitmapImageLoader
 #else
 	internal readonly record struct DecodedBgraBitmap( int Width, int Height, byte[] Pixels );
 
-	public static Task LoadFromBytesAsync( BitmapImage image, byte[] bytes, int decodePixelWidth = 0 )
+	public static async Task LoadFromBytesAsync( BitmapImage image, byte[] bytes, int decodePixelWidth = 0 )
 	{
-		TrySetSourceSync( image, bytes, decodePixelWidth );
-		return Task.CompletedTask;
-	}
-
-	// Uno's BitmapSource.SetSourceAsync calls ForceLoad, which Subscribes (Open #1) and immediately
-	// calls InvalidateSource (Open #2), canceling Open #1 and throwing TaskCanceledException in both
-	// CoreLib and Uno.UI. Using SetSource avoids ForceLoad, and probing SKCodec first prevents NRE
-	// inside Uno's UpdatePixelWidthAndHeightPartial on corrupt bytes.
-	internal static bool TrySetSourceSync( BitmapImage image, byte[] bytes, int decodePixelWidth = 0 )
-	{
-		if( bytes.Length == 0 )
-			return false;
-		if( decodePixelWidth > 0 && image.DecodePixelWidth == 0 )
+		if( bytes.Length == 0 ) {
+			return;
+		}
+		bool valid = await Task.Run( () => IsValidRasterBytes( bytes ) );
+		if( !valid ) {
+			return;
+		}
+		if( decodePixelWidth > 0 && image.DecodePixelWidth == 0 ) {
 			image.DecodePixelWidth = decodePixelWidth;
-		using SKData data = SKData.CreateCopy( bytes );
-		using SKCodec? codec = SKCodec.Create( data );
-		if( codec is null || codec.Info.Width <= 0 || codec.Info.Height <= 0 )
-			return false;
-
+		}
 		using MemoryStream ms = new( bytes, writable: false );
 		image.SetSource( ms );
-		return true;
+	}
+
+	internal static bool IsValidRasterBytes( byte[] bytes )
+	{
+		if( bytes.Length == 0 ) {
+			return false;
+		}
+		using SKData data = SKData.CreateCopy( bytes );
+		using SKCodec? codec = SKCodec.Create( data );
+		return codec is not null && codec.Info.Width > 0 && codec.Info.Height > 0;
 	}
 
 	internal static DecodedBgraBitmap? TryDecodeBgra( byte[] bytes, int maxWidth = 0 )
@@ -336,23 +337,65 @@ public static class BitmapImageLoader
 	internal static WriteableBitmap CreateWriteableBitmap( in DecodedBgraBitmap decoded )
 	{
 		WriteableBitmap bitmap = new( decoded.Width, decoded.Height );
-		using( Stream pixels = bitmap.PixelBuffer.AsStream() )
-			pixels.Write( decoded.Pixels, 0, decoded.Pixels.Length );
-		bitmap.Invalidate();
+		CopyBgraPixels( bitmap, decoded.Pixels );
 		return bitmap;
 	}
 
-	internal static WriteableBitmap? TryCreateWriteableBitmap( byte[] bytes, int maxWidth = 0 )
-		=> TryDecodeBgra( bytes, maxWidth ) is { } decoded ? CreateWriteableBitmap( decoded ) : null;
-
-	internal static WriteableBitmap? TryCreateWriteableBitmapFromFile( string filePath, int maxWidth = 0 )
+	internal static void CopyBgraPixels( WriteableBitmap bitmap, byte[] pixels )
 	{
-		try
-		{
-			return File.Exists( filePath ) ? TryCreateWriteableBitmap( File.ReadAllBytes( filePath ), maxWidth ) : null;
+		using( Stream stream = bitmap.PixelBuffer.AsStream() ) {
+			stream.Write( pixels, 0, pixels.Length );
 		}
-		catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException )
-		{
+		bitmap.Invalidate();
+	}
+
+	internal static byte[]? TryDecodeSquareBgra( byte[] bytes, int targetSize )
+	{
+		if( bytes.Length == 0 || targetSize <= 0 ) {
+			return null;
+		}
+		try {
+			using SKData data = SKData.CreateCopy( bytes );
+			using SKCodec? codec = SKCodec.Create( data );
+			if( codec is null || codec.Info.Width <= 0 || codec.Info.Height <= 0 ) {
+				return null;
+			}
+
+			SKImageInfo srcInfo = codec.Info;
+			SKImageInfo decodeInfo = new( srcInfo.Width, srcInfo.Height, SKColorType.Bgra8888, SKAlphaType.Premul );
+			using SKBitmap decoded = new( decodeInfo );
+			SKCodecResult result = codec.GetPixels( decodeInfo, decoded.GetPixels() );
+			if( result is not ( SKCodecResult.Success or SKCodecResult.IncompleteInput ) ) {
+				return null;
+			}
+
+			float scale = Math.Min( ( float )targetSize / srcInfo.Width, ( float )targetSize / srcInfo.Height );
+			float drawW = srcInfo.Width * scale;
+			float drawH = srcInfo.Height * scale;
+			float dx = ( targetSize - drawW ) * 0.5f;
+			float dy = ( targetSize - drawH ) * 0.5f;
+
+			using SKBitmap square = new( new SKImageInfo( targetSize, targetSize, SKColorType.Bgra8888, SKAlphaType.Premul ) );
+			using( SKCanvas canvas = new( square ) ) {
+				canvas.Clear( SKColors.Transparent );
+				using SKImage img = SKImage.FromBitmap( decoded );
+				canvas.DrawImage(
+					img,
+					new SKRect( dx, dy, dx + drawW, dy + drawH ),
+					new SKSamplingOptions( SKFilterMode.Linear, SKMipmapMode.Linear ) );
+			}
+			return square.GetPixelSpan().ToArray();
+		} catch( Exception ex ) {
+			HackLogger.Debug( nameof( BitmapImageLoader ), $"Square bitmap failed to decode: {ex.Message}", ex );
+			return null;
+		}
+	}
+
+	internal static byte[]? TryDecodeSquareBgraFromFile( string filePath, int targetSize )
+	{
+		try {
+			return File.Exists( filePath ) ? TryDecodeSquareBgra( File.ReadAllBytes( filePath ), targetSize ) : null;
+		} catch( Exception ex ) when( ex is IOException or UnauthorizedAccessException ) {
 			HackLogger.Debug( nameof( BitmapImageLoader ), $"Failed to read image '{filePath}': {ex.Message}", ex );
 			return null;
 		}
@@ -421,10 +464,23 @@ public static class PageHelpers
 		Func<bool> isCancelled,
 		Action[] stages )
 	{
-		foreach( Action stage in stages ) {
-			if( !await UiDispatcher.TryYieldSliceAsync( token ) || isCancelled() )
+		if( stages.Length == 0 )
+			return !token.IsCancellationRequested && !isCancelled();
+
+		TimeSpan phaseBudget = TimeSpan.FromMilliseconds( 8 );
+		if( !await UiDispatcher.TryYieldSliceAsync( token ) || isCancelled() )
+			return false;
+
+		long sliceStart = Stopwatch.GetTimestamp();
+		for( int i = 0; i < stages.Length; i++ ) {
+			if( i > 0 && Stopwatch.GetElapsedTime( sliceStart ) >= phaseBudget ) {
+				if( !await UiDispatcher.TryYieldSliceAsync( token ) || isCancelled() )
+					return false;
+				sliceStart = Stopwatch.GetTimestamp();
+			}
+			stages[ i ]();
+			if( token.IsCancellationRequested || isCancelled() )
 				return false;
-			stage();
 		}
 		return true;
 	}

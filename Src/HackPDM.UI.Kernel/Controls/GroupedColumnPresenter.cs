@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
+using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.Infrastructure;
 using HackPDM.Presentation.Contracts;
@@ -141,11 +142,14 @@ internal static class GroupedColumnPresenter
 	private sealed class PooledGroupedRowState
 	{
 		public long LayoutVersion = -1;
+		public int TypographyRevision = -1;
 		public bool ShowIconColumn;
+		public FileStatus? AppliedStatus;
 		public ContentPresenter? IconPresenter;
 		public readonly List<(string ColumnKey, FrameworkElement Cell, TextBlock? TextBlock, ContentPresenter? CustomHost)> Cells = [];
 	}
 
+	private static readonly ConditionalWeakTable<Control, ContentPresenter> s_containerPresenters = new();
 	private static readonly ConditionalWeakTable<Grid, PooledGroupedRowState> s_rowStates = new();
 
 	/// <summary>Populates <see cref="EntryTableView.Columns"/> from active <see cref="EntryColumnContribution"/>s.</summary>
@@ -288,24 +292,50 @@ internal static class GroupedColumnPresenter
 		ArgumentNullException.ThrowIfNull( layout );
 		ArgumentNullException.ThrowIfNull( columnsByKey );
 
-		Grid? rowGrid = FindGroupedRowGrid( container );
-		if( rowGrid is null ) {
+		if( ResolveGroupedRowGrid( container ) is not { } rowGrid ) {
 			return false;
 		}
+		ApplyRowGrid( rowGrid, entryRow, layout, columnsByKey, showIconColumn, layoutVersion, iconCellTemplate, components );
+		return true;
+	}
 
+	/// <summary>Binds a realized grouped row <see cref="Grid"/> directly when already resolved from its template.</summary>
+	public static void ApplyRowGrid(
+		Grid rowGrid,
+		EntryRow entryRow,
+		IReadOnlyList<GroupedColumnLayoutItem> layout,
+		IReadOnlyDictionary<string, EntryColumnContribution> columnsByKey,
+		bool showIconColumn,
+		long layoutVersion,
+		DataTemplate? iconCellTemplate,
+		IUiComponentRegistry? components )
+	{
+		ArgumentNullException.ThrowIfNull( rowGrid );
+		ArgumentNullException.ThrowIfNull( entryRow );
+		ArgumentNullException.ThrowIfNull( layout );
+		ArgumentNullException.ThrowIfNull( columnsByKey );
+
+		int typographyRevision = RowSizing.SettingsRevision;
 		PooledGroupedRowState state = s_rowStates.GetOrCreateValue( rowGrid );
 		if( state.LayoutVersion != layoutVersion || state.ShowIconColumn != showIconColumn || state.Cells.Count != layout.Count ) {
 			RebuildRowStructure( rowGrid, state, layout, columnsByKey, showIconColumn, layoutVersion, iconCellTemplate );
-		} else {
+			state.TypographyRevision = typographyRevision;
+			state.AppliedStatus = null;
+		} else if( state.TypographyRevision != typographyRevision ) {
 			ApplyHeaderWidths( rowGrid, layout, showIconColumn );
+			state.TypographyRevision = typographyRevision;
 		}
 
-		rowGrid.Background = StatusBrushes.ForGroupedRow( entryRow.Status );
+		Brush? statusBg = StatusBrushes.ForGroupedRow( entryRow.Status );
+		if( !ReferenceEquals( rowGrid.Background, statusBg ) ) {
+			rowGrid.Background = statusBg;
+		}
 
 		if( state.IconPresenter is not null ) {
 			state.IconPresenter.Content = entryRow;
 		}
 
+		bool statusChanged = state.AppliedStatus != entryRow.Status;
 		for( int i = 0; i < state.Cells.Count; i++ ) {
 			(string columnKey, FrameworkElement cellElement, TextBlock? textBlock, ContentPresenter? customHost) = state.Cells[ i ];
 			if( !columnsByKey.TryGetValue( columnKey, out EntryColumnContribution? col ) ) {
@@ -323,7 +353,7 @@ internal static class GroupedColumnPresenter
 
 			if( textBlock is not null ) {
 				textBlock.Text = col.FormatText( entryRow );
-				if( string.Equals( columnKey, nameof( EntryRow.Status ), StringComparison.OrdinalIgnoreCase ) ) {
+				if( statusChanged && string.Equals( columnKey, nameof( EntryRow.Status ), StringComparison.OrdinalIgnoreCase ) ) {
 					textBlock.FontWeight = FontWeights.SemiBold;
 					SolidColorBrush? statusBrush = StatusBrushes.TextBrush( entryRow.Status );
 					if( statusBrush is not null ) {
@@ -336,7 +366,30 @@ internal static class GroupedColumnPresenter
 			}
 		}
 
-		return true;
+		state.AppliedStatus = entryRow.Status;
+	}
+
+	private static Grid? ResolveGroupedRowGrid( Control container )
+	{
+		if( container is ContentControl contentControl
+			&& contentControl.ContentTemplateRoot is Grid directGrid
+			&& GroupedRowTag.Equals( directGrid.Tag ) ) {
+			return directGrid;
+		}
+		if( s_containerPresenters.TryGetValue( container, out ContentPresenter? presenter )
+			&& VisualTreeHelper.GetParent( presenter ) is not null ) {
+			if( VisualTreeHelper.GetChildrenCount( presenter ) > 0
+				&& VisualTreeHelper.GetChild( presenter, 0 ) is Grid childGrid
+				&& GroupedRowTag.Equals( childGrid.Tag ) ) {
+				return childGrid;
+			}
+			return null;
+		}
+		Grid? found = FindGroupedRowGrid( container );
+		if( found is not null && VisualTreeHelper.GetParent( found ) is ContentPresenter parentPresenter ) {
+			s_containerPresenters.AddOrUpdate( container, parentPresenter );
+		}
+		return found;
 	}
 
 	private static void RebuildRowStructure(

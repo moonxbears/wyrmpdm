@@ -88,8 +88,6 @@ public sealed partial class FolderIcon : UserControl
 		this.Loaded += this.OnLoaded;
 		this.Unloaded += this.OnUnloaded;
 		this.ActualThemeChanged += this.OnActualThemeChanged;
-		this.ApplyIsOpen( false );
-		this.ApplyVisualState();
 	}
 
 	private static FolderPalette CreateFallbackPalette( uint closed, uint highlight, uint openBack, uint openFront, uint stroke )
@@ -108,7 +106,8 @@ public sealed partial class FolderIcon : UserControl
 		if( ThemeBrushCache.ActiveInstance is { } cache ) {
 			_ = this._loadedScope.Add( cache.Subscribe( this.RefreshPalette ) );
 		}
-		this.RefreshPalette();
+		this.ApplyVisualState();
+		this.ApplyIsOpen( this.IsOpen );
 	}
 
 	private void OnUnloaded( object sender, RoutedEventArgs e )
@@ -203,6 +202,9 @@ public sealed partial class FolderIcon : UserControl
 
 	private void ApplyIsOpen( bool open )
 	{
+		if( !this.IsLoaded ) {
+			return;
+		}
 		this.ClosedGroup.Visibility = ( !open ).ToVisibility();
 		if( open ) {
 			this.ApplyOpenPalette( this.ActivePalette( this.ResolveIsDark() ) );
@@ -228,6 +230,9 @@ public sealed partial class FolderIcon : UserControl
 
 	private void ApplyVisualState()
 	{
+		if( !this.IsLoaded ) {
+			return;
+		}
 		FolderOriginKind origin = this.Origin;
 		bool isRoot = this.IsRoot;
 		bool isDark = this.ResolveIsDark();

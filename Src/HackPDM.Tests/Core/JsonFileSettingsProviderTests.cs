@@ -139,11 +139,10 @@ public sealed class JsonFileSettingsProviderTests : IDisposable
 		Assert.Equal( 99L, reloaded.Get<long>( "KeyE" ) );
 	}
 
-	[Fact]
+	[NonRootUnixFact]
+	[System.Runtime.Versioning.UnsupportedOSPlatform( "windows" )]
 	public void UnreadableFile_WhenBackupFails_ProtectsExistingFileFromOverwrite()
 	{
-		if( OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable( "USER" ) == "root" )
-			return;
 		const string originalBytes = "{\"OdooAddress\":\"keep-me\"}";
 		_dir.WriteText( "config/settings.json", originalBytes );
 		string configDir = Path.GetDirectoryName( FilePath )!;

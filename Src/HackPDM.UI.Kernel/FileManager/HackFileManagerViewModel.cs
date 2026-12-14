@@ -33,9 +33,9 @@ namespace HackPDM.FileManager;
 public sealed partial class HackFileManagerViewModel : OperationViewModel
 {
 	private const int SettingsSaveDebounceMs = 300;
-	private const int EntryInitialSeedCount = 16;
-	private const int EntrySliceSize = 24;
-	private const int EntrySliceBudgetMs = 4;
+	private const int EntryInitialSeedCount = 64;
+	private const int EntrySliceSize = 128;
+	private const int EntrySliceBudgetMs = 8;
 	private static readonly Func<EntryRow, IComparable?> s_groupByStatus = static row => row.Status;
 
 	private readonly FileManagerState _state;
@@ -398,7 +398,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	public Func<EntryRow, IComparable?>? ActiveGroupKey => this.IsGroupingEnabled ? this._groupKey : null;
 	public string ActiveGroupFieldName => this.GroupField ?? nameof( EntryRow.Status );
 	public string GroupedByLabelText => $"Grouped by {this.ActiveGroupFieldName}";
-	public IReadOnlySet<string> ExpandedPaths => this._state.ExpandedPaths;
+	public IReadOnlySet<string> ExpandedPaths => this._state.SnapshotExpandedPaths();
 	public (string Field, bool Descending)? EntrySort => this._state.Sort;
 
 	public HistoryRow? SelectedHistory {
@@ -441,9 +441,24 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		}
 		this.SelectionLabel = EntryListRules.FormatSelectionLabel( value );
 		if( !this.IsDisposed ) {
-			_ = this._eventBus.PublishAsync(
+			Task publishTask = this._eventBus.PublishAsync(
 				new SelectionChangedEventPayload( this.LastSelectedNodePath, value ),
 				this._pageCancellation.Token );
+			if( publishTask.IsCompleted ) {
+				if( publishTask.IsFaulted && publishTask.Exception is { } ex ) {
+					HackLogger.Warn( "FileManager", $"Publishing selection changed event failed: {ex.GetBaseException().Message}", ex.GetBaseException() );
+				}
+			} else {
+				_ = publishTask.ContinueWith(
+					static t => {
+						if( t.Exception is { } ex ) {
+							HackLogger.Warn( "FileManager", $"Publishing selection changed event failed: {ex.GetBaseException().Message}", ex.GetBaseException() );
+						}
+					},
+					CancellationToken.None,
+					TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+					TaskScheduler.Default );
+			}
 		}
 	}
 
@@ -472,10 +487,8 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 			if( token.IsCancellationRequested ) {
 				return (null, 0, 0);
 			}
-			lock( this._treeLock ) {
-				HashSet<string> expandedSnapshot = new( this._state.ExpandedPaths, StringComparer.OrdinalIgnoreCase );
-				return TreeRules.TryFilterAndBuildPlan( root, query, expandedSnapshot, token, this._folderFilters );
-			}
+			HashSet<string> expandedSnapshot = this._state.SnapshotExpandedPaths();
+			return TreeRules.TryFilterAndBuildPlan( root, query, expandedSnapshot, token, this._folderFilters );
 		} );
 	}
 
@@ -600,12 +613,10 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		if( string.IsNullOrEmpty( treePath ) || this.IsDisposed ) {
 			return;
 		}
-		lock( this._treeLock ) {
-			if( expanded ) {
-				this._state.ExpandedPaths.Add( treePath );
-			} else {
-				this._state.ExpandedPaths.Remove( treePath );
-			}
+		if( expanded ) {
+			_ = this._state.AddExpandedPath( treePath );
+		} else {
+			_ = this._state.RemoveExpandedPath( treePath );
 		}
 	}
 
@@ -730,7 +741,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	private async Task LoadEntriesCoreAsync( int generation, CancellationToken linkedToken )
 	{
-		await this.WaitForTreeLoadedAsync( linkedToken );
+		if( this.SelectedDirectory is null ) {
+			await this.WaitForTreeLoadedAsync( linkedToken );
+		}
 		if( this.SelectedDirectory is not { } directory ) {
 			this.Entries.ClearIfNonEmpty();
 			this.SelectedEntries = [];
@@ -1113,6 +1126,10 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 			this.FlatEntries.ClearIfNonEmpty();
 			return Task.CompletedTask;
 		}
+		if( rows.Count == 0 ) {
+			this.FlatEntries.ClearIfNonEmpty();
+			return Task.CompletedTask;
+		}
 		return this.FlatEntries.ReplaceSlicedAsync(
 			rows, EntryInitialSeedCount, EntrySliceSize, EntrySliceBudgetMs,
 			shouldContinue: () => !this.IsDisposed && !this.IsGroupingEnabled && generation == Volatile.Read( ref this._entriesLoadGeneration ),
@@ -1126,7 +1143,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		int generation,
 		CancellationToken token )
 	{
-		if( ( localPending.Count > 0 || remotePending.Count > 0 ) && !await UiDispatcher.TryYieldSliceAsync( token ) ) {
+		if( ( localPending.Count + remotePending.Count > 512 ) && !await UiDispatcher.TryYieldSliceAsync( token ) ) {
 			return;
 		}
 		Func<bool> isCurrent = () => !this.IsDisposed && generation == Volatile.Read( ref this._entriesLoadGeneration );
