@@ -177,14 +177,23 @@ public sealed class OperationLockGate( IPdmOperationLock? operationLock, Action 
 		return false;
 	}
 
-	public async Task<(bool Acquired, IDisposable? Lease)> TryAcquireAsync( IDialogService dialogs, string actionName )
+	public async Task<bool> RunWithLockAsync( IDialogService dialogs, string actionName, Func<Task> body )
 	{
-		if( operationLock is null )
-			return ( true, null );
-		if( operationLock.TryAcquire( actionName ) is { } lease )
-			return ( true, lease );
+		ArgumentNullException.ThrowIfNull( dialogs );
+		ArgumentNullException.ThrowIfNull( body );
+		if( operationLock is null ) {
+			await body();
+			return true;
+		}
+		// Acquire synchronously in the same async frame as `await body()` so AsyncLocal ownership flows into nested workflow calls.
+		using( IDisposable? lease = operationLock.TryAcquire( actionName ) ) {
+			if( lease is not null ) {
+				await body();
+				return true;
+			}
+		}
 		await ShowBusyDialogAsync( dialogs, operationLock, actionName );
-		return ( false, null );
+		return false;
 	}
 
 	private void SetAttached( bool attach )
@@ -301,14 +310,9 @@ public abstract class OperationLockedViewModelBase : ObservableObject, IDisposab
 		OnOperationLockChanged();
 	}
 
-	protected async Task<bool> RunWithLockAsync( IDialogService dialogs, string actionName, Func<Task> body )
+	protected Task<bool> RunWithLockAsync( IDialogService dialogs, string actionName, Func<Task> body )
 	{
-		(bool acquired, IDisposable? lease) = await LockGate.TryAcquireAsync( dialogs, actionName );
-		if( !acquired )
-			return false;
-		using( lease )
-			await body();
-		return true;
+		return this.LockGate.RunWithLockAsync( dialogs, actionName, body );
 	}
 
 	protected static async Task ShowDialogSafeAsync(

@@ -38,11 +38,35 @@ public sealed record OperationLockInfo(
 	string? CallerId );
 
 /// <summary>Thrown when a state-changing or file-opening PDM action is attempted while another PDM workflow is active.</summary>
-public sealed class PdmOperationInProgressException( string? activeOperation, string? attemptedOperation = null )
-	: InvalidOperationException( FormatBusy( activeOperation, attemptedOperation ) )
+public sealed class PdmOperationInProgressException : InvalidOperationException
 {
-	public string? ActiveOperation { get; } = activeOperation;
-	public string? AttemptedOperation { get; } = attemptedOperation;
+	public PdmOperationInProgressException( string? activeOperation, string? attemptedOperation = null )
+		: base( FormatBusy( activeOperation, attemptedOperation ) )
+	{
+		this.ActiveOperation = activeOperation;
+		this.AttemptedOperation = attemptedOperation;
+	}
+
+	private PdmOperationInProgressException( string message, string? activeOperation, string? attemptedOperation )
+		: base( message )
+	{
+		this.ActiveOperation = activeOperation;
+		this.AttemptedOperation = attemptedOperation;
+	}
+
+	public string? ActiveOperation { get; }
+	public string? AttemptedOperation { get; }
+
+	public static PdmOperationInProgressException FromMessage(
+		string? message,
+		string? activeOperation = null,
+		string? attemptedOperation = null )
+	{
+		string resolved = string.IsNullOrWhiteSpace( message )
+			? FormatBusy( activeOperation, attemptedOperation )
+			: message;
+		return new PdmOperationInProgressException( resolved, activeOperation, attemptedOperation );
+	}
 
 	public static string FormatBusy( string? activeOperation, string? attemptedOperation = null )
 	{

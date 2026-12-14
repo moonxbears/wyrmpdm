@@ -288,7 +288,7 @@ public sealed partial class HackFileManagerViewModel
 						throw new OperationCanceledException( err.Message );
 					}
 					if( err.Code == PdmErrorCode.OperationInProgress ) {
-						throw new PdmOperationInProgressException( err.Message );
+						throw PdmOperationInProgressException.FromMessage( err.Message );
 					}
 					this.Reporter.Log( StatusMessage.ERROR, err.Message );
 				}

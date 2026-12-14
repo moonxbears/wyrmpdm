@@ -438,6 +438,52 @@ public sealed class PdmOperationLockTests
 	}
 
 	[Fact]
+	public void PdmOperationInProgressException_FromMessage_PreservesPreformattedMessage()
+	{
+		const string Preformatted = "Cannot start Checkout while Get Latest is running.";
+		PdmOperationInProgressException preserved = PdmOperationInProgressException.FromMessage( Preformatted );
+		Assert.Equal( Preformatted, preserved.Message );
+
+		PdmOperationInProgressException fallback = PdmOperationInProgressException.FromMessage( "   ", "Get Latest", "Checkout" );
+		Assert.Equal( PdmOperationInProgressException.FormatBusy( "Get Latest", "Checkout" ), fallback.Message );
+	}
+
+	[Fact]
+	public async Task OuterScopedAcquire_AllowsReentrantGetLatestAndCheckoutWorkflows()
+	{
+		byte[] payload = "reentrant-lock"u8.ToArray();
+		await using OdooTestHost host = OdooMock.Create()
+			.WithVersionRead( 401, "box.txt", payload, entryId: 301, withRootDir: true )
+			.OnRows( HpEntry.ModelName, "search_read",
+				OdooRows.Entry( 301, "box.txt", 401, @"root\box.txt", checkoutUser: false ) )
+			.On( HpVersion.ModelName, "checkout_entry", true )
+			.Host().WithRootDir().WithNode();
+
+		PdmOperationLock opLock = new();
+		PdmWorkflowService workflow = host.Workflow( opLock: opLock );
+
+		using( IDisposable? lease = opLock.TryAcquire( "Get Latest" ) ) {
+			Assert.NotNull( lease );
+			PdmResult<DownloadOutcomeDto> getLatest = await workflow.ExecuteGetLatestAsync(
+				new ExecuteGetLatestCommand( EntryIds: [ 301 ] ) );
+			Assert.True( getLatest.IsSuccess, getLatest.Error?.Message );
+			Assert.True( opLock.IsHeldByCurrentFlow );
+			await TestKit.RunIndependentAsync( () => Assert.Null( opLock.TryAcquire( "Commit" ) ) );
+		}
+		Assert.False( opLock.IsLocked );
+
+		using( IDisposable? lease = opLock.TryAcquire( "Checkout" ) ) {
+			Assert.NotNull( lease );
+			PdmResult<CheckoutOutcomeDto> checkout = await workflow.ExecuteCheckoutAsync(
+				new ExecuteCheckoutCommand( EntryIds: [ 301 ], DownloadLatestFirst: true, IncludeDependencies: false ) );
+			Assert.True( checkout.IsSuccess, checkout.Error?.Message );
+			Assert.True( opLock.IsHeldByCurrentFlow );
+			await TestKit.RunIndependentAsync( () => Assert.Null( opLock.TryAcquire( "Commit" ) ) );
+		}
+		Assert.False( opLock.IsLocked );
+	}
+
+	[Fact]
 	public async Task OdooLookupCache_LoadAsync_HonorsCancellationTokenMidRpc()
 	{
 		using RpcGate gate = new();
