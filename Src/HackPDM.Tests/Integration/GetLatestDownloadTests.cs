@@ -17,7 +17,7 @@ public class DownloadBatchingTests
 }
 
 /// <summary>Downloads against the live server (seed data: root / Projects / Parts, 3 small files).</summary>
-[Collection( OdooCollection.Name )]
+[Collection( SharedStateCollection.Name )]
 public class GetLatestDownloadTests : LiveVaultTests, IDisposable
 {
 	private static readonly string[] Seeded = [ "bracket.txt", "plate.txt", "readme.txt" ];

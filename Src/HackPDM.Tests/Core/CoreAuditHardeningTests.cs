@@ -8,10 +8,31 @@ namespace HackPDM.Tests.Core;
 [Collection( SharedStateCollection.Name )]
 public sealed class CoreAuditHardeningTests
 {
-	[Fact]
-	public async Task FilterVersionsForDownloadAsync_StrictLatest_UnreadableLocalFile_FailsAsUnreadableLocal()
+	[WindowsFact]
+	public async Task FilterVersionsForDownloadAsync_StrictLatest_LockedWindowsFile_FailsAsUnreadableLocal()
 	{
 		using ScopedOdooEnvironment env = new();
+		(string localPath, HpVersion version) = PrepareStrictLatestUnreadableScenario( env );
+		using FileStream exclusiveLock = new( localPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None );
+		await AssertStrictLatestUnreadableLocalAsync( version );
+	}
+
+	[NonRootUnixFact]
+	[System.Runtime.Versioning.UnsupportedOSPlatform( "windows" )]
+	public async Task FilterVersionsForDownloadAsync_StrictLatest_UnreadableUnixFile_FailsAsUnreadableLocal()
+	{
+		using ScopedOdooEnvironment env = new();
+		(string localPath, HpVersion version) = PrepareStrictLatestUnreadableScenario( env );
+		File.SetUnixFileMode( localPath, UnixFileMode.None );
+		try {
+			await AssertStrictLatestUnreadableLocalAsync( version );
+		} finally {
+			File.SetUnixFileMode( localPath, UnixFileMode.UserRead | UnixFileMode.UserWrite );
+		}
+	}
+
+	private static (string LocalPath, HpVersion Version) PrepareStrictLatestUnreadableScenario( ScopedOdooEnvironment env )
+	{
 		byte[] remoteBytes = "remote-v2"u8.ToArray();
 		string localPath = env.WriteVaultText( "locked.txt", "local-v1" );
 		HpVersion version = TestKit.HpVer(
@@ -20,32 +41,17 @@ public sealed class CoreAuditHardeningTests
 			remoteBytes,
 			winPath: env.Vault,
 			wcn: PwaPaths.ToServerName( localPath ) );
+		return (localPath, version);
+	}
 
+	private static async Task AssertStrictLatestUnreadableLocalAsync( HpVersion version )
+	{
 		List<VersionSkipReason> skipReasons = [];
-		VersionFilterResult result;
-
-		if( OperatingSystem.IsWindows() ) {
-			using FileStream exclusiveLock = new(
-				localPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None );
-			result = await VersionFileService.FilterVersionsForDownloadAsync(
-				[ version ],
-				strictLatest: true,
-				onSkip: ( reason, _, _ ) => skipReasons.Add( reason ),
-				token: CancellationToken.None );
-		} else if( OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() ) {
-			File.SetUnixFileMode( localPath, UnixFileMode.None );
-			try {
-				result = await VersionFileService.FilterVersionsForDownloadAsync(
-					[ version ],
-					strictLatest: true,
-					onSkip: ( reason, _, _ ) => skipReasons.Add( reason ),
-					token: CancellationToken.None );
-			} finally {
-				File.SetUnixFileMode( localPath, UnixFileMode.UserRead | UnixFileMode.UserWrite );
-			}
-		} else {
-			return;
-		}
+		VersionFilterResult result = await VersionFileService.FilterVersionsForDownloadAsync(
+			[ version ],
+			strictLatest: true,
+			onSkip: ( reason, _, _ ) => skipReasons.Add( reason ),
+			token: CancellationToken.None );
 
 		Assert.Empty( result.Ready );
 		Assert.Single( result.Failed );
@@ -255,6 +261,22 @@ public sealed class CoreAuditHardeningTests
 	{
 		SavedProfileData template = ProfileStore.Template;
 		Assert.Equal( string.Empty, template.OdooAddress );
+	}
+
+	[Fact]
+	public async Task ContentTransfer_DownloadToTempFileAsync_StagingDirectoryFailure_ReturnsFailureResult()
+	{
+		using TempDir temp = new( "ct-staging-fail" );
+		string blockingFile = temp.WriteText( "file-instead-of-dir", "blocker" );
+		HpVersion version = TestKit.HpVer( 501, "part.bin", "payload"u8.ToArray() );
+
+		Result<string> result = await ContentTransfer.DownloadToTempFileAsync(
+			version,
+			stagingDirectory: Path.Combine( blockingFile, "nested" ),
+			token: CancellationToken.None );
+
+		Assert.False( result.Ok );
+		Assert.Contains( "could not write a temporary file", result.Error, StringComparison.OrdinalIgnoreCase );
 	}
 
 	private sealed class RecordingQuerySearch( List<SearchRow> rows ) : IQuerySearch

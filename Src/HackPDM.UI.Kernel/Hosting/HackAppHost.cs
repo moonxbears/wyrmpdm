@@ -317,7 +317,8 @@ public sealed class HackAppHostBuilder
 			previewRenderers,
 			resources,
 			assets,
-			fonts );
+			fonts,
+			initialPendingRollbacks: pendingPhaseZeroRollbacks );
 
 		// Phase 1: Configure modules in topological order.
 		plugins.RunConfigure();

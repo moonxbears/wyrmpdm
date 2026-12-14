@@ -154,11 +154,9 @@ public class EntryListServiceTests
 		Assert.True( filtered!.FindChild( "Archived" )!.IsDeleted );
 
 		await using OdooTestHost host = OdooMock.Create()
-			.On( HpDirectory.ModelName, "search_read", _ => new object[]
-			{
-				new { id = 5, name = "Engineering", parent_id = false, deleted = false },
-				new { id = 11, name = "Archived", parent_id = new object[] { 5, "Engineering" }, deleted = true },
-			} )
+			.WithDirectories(
+				( 5, 0, "Engineering", false ),
+				( 11, 5, "Archived", true ) )
 			.Host()
 			.WithRootDir( id: 5, name: "Engineering" );
 

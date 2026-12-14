@@ -9,7 +9,7 @@ namespace HackPDM.Tests.Integration;
 /// The user-facing PDM workflows end to end, through <see cref="PdmWorkflowService"/>
 /// against a live Odoo server and a temporary working folder.
 /// </summary>
-[Collection( OdooCollection.Name )]
+[Collection( SharedStateCollection.Name )]
 public class PdmWorkflowTests() : LiveVaultTests( "vault-wf", "WF" ), IAsyncLifetime
 {
 	private static readonly string[] SwAssemblyFiles = [ "new.SLDASM", "new.SLDPRT", "old.SLDASM", "tmp engine 2.SLDPRT" ];

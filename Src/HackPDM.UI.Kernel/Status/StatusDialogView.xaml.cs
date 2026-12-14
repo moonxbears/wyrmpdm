@@ -173,11 +173,13 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 					field.AppWindow.Closing -= this.AppWindow_Closing;
 				} catch {
 				}
+				field.Closed -= this.OnParentWindowClosed;
 			}
 			field = value;
 			if( field is not null ) {
 				this._allowClose = false;
 				field.AppWindow.Closing += this.AppWindow_Closing;
+				field.Closed += this.OnParentWindowClosed;
 			}
 		}
 	}
@@ -354,15 +356,6 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		this._lifecycleScope.Clear();
 		this._pillsScope.Clear();
 		this._lazySlots.DetachAll();
-		if( this._settingsWindow is { } win ) {
-			win.Closed -= this.OnSettingsWindowClosed;
-			this._settingsWindow = null;
-			try {
-				win.Close();
-			} catch( Exception ex ) {
-				HackLogger.Debug( "StatusDialog", $"Closing status settings window on unload: {ex.Message}", ex );
-			}
-		}
 		this.HideHoverPopup();
 	}
 
@@ -922,10 +915,29 @@ public sealed partial class StatusDialogView : Page, IDockablePanel
 		}
 	}
 
+	internal void CloseOwnedWindows()
+	{
+		if( this._settingsWindow is { } win ) {
+			win.Closed -= this.OnSettingsWindowClosed;
+			this._settingsWindow = null;
+			try {
+				win.Close();
+			} catch( Exception ex ) {
+				HackLogger.Debug( "StatusDialog", $"Closing status settings window: {ex.Message}", ex );
+			}
+		}
+	}
+
+	private void OnParentWindowClosed( object sender, WindowEventArgs args )
+	{
+		this.CloseOwnedWindows();
+	}
+
 	private void CloseImmediately()
 	{
 		this._allowClose = true;
 		this.HideHoverPopup();
+		this.CloseOwnedWindows();
 		if( !this._isDocked && ( this.ParentWindow ?? WindowHelper.WindowOf( this ) ) is { } win ) {
 			win.Close();
 		} else {

@@ -32,15 +32,15 @@ internal sealed class MockOdooServer : IAsyncDisposable
 
 	public ConcurrentQueue<RpcCall> Calls { get; } = new();
 	public int Connections => Volatile.Read( ref _connections );
-	public string BaseUrl => $"http://127.0.0.1:{( (IPEndPoint)_listener.LocalEndpoint ).Port}";
+	public string BaseUrl => $"http://127.0.0.1:{( ( IPEndPoint )_listener.LocalEndpoint ).Port}";
 	public string JsonRpcUrl => $"{BaseUrl}/jsonrpc";
 
 	public MockOdooServer( Func<RpcCall, object?> jsonResultHandler )
-		: this( call => jsonResultHandler( call ) switch
-		{
+		: this( call => jsonResultHandler( call ) switch {
 			MockHttpResponse raw => raw,
 			var payload => new MockHttpResponse( 200, "OK", JsonRpc.SerializeJsonRpcResult( payload ) )
-		} ) { }
+		} )
+	{ }
 
 	public MockOdooServer( Func<RpcCall, MockHttpResponse> handler )
 	{
@@ -53,17 +53,13 @@ internal sealed class MockOdooServer : IAsyncDisposable
 
 	private async Task AcceptLoopAsync()
 	{
-		try
-		{
-			while( !_stop.IsCancellationRequested )
-			{
+		try {
+			while( !_stop.IsCancellationRequested ) {
 				TcpClient client = await _listener.AcceptTcpClientAsync( _stop.Token );
 				Interlocked.Increment( ref _connections );
 				_ = Task.Run( () => ServeClientAsync( client ), _stop.Token );
 			}
-		}
-		catch( Exception ex ) when( ex is OperationCanceledException or SocketException )
-		{
+		} catch( Exception ex ) when( ex is OperationCanceledException or SocketException ) {
 		}
 	}
 
@@ -74,8 +70,7 @@ internal sealed class MockOdooServer : IAsyncDisposable
 		byte[] buffer = new byte[ 64 * 1024 ];
 		List<byte> pending = [];
 
-		while( !_stop.IsCancellationRequested && await ReadRequestBodyAsync( stream, buffer, pending ) is byte[] bodyBytes )
-		{
+		while( !_stop.IsCancellationRequested && await ReadRequestBodyAsync( stream, buffer, pending ) is byte[] bodyBytes ) {
 			MockHttpResponse r = Dispatch( bodyBytes );
 			byte[] body = Encoding.UTF8.GetBytes( r.Body );
 			bool isHttp10 = r.HttpVersion == "HTTP/1.0";
@@ -96,27 +91,21 @@ internal sealed class MockOdooServer : IAsyncDisposable
 
 	private async Task<byte[]?> ReadRequestBodyAsync( NetworkStream stream, byte[] buffer, List<byte> pending )
 	{
-		while( true )
-		{
+		while( true ) {
 			int headerEnd = CollectionsMarshal.AsSpan( pending ).IndexOf( "\r\n\r\n"u8 );
-			if( headerEnd >= 0 )
-			{
+			if( headerEnd >= 0 ) {
 				int len = ParseContentLength( Encoding.ASCII.GetString( CollectionsMarshal.AsSpan( pending )[ ..headerEnd ] ) );
 				int start = headerEnd + 4;
-				if( pending.Count >= start + len )
-				{
+				if( pending.Count >= start + len ) {
 					byte[] body = [ .. pending.GetRange( start, len ) ];
 					pending.RemoveRange( 0, start + len );
 					return body;
 				}
 			}
 			int read;
-			try
-			{
+			try {
 				read = await stream.ReadAsync( buffer, _stop.Token );
-			}
-			catch
-			{
+			} catch {
 				return null;
 			}
 			if( read == 0 )
@@ -127,8 +116,7 @@ internal sealed class MockOdooServer : IAsyncDisposable
 
 	private MockHttpResponse Dispatch( byte[] bodyBytes )
 	{
-		try
-		{
+		try {
 			using JsonDocument doc = JsonDocument.Parse( bodyBytes );
 			JsonElement p = doc.RootElement.GetProperty( "params" );
 			string service = p.GetProperty( "service" ).GetString() ?? "";
@@ -142,9 +130,7 @@ internal sealed class MockOdooServer : IAsyncDisposable
 				args );
 			Calls.Enqueue( call );
 			return _handler( call );
-		}
-		catch( Exception ex )
-		{
+		} catch( Exception ex ) {
 			return JsonRpc.Error( "ServerError", ex.Message );
 		}
 	}
@@ -162,11 +148,9 @@ internal sealed class MockOdooServer : IAsyncDisposable
 	{
 		_stop.Cancel();
 		_listener.Stop();
-		try
-		{
+		try {
 			await _acceptLoop;
-		}
-		catch { }
+		} catch { }
 		_stop.Dispose();
 	}
 }
@@ -185,8 +169,7 @@ internal sealed class OdooMock
 			.On( HpPDMCommit.ModelName, "create", commitId )
 			.On( HpDirectory.ModelName, "last_available_directory", new { index = 0, dir_id = 1 } )
 			.OnRows( HpDirectory.ModelName, "read", new { id = 1, name = "root" } )
-			.On( HpRecordStaged.ModelName, "create", call =>
-			{
+			.On( HpRecordStaged.ModelName, "create", call => {
 				onStagedCreate?.Invoke( call );
 				return Interlocked.Increment( ref nextStagedId );
 			} )
@@ -199,38 +182,34 @@ internal sealed class OdooMock
 		byte[] store = [];
 		int nextId = 76;
 		return Create()
-			.On( "hp.upload", "upload_begin", call =>
-			{
+			.On( "hp.upload", "upload_begin", call => {
 				store = new byte[ call.IntArg( 5 ) ];
 				int id = Interlocked.Increment( ref nextId );
 				onBegin?.Invoke( id, call.Args.GetArrayLength() > 6 ? call.Args[ 6 ].GetString() : null );
 				return new { id, chunk_size = 1024 };
 			} )
-			.On( "hp.upload", "upload_chunk", call =>
-			{
+			.On( "hp.upload", "upload_chunk", call => {
 				int offset = call.IntArg( 6 );
 				byte[] chunk = Convert.FromBase64String( call.Args[ 7 ].GetString()! );
 				if( store.Length >= offset + chunk.Length )
 					Array.Copy( chunk, 0, store, offset, chunk.Length );
 				return offset + chunk.Length;
 			} )
-			.On( "hp.upload", "upload_finish", _ =>
-			{
+			.On( "hp.upload", "upload_finish", _ => {
 				onFinished?.Invoke( store );
 				return true;
 			} )
-			.On( HpVersion.ModelName, "read_contents", call =>
-			{
+			.On( HpVersion.ModelName, "read_contents", call => {
 				int offset = call.IntArg( 6 );
 				int len = Math.Min( call.IntArg( 7 ), store.Length - offset );
 				return new { data = Convert.ToBase64String( store, offset, len ), size = store.Length };
 			} )
-			.Default( (object?)null );
+			.Default( ( object? )null );
 	}
 
 	public OdooMock On( string target, string method, Func<RpcCall, object?> handler )
 	{
-		_routes[ ( target, method ) ] = handler;
+		_routes[ (target, method) ] = handler;
 		return this;
 	}
 
@@ -260,9 +239,98 @@ internal sealed class OdooMock
 				checkoutUser: false, createUid: OdooRows.M2O( 7, "tester" ) ) );
 		object[] readRow = [ OdooRows.Version( versionId, fileName, payload, includeContents: true ) ];
 		_ = gate is not null ? OnGated( HpVersion.ModelName, "read", gate, readRow ) : On( HpVersion.ModelName, "read", readRow );
-		if( withRootDir )
-			On( HpDirectory.ModelName, "get_children_directories_by_id",
+		if( withRootDir ) {
+			this.On( HpDirectory.ModelName, "get_children_directories_by_id",
 				new { id = 1, name = "root", child_directories = Array.Empty<object>() } );
+			this.WithDirectories( (1, 0, "root", false) );
+		}
+		return this;
+	}
+
+	public OdooMock WithDirectories( params (int Id, int ParentId, string Name, bool Deleted)[] dirs )
+	{
+		Dictionary<int, (int Id, int ParentId, string Name, bool Deleted)> byId = new( dirs.Length );
+		foreach( (int Id, int ParentId, string Name, bool Deleted) dir in dirs ) {
+			byId.TryAdd( dir.Id, dir );
+		}
+
+		bool IsUnderRoot( int id, int rootId )
+		{
+			if( id == rootId ) {
+				return true;
+			}
+			HashSet<int> seen = [ id ];
+			int current = id;
+			while( byId.TryGetValue( current, out (int Id, int ParentId, string Name, bool Deleted) node ) && node.ParentId > 0 ) {
+				if( node.ParentId == rootId ) {
+					return true;
+				}
+				if( !seen.Add( node.ParentId ) ) {
+					return false;
+				}
+				current = node.ParentId;
+			}
+			return false;
+		}
+
+		object MakeRow( (int Id, int ParentId, string Name, bool Deleted) dir )
+		{
+			object parentValue = dir.ParentId > 0
+				? OdooRows.M2O( dir.ParentId, byId.TryGetValue( dir.ParentId, out (int Id, int ParentId, string Name, bool Deleted) parent ) ? parent.Name : $"dir_{dir.ParentId}" )
+				: false;
+			return new Dictionary<string, object?> {
+				[ "id" ] = dir.Id,
+				[ "name" ] = dir.Name,
+				[ "parent_id" ] = parentValue,
+				[ "deleted" ] = dir.Deleted,
+			};
+		}
+
+		this.On( HpDirectory.ModelName, "search", call => {
+			bool excludeDeleted = false;
+			int? rootFilterId = null;
+			if( call.Args.GetArrayLength() > 5 && call.Args[ 5 ].ValueKind == JsonValueKind.Array ) {
+				foreach( JsonElement term in call.Args[ 5 ].EnumerateArray() ) {
+					if( term.ValueKind != JsonValueKind.Array || term.GetArrayLength() < 3 ) {
+						continue;
+					}
+					string? field = term[ 0 ].GetString();
+					string? op = term[ 1 ].GetString();
+					if( field == nameof( HpDirectory.deleted ) && op == "!=" && term[ 2 ].ValueKind == JsonValueKind.True ) {
+						excludeDeleted = true;
+					} else if( field == nameof( HpRecordBase.id ) && op == "child_of" && term[ 2 ].ValueKind == JsonValueKind.Number && term[ 2 ].TryGetInt32( out int parsedRoot ) ) {
+						rootFilterId = parsedRoot;
+					}
+				}
+			}
+
+			List<int> matchingIds = new( dirs.Length );
+			foreach( (int Id, int ParentId, string Name, bool Deleted) dir in dirs ) {
+				if( excludeDeleted && dir.Deleted ) {
+					continue;
+				}
+				if( rootFilterId is int rId && !IsUnderRoot( dir.Id, rId ) ) {
+					continue;
+				}
+				matchingIds.Add( dir.Id );
+			}
+			return matchingIds;
+		} );
+
+		this.On( HpDirectory.ModelName, "read", call => {
+			int[] requestedIds = call.IntArrayArg( 5 );
+			if( requestedIds.Length == 0 ) {
+				return Array.Empty<object>();
+			}
+			List<object> rows = new( requestedIds.Length );
+			foreach( int id in requestedIds ) {
+				if( byId.TryGetValue( id, out (int Id, int ParentId, string Name, bool Deleted) dir ) ) {
+					rows.Add( MakeRow( dir ) );
+				}
+			}
+			return rows;
+		} );
+
 		return this;
 	}
 
@@ -271,8 +339,7 @@ internal sealed class OdooMock
 		=> On( HpVersion.ModelName, "get_recursive_dependency_entries_by_entries", new[] { 1, 2, 3, 4 } )
 			.On( HpEntry.ModelName, "related_browse",
 				payloads.Select( kvp => OdooRows.Version( kvp.Key, $"f{kvp.Key}.txt", kvp.Value ) ).ToArray() )
-			.On( HpVersion.ModelName, "read", call =>
-			{
+			.On( HpVersion.ModelName, "read", call => {
 				bool wantsContents = call.FieldsJson.Contains( nameof( HpVersion.file_contents ), StringComparison.Ordinal );
 				int[] requested = call.IntArrayArg( 5 );
 				if( wantsContents && ( pauseEnabled?.Invoke() ?? false ) )
@@ -288,9 +355,9 @@ internal sealed class OdooMock
 	private object? Dispatch( RpcCall call )
 	{
 		if( call.Model is not null && call.ModelMethod is not null
-			&& _routes.TryGetValue( ( call.Model, call.ModelMethod ), out Func<RpcCall, object?>? route ) )
+			&& _routes.TryGetValue( (call.Model, call.ModelMethod), out Func<RpcCall, object?>? route ) )
 			return route( call );
-		return _routes.TryGetValue( ( call.Service, call.Method ), out Func<RpcCall, object?>? svc )
+		return _routes.TryGetValue( (call.Service, call.Method), out Func<RpcCall, object?>? svc )
 			? svc( call ) : _fallback( call );
 	}
 }
@@ -300,11 +367,11 @@ internal static class JsonRpc
 {
 	public static MockHttpResponse Error( string name, string message ) => new( 200, "OK", JsonRpcErrorBody( name, message ) );
 	public static string SerializeJsonRpcResult( object? result )
-		=> JsonSerializer.Serialize( new { jsonrpc = "2.0", id = (object?)null, result } );
+		=> JsonSerializer.Serialize( new { jsonrpc = "2.0", id = ( object? )null, result } );
 	public static string JsonRpcErrorBody( string name, string message )
-		=> JsonSerializer.Serialize( new
-		{
-			jsonrpc = "2.0", id = (object?)null,
+		=> JsonSerializer.Serialize( new {
+			jsonrpc = "2.0",
+			id = ( object? )null,
 			error = new { code = 200, message = "Odoo Server Error", data = new { name, message } },
 		} );
 }
@@ -321,23 +388,23 @@ internal static class OdooRows
 		string? wcn = null, bool includeContents = false, int? entryId = null,
 		object? checkoutUser = null, object? createUid = null, object? dirId = null, object? fileContents = null )
 		=> Row(
-			( "id", id ), ( "name", name ),
-			( "checksum", checksum ?? ( bytes is not null ? TestKit.Sha1Hex( bytes ) : null ) ),
-			( "file_size", size ?? bytes?.Length ?? 0 ),
-			( "windows_complete_name", wcn ?? $@"root\{name}" ),
-			( "file_contents", fileContents
-				?? ( includeContents && bytes is not null ? Convert.ToBase64String( bytes ) : null ) ),
-			( "entry_id", entryId is int eid ? M2O( eid, name ) : null ),
-			( "checkout_user", checkoutUser ), ( "create_uid", createUid ), ( "dir_id", dirId ) );
+			("id", id), ("name", name),
+			("checksum", checksum ?? ( bytes is not null ? TestKit.Sha1Hex( bytes ) : null )),
+			("file_size", size ?? bytes?.Length ?? 0),
+			("windows_complete_name", wcn ?? $@"root\{name}"),
+			("file_contents", fileContents
+				?? ( includeContents && bytes is not null ? Convert.ToBase64String( bytes ) : null )),
+			("entry_id", entryId is int eid ? M2O( eid, name ) : null),
+			("checkout_user", checkoutUser), ("create_uid", createUid), ("dir_id", dirId) );
 
 	public static Dictionary<string, object?> Entry(
 		int id, string name, int? latestVersionId = null, string? wcn = null,
 		object? checkoutUser = null, bool deleted = false, object? dirId = null, string? dirCompleteName = null )
 		=> Row(
-			( "id", id ), ( "name", name ), ( "deleted", deleted ),
-			( "latest_version_id", latestVersionId is int vid ? M2O( vid, "v1" ) : null ),
-			( "windows_complete_name", wcn ), ( "checkout_user", checkoutUser ),
-			( "dir_id", dirId ), ( "directory_complete_name", dirCompleteName ) );
+			("id", id), ("name", name), ("deleted", deleted),
+			("latest_version_id", latestVersionId is int vid ? M2O( vid, "v1" ) : null),
+			("windows_complete_name", wcn), ("checkout_user", checkoutUser),
+			("dir_id", dirId), ("directory_complete_name", dirCompleteName) );
 
 	public static object PropHit( int id, int verId, int entryId, string entryName, string verLabel = "v1" )
 		=> new { id, version_id = M2O( verId, verLabel ), entry_id = M2O( entryId, entryName ) };

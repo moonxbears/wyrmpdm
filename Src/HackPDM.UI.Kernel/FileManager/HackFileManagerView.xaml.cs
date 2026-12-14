@@ -1173,9 +1173,19 @@ public sealed partial class HackFileManagerView : Page
 
 	private async Task LoadDetailTabAndCustomViewAsync( EntryRow entry )
 	{
+		CancellationTokenSource selectionCts = CtsHelper.Replace( ref this._selectionDetailsCts );
+		using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+			selectionCts.Token,
+			this._leaveCts.Token );
+		CancellationToken selectionToken = linkedCts.Token;
+
 		await this.ViewModel.LoadSelectedDetailTabAsync( entry );
-		if( !this._left && this.VersionTabs is { } tabs ) {
-			await tabs.RefreshActiveTabAsync( entry, this._leaveCts.Token );
+		if( !this._left
+			&& !this._hasPendingDetailEntry
+			&& !selectionToken.IsCancellationRequested
+			&& ReferenceEquals( this.ViewModel.CurrentDetailEntry, entry )
+			&& this.VersionTabs is { } tabs ) {
+			await tabs.RefreshActiveTabAsync( entry, selectionToken );
 		}
 	}
 

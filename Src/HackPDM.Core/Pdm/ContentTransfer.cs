@@ -163,10 +163,10 @@ public static class ContentTransfer
 		string tempDir = !string.IsNullOrWhiteSpace( stagingDirectory )
 			? stagingDirectory
 			: Path.GetTempPath();
-		Directory.CreateDirectory( tempDir );
 		string temp = Path.Combine( tempDir, $"hackpdm-{Guid.NewGuid():N}.part" );
 		Result<string> got;
 		try {
+			Directory.CreateDirectory( tempDir );
 			FileStream file = new(
 				temp,
 				FileMode.CreateNew,

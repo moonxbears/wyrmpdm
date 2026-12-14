@@ -625,8 +625,9 @@ public sealed class RpcAndWorkflowProductionTests
 				} ],
 				_ => Array.Empty<object>(),
 			} )
-			.On( HpDirectory.ModelName, "get_children_directories_by_id",
-				OdooRows.DirNode( 1, "root", new() { [ "RemoteOnly" ] = OdooRows.DirNode( 2, "RemoteOnly" ) } ) )
+			.WithDirectories(
+				( 1, 0, "root", false ),
+				( 2, 1, "RemoteOnly", false ) )
 			.Host().WithLookups( new OdooLookupCache
 			{
 				HpDirectoryRoot = new HpDirectory { id = 1, name = "root", IsRecord = true },

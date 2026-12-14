@@ -171,6 +171,7 @@ public static class EntryIcons
 
 	private static IAssetRegistry? s_assetRegistry;
 	private static int _targetTypeDipSize = ResolveInitialTypeDipSize();
+	private static double s_lastAppliedScale = double.NaN;
 	private static bool s_serverTypesObserved;
 #if !WINDOWS
 	private static readonly string[] s_prewarmStatusKeys =
@@ -248,6 +249,9 @@ public static class EntryIcons
 
 		int dipSize = isStatus ? TargetStatusDipSize : _targetTypeDipSize;
 		double scale = GetDisplayScale();
+		if( double.IsNaN( s_lastAppliedScale ) ) {
+			s_lastAppliedScale = scale;
+		}
 
 		ImageSource? image = null;
 		if( Volatile.Read( ref s_assetRegistry ) is { } runtimeAssets
@@ -520,24 +524,63 @@ public static class EntryIcons
 		}
 	}
 
-	/// <summary>Updates cached SVG rasterization sizes to match the current entry icon container height.</summary>
+	/// <summary>Updates cached icon rasterization and decode sizes to match the current entry icon container height.</summary>
 	internal static void UpdateTargetDipSize( double typeDipSize )
 	{
 		int clamped = Math.Clamp( (int)Math.Round( typeDipSize ), MinIconDipSize, MaxIconDipSize );
-		if( clamped == _targetTypeDipSize )
-			return;
-		_targetTypeDipSize = clamped;
-
 		double scale = GetDisplayScale();
-		int typePixels = ComputeRasterPixels( _targetTypeDipSize, scale );
-		int statusPixels = ComputeRasterPixels( TargetStatusDipSize, scale );
-		foreach( KeyValuePair<string, ImageSource?> kv in Cache ) {
-			if( kv.Value is not SvgImageSource svg )
-				continue;
-			int px = kv.Key.StartsWith( StatusKeyPrefix, StringComparison.Ordinal ) ? statusPixels : typePixels;
-			svg.RasterizePixelWidth = px;
-			svg.RasterizePixelHeight = px;
+		int prevTypeDip = _targetTypeDipSize;
+		double prevScale = double.IsNaN( s_lastAppliedScale ) ? scale : s_lastAppliedScale;
+		if( clamped == prevTypeDip && Math.Abs( scale - prevScale ) <= 0.001 ) {
+			return;
 		}
+
+		int prevStatusDip = TargetStatusDipSize;
+		_targetTypeDipSize = clamped;
+		s_lastAppliedScale = scale;
+		int nextStatusDip = TargetStatusDipSize;
+
+		int prevTypeRaster = ComputeRasterPixels( prevTypeDip, prevScale );
+		int prevStatusRaster = ComputeRasterPixels( prevStatusDip, prevScale );
+		int prevTypeDecode = ComputeDecodePixels( prevTypeDip, prevScale );
+		int prevStatusDecode = ComputeDecodePixels( prevStatusDip, prevScale );
+
+		int nextTypeRaster = ComputeRasterPixels( clamped, scale );
+		int nextStatusRaster = ComputeRasterPixels( nextStatusDip, scale );
+		int nextTypeDecode = ComputeDecodePixels( clamped, scale );
+		int nextStatusDecode = ComputeDecodePixels( nextStatusDip, scale );
+
+		bool rasterChanged = nextTypeRaster != prevTypeRaster || nextStatusRaster != prevStatusRaster;
+		bool decodeChanged = nextTypeDecode != prevTypeDecode || nextStatusDecode != prevStatusDecode;
+		if( !rasterChanged && !decodeChanged ) {
+			return;
+		}
+
+#if WINDOWS
+		if( rasterChanged ) {
+			foreach( KeyValuePair<string, ImageSource?> kv in Cache ) {
+				if( kv.Value is not SvgImageSource svg ) {
+					continue;
+				}
+				int px = kv.Key.StartsWith( StatusKeyPrefix, StringComparison.Ordinal ) ? nextStatusRaster : nextTypeRaster;
+				svg.RasterizePixelWidth = px;
+				svg.RasterizePixelHeight = px;
+			}
+		}
+		if( decodeChanged ) {
+			Interlocked.Increment( ref s_cacheGeneration );
+			foreach( KeyValuePair<string, ImageSource?> kv in Cache.ToArray() ) {
+				if( kv.Value is BitmapImage ) {
+					_ = Cache.Remove( kv.Key );
+				}
+			}
+			TypeCache.Clear();
+			Array.Clear( StatusCache );
+			Array.Clear( StatusCached );
+		}
+#else
+		InvalidateAllCache();
+#endif
 	}
 
 	private static double GetDisplayScale()

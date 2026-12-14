@@ -36,6 +36,7 @@
 			Width="39"
 			Height="32"
 			Margin="0,2,2,2"
+			HorizontalAlignment="Left"
 			VerticalAlignment="Center"
 			controls:RowSizing.ScalesIcon="True"
 			Stretch="Uniform"

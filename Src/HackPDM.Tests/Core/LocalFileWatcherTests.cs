@@ -233,4 +233,34 @@ public class LocalFileWatcherTests
 			releaseChanged.Set();
 		}
 	}
+
+	[Fact]
+	public async Task Watcher_FailedStartCleansUpWatchCts_AndNewSubfolderScanReportsFiles()
+	{
+		using TempDir root = new( "watch-failed-start" );
+		using LocalFileWatcher watcher = new();
+		watcher.OnWatcherInitForTest = static () => throw new IOException( "simulated watcher init failure" );
+
+		watcher.Watch( root.Path );
+		Assert.False( watcher.HasActiveWatchCtsForTest );
+
+		watcher.OnWatcherInitForTest = null;
+		ConcurrentQueue<LocalFileChange> seen = new();
+		watcher.Changed += batch => {
+			foreach( LocalFileChange change in batch )
+				seen.Enqueue( change );
+		};
+		watcher.Watch( root.Path );
+		Assert.True( watcher.HasActiveWatchCtsForTest );
+
+		string nestedDir = root.SubDir( "Nested" );
+		string nestedFile = Path.Combine( nestedDir, "scanned.txt" );
+		await File.WriteAllTextAsync( nestedFile, "data" );
+
+		bool found = await AsyncHelper.WaitUntil(
+			() => seen.Any( c => string.Equals( c.FullPath, nestedFile, PwaPaths.PathComparison ) ),
+			pollingMs: 50,
+			msTimeout: 5000 );
+		Assert.True( found );
+	}
 }

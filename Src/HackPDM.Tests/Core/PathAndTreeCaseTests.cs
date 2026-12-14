@@ -26,10 +26,10 @@ public sealed class PathAndTreeCaseTests
 	{
 		byte[] fileBytes = "case-test-payload"u8.ToArray();
 		await using OdooTestHost host = OdooMock.Create()
-			.On( HpDirectory.ModelName, "get_children_directories_by_id", OdooRows.DirNode( 1, "root", new()
-			{
-				[ "Projects" ] = OdooRows.DirNode( 2, "Projects", new() { [ "Parts" ] = OdooRows.DirNode( 3, "Parts" ) } ),
-			} ) )
+			.WithDirectories(
+				( 1, 0, "root", false ),
+				( 2, 1, "Projects", false ),
+				( 3, 2, "Parts", false ) )
 			.On( HpDirectory.ModelName, "get_entries", new Dictionary<string, object?>
 			{
 				[ "part.txt" ] = OdooRows.GetEntriesItem( 10, "txt", "root / Projects / Parts / part.txt",

@@ -198,6 +198,111 @@ public sealed class PresentationAuditHardeningTests
 	}
 
 	[Fact]
+	public async Task AppSettingsBackend_ConcurrentCallersAndQueuedSaveDuringDispose_DoNotThrowObjectDisposed()
+	{
+		using TempDir temp = new( "audit-settings-dispose-race" );
+		string settingsPath = temp.Combine( "settings.json" );
+		using ManualResetEventSlim uiDispatchEntered = new( false );
+		using ManualResetEventSlim releaseUiDispatch = new( false );
+
+		AppSettingsBackend gatedBackend = new(
+			settingsPath,
+			static () => true,
+			static () => false,
+			( action, _ ) => Task.Run( () => {
+				uiDispatchEntered.Set();
+				releaseUiDispatch.Wait( TimeSpan.FromSeconds( 5 ) );
+				action();
+			} ),
+			debounceMs: 10 );
+
+		gatedBackend.QueueSaveUiConfig( new AppUiConfig() );
+		Assert.True( uiDispatchEntered.Wait( TestKit.Timeout ) );
+		gatedBackend.Dispose();
+		releaseUiDispatch.Set();
+		await gatedBackend.DisposeAsync().AsTask().Wait5s();
+
+		for( int round = 0; round < 20; round++ ) {
+			AppSettingsBackend backend = new(
+				settingsPath,
+				static () => true,
+				static () => true,
+				static ( action, _ ) => {
+					action();
+					return Task.CompletedTask;
+				},
+				debounceMs: 5 );
+
+			using Barrier start = new( 5 );
+			List<Exception> unexpected = [];
+			Lock gate = new();
+
+			void RecordIfUnexpected( Exception ex )
+			{
+				if( ex is OperationCanceledException ) {
+					return;
+				}
+				if( ex is ObjectDisposedException ode && string.Equals( ode.ObjectName, typeof( AppSettingsBackend ).FullName, StringComparison.Ordinal ) ) {
+					return;
+				}
+				lock( gate ) {
+					unexpected.Add( ex );
+				}
+			}
+
+			Task[] tasks =
+			[
+				Task.Run( () => {
+					start.SignalAndWait();
+					try {
+						backend.StartPreload();
+						_ = backend.Reload();
+					} catch( Exception ex ) {
+						RecordIfUnexpected( ex );
+					}
+				} ),
+				Task.Run( async () => {
+					start.SignalAndWait();
+					try {
+						_ = await backend.ReloadAsync().ConfigureAwait( false );
+					} catch( Exception ex ) {
+						RecordIfUnexpected( ex );
+					}
+				} ),
+				Task.Run( async () => {
+					start.SignalAndWait();
+					try {
+						AppUiConfig cfg = new();
+						cfg.WorkspaceLayout.FoldersPaneWidth = 300 + round;
+						backend.SaveUiConfig( cfg );
+						await backend.FlushUiConfigAsync( cfg ).ConfigureAwait( false );
+					} catch( Exception ex ) {
+						RecordIfUnexpected( ex );
+					}
+				} ),
+				Task.Run( async () => {
+					start.SignalAndWait();
+					try {
+						AppUiConfig cfg = new();
+						backend.QueueSaveUiConfig( cfg );
+						await backend.BeginFlushFromUiThread( cfg ).ConfigureAwait( false );
+					} catch( Exception ex ) {
+						RecordIfUnexpected( ex );
+					}
+				} ),
+				Task.Run( () => {
+					start.SignalAndWait();
+					backend.Dispose();
+				} ),
+			];
+
+			await Task.WhenAll( tasks ).Wait5s();
+			await backend.DisposeAsync().AsTask().Wait5s();
+			Assert.Empty( unexpected );
+		}
+	}
+
+	[Fact]
 	public void HackSettingsRules_DoesNotSwallowUnexpectedProbeExceptions()
 	{
 		PathLinkProbe throwingProbe = new(

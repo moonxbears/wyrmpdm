@@ -74,17 +74,11 @@ public sealed class OdooTheoryAttribute : TheoryAttribute
 	}
 }
 
-[CollectionDefinition( Name, DisableParallelization = true )]
-public sealed class OdooCollection
-{
-	public const string Name = "Live Odoo server";
-}
-
 /// <summary>
 /// Exercises the real JSON-RPC client (<see cref="OdooRpc"/>) against an Odoo 16.0 server
 /// with the hackpdm addon installed.
 /// </summary>
-[Collection( OdooCollection.Name )]
+[Collection( SharedStateCollection.Name )]
 public class OdooIntegrationTests
 {
 	private const string Settings = "hp.settings";

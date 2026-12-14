@@ -1,6 +1,7 @@
 
 namespace HackPDM.Tests.Client;
 
+[Collection( SharedStateCollection.Name )]
 public sealed class M4_2FileManagerPolicyTests
 {
 	[Fact]

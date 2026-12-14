@@ -84,8 +84,7 @@ internal static class OdooTransport
 			PooledConnectionLifetime = pooled ? TimeSpan.FromMinutes( 5 ) : TimeSpan.Zero,
 			ConnectTimeout = TimeSpan.FromSeconds( 15 ),
 		};
-		if( proxy is not null )
-		{
+		if( proxy is not null ) {
 			handler.Proxy = proxy;
 			handler.UseProxy = true;
 		}
@@ -94,7 +93,7 @@ internal static class OdooTransport
 
 	private static HttpClient HttpClientFor( IWebProxy? proxy, bool pooled )
 		=> HttpClients.GetOrAdd(
-			( proxy, pooled ),
+			(proxy, pooled),
 			static key => new Lazy<HttpClient>( () => CreateHttpClient( key.Proxy, key.Pooled ), LazyThreadSafetyMode.ExecutionAndPublication ) ).Value;
 
 	private static string AuthorityOf( string url ) => new Uri( url ).GetLeftPart( UriPartial.Authority );
@@ -120,16 +119,13 @@ internal static class OdooTransport
 			? response.Headers.ConnectionClose != true
 			: response.Headers.Connection.Contains( "keep-alive", StringComparer.OrdinalIgnoreCase );
 		string authority = AuthorityOf( url );
-		if( !keepAlive )
-		{
+		if( !keepAlive ) {
 			long ttlMs = (long)Math.Max( 0, ClosesConnectionsTtl.TotalMilliseconds );
 			if( ttlMs > 0 )
 				ClosesConnections[ authority ] = NowMs() + ttlMs;
 			else
 				ClosesConnections.TryRemove( authority, out _ );
-		}
-		else if( !ClosesConnections.IsEmpty )
-		{
+		} else if( !ClosesConnections.IsEmpty ) {
 			ClosesConnections.TryRemove( authority, out _ );
 		}
 	}
@@ -171,18 +167,51 @@ internal static class OdooTransport
 		NoteConnectionReuse( url, response );
 		response.EnsureSuccessStatusCode();
 		Stream stream = await response.Content.ReadAsStreamAsync( cts.Token ).ConfigureAwait( false );
-		await using( stream.ConfigureAwait( false ) )
-		{
-			using JsonDocument doc = await JsonDocument.ParseAsync( stream, cancellationToken: cts.Token ).ConfigureAwait( false );
+		await using( stream.ConfigureAwait( false ) ) {
+			using JsonDocument doc = await JsonDocument.ParseAsync( stream, new JsonDocumentOptions { MaxDepth = 512 }, cts.Token ).ConfigureAwait( false );
 			return parseRoot( doc.RootElement );
+		}
+	}
+
+	internal static async Task<TResult> SendJsonStreamAsync<TResult>(
+		this JsonRpcRequest request,
+		string url,
+		Func<Stream, CancellationToken, ValueTask<TResult>> readStream,
+		int timeout = 0,
+		IWebProxy? proxy = null,
+		CancellationToken token = default )
+	{
+		ArgumentNullException.ThrowIfNull( request );
+		ArgumentException.ThrowIfNullOrEmpty( url );
+		ArgumentNullException.ThrowIfNull( readStream );
+
+		using CancellationTokenSource cts = RequestTimeout( timeout );
+		using CancellationTokenRegistration link = token.CanBeCanceled
+			? token.UnsafeRegister( static state => ( (CancellationTokenSource)state! ).Cancel(), cts )
+			: default;
+		HttpClient httpClient = HttpClientFor( proxy, pooled: !ServerClosesConnections( url ) );
+
+		using HttpContent body = SerializeRequest( request );
+		using HttpRequestMessage message = new( HttpMethod.Post, url )
+		{
+			Content = body,
+		};
+		using HttpResponseMessage response = await httpClient.SendAsync(
+			message,
+			HttpCompletionOption.ResponseHeadersRead,
+			cts.Token ).ConfigureAwait( false );
+		NoteConnectionReuse( url, response );
+		response.EnsureSuccessStatusCode();
+		Stream stream = await response.Content.ReadAsStreamAsync( cts.Token ).ConfigureAwait( false );
+		await using( stream.ConfigureAwait( false ) ) {
+			return await readStream( stream, cts.Token ).ConfigureAwait( false );
 		}
 	}
 
 	internal static HttpContent SerializeRequest( JsonRpcRequest request )
 	{
 		using PooledBufferWriter buffer = new( 1024 );
-		using( Utf8JsonWriter writer = new( buffer ) )
-		{
+		using( Utf8JsonWriter writer = new( buffer ) ) {
 			writer.WriteStartObject();
 			writer.WriteString( "jsonrpc", request.Version );
 			writer.WriteString( "method", request.Method );
@@ -228,7 +257,7 @@ internal static class OdooTransport
 		{
 			byte[]? buf = Interlocked.Exchange( ref _buffer, null )
 				?? throw new ObjectDisposedException( nameof( PooledBufferWriter ) );
-			return ( buf, _written );
+			return (buf, _written);
 		}
 
 		public void Dispose()
@@ -319,34 +348,32 @@ internal static class OdooTransport
 			WriteRpcValue( writer, domain.ToRpc() );
 		else if( value is DomainTerm term )
 			WriteRpcValue( writer, term.ToRpc() );
-		else if( value is IReadOnlyDictionary<string, object?> roDict )
-		{
+		else if( value is IReadOnlyDictionary<string, object?> roDict ) {
 			writer.WriteStartObject();
-			foreach( var (k, v) in roDict )
-			{
+			foreach( var (k, v) in roDict ) {
 				writer.WritePropertyName( k );
 				WriteRpcValue( writer, v );
 			}
 			writer.WriteEndObject();
-		}
-		else if( value is IDictionary dict )
-		{
+		} else if( value is IDictionary dict ) {
 			writer.WriteStartObject();
-			foreach( DictionaryEntry entry in dict )
-			{
+			foreach( DictionaryEntry entry in dict ) {
 				writer.WritePropertyName( entry.Key?.ToString() ?? "" );
 				WriteRpcValue( writer, entry.Value );
 			}
 			writer.WriteEndObject();
-		}
-		else if( value is IEnumerable items )
-		{
+		} else if( value is IReadOnlyList<int> ints ) {
+			writer.WriteStartArray();
+			for( int i = 0; i < ints.Count; i++ ) {
+				writer.WriteNumberValue( ints[ i ] );
+			}
+			writer.WriteEndArray();
+		} else if( value is IEnumerable items ) {
 			writer.WriteStartArray();
 			foreach( object? item in items )
 				WriteRpcValue( writer, item );
 			writer.WriteEndArray();
-		}
-		else
+		} else
 			writer.WriteStringValue( value.ToString() );
 	}
 
@@ -385,8 +412,7 @@ internal static class OdooTransport
 			return new PdmError( PdmErrorCode.NotFound, msg );
 		if( name.Contains( "ValidationError", StringComparison.OrdinalIgnoreCase ) )
 			return new PdmError( PdmErrorCode.ValidationFailed, msg );
-		if( name.Contains( "UserError", StringComparison.OrdinalIgnoreCase ) )
-		{
+		if( name.Contains( "UserError", StringComparison.OrdinalIgnoreCase ) ) {
 			bool conflict = msg.Contains( "checked out", StringComparison.OrdinalIgnoreCase )
 				|| msg.Contains( "checkout", StringComparison.OrdinalIgnoreCase )
 				|| msg.Contains( "deleted", StringComparison.OrdinalIgnoreCase )
@@ -413,8 +439,7 @@ internal static class OdooTransport
 			return new PdmError( PdmErrorCode.Cancelled, "Operation cancelled." );
 		if( exception is TaskCanceledException or TimeoutException )
 			return new PdmError( PdmErrorCode.Timeout, exception.Message, IsRetryable: true );
-		if( exception is HttpRequestException http )
-		{
+		if( exception is HttpRequestException http ) {
 			if( http.StatusCode is { } code )
 				return ClassifyRpcError( new OdooRpcError( null, http.Message, null, code ) );
 			return new PdmError( PdmErrorCode.UpstreamUnavailable, http.Message, IsRetryable: true );
@@ -431,11 +456,9 @@ internal static class OdooTransport
 		if( root.ValueKind != JsonValueKind.Object )
 			throw new JsonException( $"Expected JSON-RPC response object, got {root.ValueKind}." );
 
-		return new()
-		{
+		return new() {
 			Version = JsonObjectCloner.OptionalString( root, "jsonrpc" ),
-			ID = root.TryGetProperty( "id", out JsonElement id ) ? id.ValueKind switch
-			{
+			ID = root.TryGetProperty( "id", out JsonElement id ) ? id.ValueKind switch {
 				JsonValueKind.String => id.GetString(),
 				JsonValueKind.Null or JsonValueKind.Undefined => null,
 				_ => id.GetRawText(),
@@ -446,16 +469,14 @@ internal static class OdooTransport
 	}
 
 	private static JsonRpcError ParseError( JsonElement err )
-		=> new()
-		{
+		=> new() {
 			Message = JsonObjectCloner.OptionalString( err, "message" ),
 			Code = err.TryGetProperty( "code", out JsonElement code ) ? code.Clone() : null,
 			Data = JsonObjectCloner.TryKind( err, "data", JsonValueKind.Object, out JsonElement data ) ? ParseErrorData( data ) : null,
 		};
 
 	private static JsonRpcData ParseErrorData( JsonElement data )
-		=> new()
-		{
+		=> new() {
 			Name = JsonObjectCloner.OptionalString( data, "name" ),
 			Debug = JsonObjectCloner.OptionalString( data, "debug" ),
 			Message = JsonObjectCloner.OptionalString( data, "message" ),

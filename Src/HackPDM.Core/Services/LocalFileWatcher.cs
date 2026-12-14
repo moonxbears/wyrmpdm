@@ -90,6 +90,7 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 	private FileSystemWatcher? _watcher;
 	private string? _folder;
 	private long _watchGeneration;
+	private bool _folderScanStarted;
 	private bool _flushArmed;
 	private bool _burstActive;
 	private bool _trailingOverflowNeeded;
@@ -197,10 +198,13 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 		this._lifecycleCts.Dispose();
 	}
 
-	internal void SimulateChangeForTest( string path, LocalChangeKind kind, bool isDirectory = false )
-		=> Add( path, kind, isDirectory );
+	internal bool HasActiveWatchCtsForTest => Volatile.Read( ref this._watchCts ) is not null;
+	internal Action? OnWatcherInitForTest { get; set; }
 
-	internal void TriggerFlushForTest() => Flush();
+	internal void SimulateChangeForTest( string path, LocalChangeKind kind, bool isDirectory = false )
+		=> this.Add( path, kind, isDirectory );
+
+	internal void TriggerFlushForTest() => this.Flush();
 
 	private void ResumeFromSuspend()
 	{
@@ -233,6 +237,7 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 	private void StartWatchingLocked( string folder, bool createIfMissing )
 	{
 		FileSystemWatcher? watcher = null;
+		CancellationTokenSource? watchCts = null;
 		try {
 			if( createIfMissing )
 				Directory.CreateDirectory( folder );
@@ -240,7 +245,7 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 				return;
 
 			long gen = Interlocked.Increment( ref this._watchGeneration );
-			this._watchCts = CancellationTokenSource.CreateLinkedTokenSource( this._lifecycleCts.Token );
+			watchCts = CancellationTokenSource.CreateLinkedTokenSource( this._lifecycleCts.Token );
 			watcher = new( folder ) {
 				IncludeSubdirectories = true,
 				NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite
@@ -252,11 +257,14 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 			watcher.Deleted += ( _, e ) => this.HandlePathEvent( e.FullPath, LocalChangeKind.Deleted, gen );
 			watcher.Renamed += ( _, e ) => this.HandleRenamedEvent( e.OldFullPath, e.FullPath, gen );
 			watcher.Error += ( _, e ) => this.OnWatcherError( folder, watcher, e.GetException() );
+			this.OnWatcherInitForTest?.Invoke();
 			watcher.EnableRaisingEvents = !this.IsSuspended;
+			this._watchCts = watchCts;
 			this._watcher = watcher;
 			this._folder = folder;
 		} catch( Exception e ) {
 			watcher?.Dispose();
+			watchCts?.Dispose();
 			HackLogger.Warn( "FileWatcher", $"File watcher could not watch '{folder}': {e.Message}", e );
 		}
 	}
@@ -389,18 +397,19 @@ public sealed class LocalFileWatcher : ILocalFileWatcher, IDisposable
 
 	private void EnqueueFolderScan( string path, long generation )
 	{
+		bool startScanner = false;
+		CancellationToken token = CancellationToken.None;
 		lock( this._gate ) {
 			if( this._disposed || this.ShouldIgnoreEvent( generation ) )
 				return;
-			if( this._folderScanTask is null ) {
-				CancellationToken token = this._lifecycleCts.Token;
-				this._folderScanTask = Task.Factory.StartNew(
-					() => this.ProcessFolderScansAsync( token ),
-					token,
-					TaskCreationOptions.DenyChildAttach,
-					TaskScheduler.Default ).Unwrap();
+			if( !this._folderScanStarted ) {
+				this._folderScanStarted = true;
+				startScanner = true;
+				token = this._lifecycleCts.Token;
 			}
 		}
+		if( startScanner )
+			this._folderScanTask = this.ProcessFolderScansAsync( token );
 		this._folderScanChannel.Writer.TryWrite( (path, generation) );
 	}
 

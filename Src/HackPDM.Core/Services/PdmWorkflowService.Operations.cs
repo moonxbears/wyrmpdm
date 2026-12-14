@@ -293,37 +293,51 @@ public sealed partial class PdmWorkflowService
 
 				IOperationReporter opReporter = this.CreateReporter( "pdm.execute_commit", "Commit Files", progress, pause );
 				TaskCompletionSource commitDone = new( TaskCreationOptions.RunContinuationsAsynchronously );
-				lock( this._stateGate ) {
-					this._activeCommitCount++;
-					this._activeCommitTask = commitDone.Task;
+				bool commitRegistered = false;
+				void CleanupCommit()
+				{
+					lock( this._stateGate ) {
+						if( commitRegistered ) {
+							commitRegistered = false;
+							this._activeCommitCount--;
+						}
+						if( ReferenceEquals( this._activeCommitTask, commitDone.Task ) )
+							this._activeCommitTask = null;
+					}
+					commitDone.TrySetResult();
 				}
 
-				OpRunResult<OpCommitOutcome> res = await OpRunner.RunAsync(
-					OpCommit.Instance,
-					new OpCommitRequest(
-						resolvedPaths,
-						SkipBrokenDependencies: command.SkipBrokenDependencies,
-						IgnoreReadErrors: false,
-						Comment: command.Comment,
-						DocumentParsers: this._documentParsers ),
-					new OpContext( opReporter, opReporter.Log, this._localFiles, operationLock: null, pause ),
-					new OpRunOptions(
-						OperationName: null, Caption: "Commit Files", CanPause: true, SuspendWatcher: true,
-						OnPauseChanged: this.MakePauseHandler(
-							"Commit paused at a safe stopping point. Click Resume to continue (commits do not persist across app restarts).",
-							"Resuming commit...",
-							targetReporter: opReporter ),
-						OnCancelledAsync: ext => ext.IsCancellationRequested ? Task.CompletedTask : opReporter.NotifyAsync( "Cancelled Commit" ),
-						FinallyAction: () => {
-							commitDone.TrySetResult();
-							lock( this._stateGate ) {
-								this._activeCommitCount--;
-								if( ReferenceEquals( this._activeCommitTask, commitDone.Task ) )
-									this._activeCommitTask = null;
-							}
-						},
-						OnRollback: rollback.Mark ),
-					token ).ConfigureAwait( false );
+				OpRunResult<OpCommitOutcome> res;
+				try {
+					res = await OpRunner.RunAsync(
+						OpCommit.Instance,
+						new OpCommitRequest(
+							resolvedPaths,
+							SkipBrokenDependencies: command.SkipBrokenDependencies,
+							IgnoreReadErrors: false,
+							Comment: command.Comment,
+							DocumentParsers: this._documentParsers ),
+						new OpContext( opReporter, opReporter.Log, this._localFiles, operationLock: null, pause ),
+						new OpRunOptions(
+							OperationName: null, Caption: "Commit Files", CanPause: true, SuspendWatcher: true,
+							OnPauseChanged: this.MakePauseHandler(
+								"Commit paused at a safe stopping point. Click Resume to continue (commits do not persist across app restarts).",
+								"Resuming commit...",
+								targetReporter: opReporter ),
+							OnCancelledAsync: ext => ext.IsCancellationRequested ? Task.CompletedTask : opReporter.NotifyAsync( "Cancelled Commit" ),
+							BeforeRun: _ => {
+								lock( this._stateGate ) {
+									commitRegistered = true;
+									this._activeCommitCount++;
+									this._activeCommitTask = commitDone.Task;
+								}
+							},
+							FinallyAction: CleanupCommit,
+							OnRollback: rollback.Mark ),
+						token ).ConfigureAwait( false );
+				} finally {
+					CleanupCommit();
+				}
 
 				if( !res.Completed || res.Value is null )
 					return PdmResult<CommitOutcomeDto>.Failure( PdmErrorCode.UpstreamError, "Commit did not succeed." );

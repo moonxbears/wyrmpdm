@@ -70,6 +70,9 @@ public sealed class AppSettingsBackend(
 	private int _unreadableWarnLogged;
 	private int _corruptBackupCreated;
 	private int _disposed;
+	private int _resourceRefs = 1;
+	private int _resourcesDisposed;
+	private readonly TaskCompletionSource _resourcesReleasedTcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
 
 	/// <summary>Phase 0 schema registration helper called by KernelModule prior to settings preload (replaces [ModuleInitializer]).</summary>
 	public static void RegisterSchema( ISchemaRegistry schema )
@@ -105,11 +108,15 @@ public sealed class AppSettingsBackend(
 
 	public void StartPreload()
 	{
-		if( Volatile.Read( ref this._disposed ) != 0 ) {
+		if( !this.TryEnterActiveCall() ) {
 			return;
 		}
-		Task<JsonFileSettingsProvider> preload = this.PreloadAsync( this._lifetimeCts.Token );
-		this.TrackBackgroundTask( ObservePreloadAsync( preload ) );
+		try {
+			Task<JsonFileSettingsProvider> preload = this.PreloadCoreAsync( this._lifetimeCts.Token, throwIfDisposed: false );
+			this.TrackBackgroundTask( ObservePreloadAsync( preload ) );
+		} finally {
+			this.ReleaseResourceRef();
+		}
 	}
 
 	public Task<JsonFileSettingsProvider> EnsureLoadedAsync( CancellationToken ct = default )
@@ -119,21 +126,35 @@ public sealed class AppSettingsBackend(
 
 	public Task<JsonFileSettingsProvider> PreloadAsync( CancellationToken ct = default )
 	{
-		ObjectDisposedException.ThrowIf( Volatile.Read( ref this._disposed ) != 0, this );
-		if( ct.IsCancellationRequested ) {
-			return Task.FromCanceled<JsonFileSettingsProvider>( ct );
-		}
+		return this.PreloadCoreAsync( ct, throwIfDisposed: true );
+	}
 
-		Task<JsonFileSettingsProvider> task;
-		lock( this._preloadGate ) {
-			if( this._preloadTask is { IsFaulted: false, IsCanceled: false } existing ) {
-				task = existing;
-			} else {
-				task = this.StartPreloadCoreAsync();
-				this._preloadTask = task;
+	private Task<JsonFileSettingsProvider> PreloadCoreAsync( CancellationToken ct, bool throwIfDisposed )
+	{
+		if( !this.TryEnterActiveCall() ) {
+			if( throwIfDisposed ) {
+				throw new ObjectDisposedException( this.GetType().FullName );
 			}
+			return Task.FromCanceled<JsonFileSettingsProvider>( new CancellationToken( canceled: true ) );
 		}
-		return ct.CanBeCanceled ? task.WaitAsync( ct ) : task;
+		try {
+			if( ct.IsCancellationRequested ) {
+				return Task.FromCanceled<JsonFileSettingsProvider>( ct );
+			}
+
+			Task<JsonFileSettingsProvider> task;
+			lock( this._preloadGate ) {
+				if( this._preloadTask is { IsFaulted: false, IsCanceled: false } existing ) {
+					task = existing;
+				} else {
+					task = this.StartPreloadCoreAsync();
+					this._preloadTask = task;
+				}
+			}
+			return ct.CanBeCanceled ? task.WaitAsync( ct ) : task;
+		} finally {
+			this.ReleaseResourceRef();
+		}
 	}
 
 	public JsonFileSettingsProvider GetOrOpen()
@@ -159,29 +180,37 @@ public sealed class AppSettingsBackend(
 	/// <summary>Reloads settings.json and UiConfig from disk, discarding any unsaved debounced snapshot.</summary>
 	public bool Reload()
 	{
-		ObjectDisposedException.ThrowIf( Volatile.Read( ref this._disposed ) != 0, this );
-		this.CancelPendingDebounce();
-
-		this._writeSemaphore.Wait( this._lifetimeCts.Token );
+		ObjectDisposedException.ThrowIf( !this.TryEnterActiveCall(), this );
 		try {
-			return this.ReloadCoreLocked();
+			this.CancelPendingDebounce();
+
+			this._writeSemaphore.Wait( this._lifetimeCts.Token );
+			try {
+				return this.ReloadCoreLocked();
+			} finally {
+				this._writeSemaphore.Release();
+			}
 		} finally {
-			this._writeSemaphore.Release();
+			this.ReleaseResourceRef();
 		}
 	}
 
 	/// <summary>Asynchronously reloads settings.json and UiConfig from disk, discarding any unsaved debounced snapshot.</summary>
 	public async Task<bool> ReloadAsync( CancellationToken ct = default )
 	{
-		ObjectDisposedException.ThrowIf( Volatile.Read( ref this._disposed ) != 0, this );
-		this.CancelPendingDebounce();
-
-		using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource( this._lifetimeCts.Token, ct );
-		await this._writeSemaphore.WaitAsync( linkedCts.Token ).ConfigureAwait( false );
+		ObjectDisposedException.ThrowIf( !this.TryEnterActiveCall(), this );
 		try {
-			return this.ReloadCoreLocked();
+			this.CancelPendingDebounce();
+
+			using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource( this._lifetimeCts.Token, ct );
+			await this._writeSemaphore.WaitAsync( linkedCts.Token ).ConfigureAwait( false );
+			try {
+				return this.ReloadCoreLocked();
+			} finally {
+				this._writeSemaphore.Release();
+			}
 		} finally {
-			this._writeSemaphore.Release();
+			this.ReleaseResourceRef();
 		}
 	}
 
@@ -195,8 +224,10 @@ public sealed class AppSettingsBackend(
 			this._debounceCts = null;
 		}
 		if( debounceToCancel is not null ) {
-			debounceToCancel.Cancel();
-			debounceToCancel.Dispose();
+			try {
+				debounceToCancel.Cancel();
+			} catch( ObjectDisposedException ) {
+			}
 		}
 	}
 
@@ -246,13 +277,17 @@ public sealed class AppSettingsBackend(
 	public void SaveUiConfig( AppUiConfig config )
 	{
 		ArgumentNullException.ThrowIfNull( config );
-		ObjectDisposedException.ThrowIf( Volatile.Read( ref this._disposed ) != 0, this );
-		this.RecordSnapshot( config, startWorker: false, cancelDebounce: true );
-		this._writeSemaphore.Wait( this._lifetimeCts.Token );
+		ObjectDisposedException.ThrowIf( !this.TryEnterActiveCall(), this );
 		try {
-			_ = this.TryDrainPendingLocked();
+			this.RecordSnapshot( config, startWorker: false, cancelDebounce: true );
+			this._writeSemaphore.Wait( this._lifetimeCts.Token );
+			try {
+				_ = this.TryDrainPendingLocked();
+			} finally {
+				this._writeSemaphore.Release();
+			}
 		} finally {
-			this._writeSemaphore.Release();
+			this.ReleaseResourceRef();
 		}
 	}
 
@@ -269,30 +304,42 @@ public sealed class AppSettingsBackend(
 	public async Task FlushUiConfigAsync( AppUiConfig config, CancellationToken ct = default )
 	{
 		ArgumentNullException.ThrowIfNull( config );
-		ObjectDisposedException.ThrowIf( Volatile.Read( ref this._disposed ) != 0, this );
-		await this.CaptureSnapshotOnOwnerAsync( config, startWorker: false, cancelDebounce: true, ct ).ConfigureAwait( false );
-		await this.DrainPendingToDiskAsync( ct ).ConfigureAwait( false );
+		ObjectDisposedException.ThrowIf( !this.TryEnterActiveCall(), this );
+		try {
+			await this.CaptureSnapshotOnOwnerAsync( config, startWorker: false, cancelDebounce: true, ct ).ConfigureAwait( false );
+			await this.DrainPendingToDiskAsync( ct ).ConfigureAwait( false );
+		} finally {
+			this.ReleaseResourceRef();
+		}
 	}
 
-	public Task BeginFlushFromUiThread( AppUiConfig config, CancellationToken ct = default )
+	public async Task BeginFlushFromUiThread( AppUiConfig config, CancellationToken ct = default )
 	{
 		ArgumentNullException.ThrowIfNull( config );
-		ObjectDisposedException.ThrowIf( Volatile.Read( ref this._disposed ) != 0, this );
-		this.RecordSnapshot( config, startWorker: false, cancelDebounce: true );
-		return this.DrainPendingToDiskAsync( ct );
+		ObjectDisposedException.ThrowIf( !this.TryEnterActiveCall(), this );
+		try {
+			this.RecordSnapshot( config, startWorker: false, cancelDebounce: true );
+			await this.DrainPendingToDiskAsync( ct ).ConfigureAwait( false );
+		} finally {
+			this.ReleaseResourceRef();
+		}
 	}
 
 	public void QueueSaveUiConfig( AppUiConfig config )
 	{
 		ArgumentNullException.ThrowIfNull( config );
-		if( Volatile.Read( ref this._disposed ) != 0 ) {
+		if( !this.TryEnterActiveCall() ) {
 			return;
 		}
-		if( this._hasUiThreadAccess() ) {
-			this.RecordSnapshot( config, startWorker: true, cancelDebounce: false );
-		} else {
-			this.TrackBackgroundTask( this.CaptureSnapshotOnOwnerAsync(
-				config, startWorker: true, cancelDebounce: false, this._lifetimeCts.Token, warnOnError: true ) );
+		try {
+			if( this._hasUiThreadAccess() ) {
+				this.RecordSnapshot( config, startWorker: true, cancelDebounce: false );
+			} else {
+				this.TrackBackgroundTask( this.CaptureSnapshotOnOwnerAsync(
+					config, startWorker: true, cancelDebounce: false, this._lifetimeCts.Token, warnOnError: true ) );
+			}
+		} finally {
+			this.ReleaseResourceRef();
 		}
 	}
 
@@ -304,58 +351,18 @@ public sealed class AppSettingsBackend(
 
 		this.CancelPendingDebounce();
 		this._lifetimeCts.Cancel();
-
-		Task? worker;
-		lock( this._saveGate ) {
-			worker = this._scheduledWorkerTask;
-		}
-		if( worker is null || worker.IsCompleted ) {
-			this._writeSemaphore.Dispose();
-		} else {
-			_ = worker.ContinueWith(
-				static ( _, state ) => ( ( SemaphoreSlim )state! ).Dispose(),
-				this._writeSemaphore,
-				CancellationToken.None,
-				TaskContinuationOptions.ExecuteSynchronously,
-				TaskScheduler.Default );
-		}
-
-		this._lifetimeCts.Dispose();
+		this.ReleaseResourceRef();
 	}
 
 	public async ValueTask DisposeAsync()
 	{
-		if( Interlocked.Exchange( ref this._disposed, 1 ) != 0 ) {
-			return;
+		if( Interlocked.Exchange( ref this._disposed, 1 ) == 0 ) {
+			this.CancelPendingDebounce();
+			this._lifetimeCts.Cancel();
+			this.ReleaseResourceRef();
 		}
 
-		this.CancelPendingDebounce();
-		this._lifetimeCts.Cancel();
-
-		Task[] pending;
-		lock( this._tasksGate ) {
-			pending = [ .. this._backgroundTasks ];
-		}
-		if( pending.Length > 0 ) {
-			try {
-				await Task.WhenAll( pending ).ConfigureAwait( false );
-			} catch( OperationCanceledException ) {
-			}
-		}
-
-		Task? worker;
-		lock( this._saveGate ) {
-			worker = this._scheduledWorkerTask;
-		}
-		if( worker is not null ) {
-			try {
-				await worker.ConfigureAwait( false );
-			} catch( OperationCanceledException ) {
-			}
-		}
-
-		this._writeSemaphore.Dispose();
-		this._lifetimeCts.Dispose();
+		await this._resourcesReleasedTcs.Task.ConfigureAwait( false );
 	}
 
 	public static string? TryBackUpFile( string filePath, string suffix )
@@ -390,37 +397,50 @@ public sealed class AppSettingsBackend(
 
 	private Task<JsonFileSettingsProvider> StartPreloadCoreAsync()
 	{
+		if( !this.TryRetainResources() ) {
+			return Task.FromCanceled<JsonFileSettingsProvider>( new CancellationToken( canceled: true ) );
+		}
+
 		TaskCompletionSource<JsonFileSettingsProvider> tcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
 		Task<JsonFileSettingsProvider> task = tcs.Task;
 		CancellationToken lifetimeToken = this._lifetimeCts.Token;
 
-		ThreadPool.UnsafeQueueUserWorkItem(
-			state => {
-				(AppSettingsBackend backend, TaskCompletionSource<JsonFileSettingsProvider> completion, Task<JsonFileSettingsProvider> tracked, CancellationToken token) = state;
-				if( token.IsCancellationRequested ) {
-					lock( backend._preloadGate ) {
-						if( ReferenceEquals( backend._preloadTask, tracked ) ) {
-							backend._preloadTask = null;
+		try {
+			ThreadPool.UnsafeQueueUserWorkItem(
+				state => {
+					(AppSettingsBackend backend, TaskCompletionSource<JsonFileSettingsProvider> completion, Task<JsonFileSettingsProvider> tracked, CancellationToken token) = state;
+					try {
+						if( token.IsCancellationRequested ) {
+							lock( backend._preloadGate ) {
+								if( ReferenceEquals( backend._preloadTask, tracked ) ) {
+									backend._preloadTask = null;
+								}
+							}
+							completion.TrySetCanceled( token );
+							return;
 						}
-					}
-					completion.TrySetCanceled( token );
-					return;
-				}
-				try {
-					JsonFileSettingsProvider opened = backend.GetOrOpen();
-					_ = backend.EnsureUiConfigLoaded( opened );
-					completion.TrySetResult( opened );
-				} catch( Exception ex ) {
-					lock( backend._preloadGate ) {
-						if( ReferenceEquals( backend._preloadTask, tracked ) ) {
-							backend._preloadTask = null;
+						try {
+							JsonFileSettingsProvider opened = backend.GetOrOpen();
+							_ = backend.EnsureUiConfigLoaded( opened );
+							completion.TrySetResult( opened );
+						} catch( Exception ex ) {
+							lock( backend._preloadGate ) {
+								if( ReferenceEquals( backend._preloadTask, tracked ) ) {
+									backend._preloadTask = null;
+								}
+							}
+							completion.TrySetException( ex );
 						}
+					} finally {
+						backend.ReleaseResourceRef();
 					}
-					completion.TrySetException( ex );
-				}
-			},
-			(this, tcs, task, lifetimeToken),
-			preferLocal: false );
+				},
+				(this, tcs, task, lifetimeToken),
+				preferLocal: false );
+		} catch {
+			this.ReleaseResourceRef();
+			throw;
+		}
 
 		return task;
 	}
@@ -464,17 +484,27 @@ public sealed class AppSettingsBackend(
 		CancellationToken ct,
 		bool warnOnError = false )
 	{
-		if( this._hasUiThreadAccess() ) {
-			this.RecordSnapshot( config, startWorker, cancelDebounce );
+		if( !this.TryRetainResources() ) {
 			return;
 		}
 		try {
-			await this._runOnUiThreadAsync( () => this.RecordSnapshot( config, startWorker, cancelDebounce ), ct )
-				.ConfigureAwait( false );
-		} catch( InvalidOperationException ) when( !warnOnError ) {
-			this.RecordSnapshot( config, startWorker, cancelDebounce );
-		} catch( Exception e ) when( warnOnError ) {
-			HackLogger.Warn( "Settings", $"Could not enqueue UI config save from background thread: {e.Message}", e );
+			if( this._hasUiThreadAccess() ) {
+				this.RecordSnapshot( config, startWorker, cancelDebounce );
+				return;
+			}
+			using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource( this._lifetimeCts.Token, ct );
+			try {
+				await this._runOnUiThreadAsync( () => this.RecordSnapshot( config, startWorker, cancelDebounce ), linkedCts.Token )
+					.ConfigureAwait( false );
+			} catch( InvalidOperationException ) when( !warnOnError ) {
+				this.RecordSnapshot( config, startWorker, cancelDebounce );
+			} catch( OperationCanceledException ) when( warnOnError && linkedCts.IsCancellationRequested ) {
+				// Expected on backend disposal or caller cancellation.
+			} catch( Exception e ) when( warnOnError ) {
+				HackLogger.Warn( "Settings", $"Could not enqueue UI config save from background thread: {e.Message}", e );
+			}
+		} finally {
+			this.ReleaseResourceRef();
 		}
 	}
 
@@ -489,16 +519,18 @@ public sealed class AppSettingsBackend(
 				this._debounceDeadlineTick = 0;
 				debounceToCancel = this._debounceCts;
 				this._debounceCts = null;
-			} else if( startWorker ) {
+			} else if( startWorker && Volatile.Read( ref this._disposed ) == 0 ) {
 				this._debounceDeadlineTick = this._debounceMs > 0 ? Environment.TickCount64 + this._debounceMs : 0;
-				if( this._scheduledWorkerTask is null || this._scheduledWorkerTask.IsCompleted ) {
+				if( ( this._scheduledWorkerTask is null || this._scheduledWorkerTask.IsCompleted ) && this.TryRetainResources() ) {
 					this._scheduledWorkerTask = this.RunDebouncedWorkerAsync( this._lifetimeCts.Token );
 				}
 			}
 		}
 		if( debounceToCancel is not null ) {
-			debounceToCancel.Cancel();
-			debounceToCancel.Dispose();
+			try {
+				debounceToCancel.Cancel();
+			} catch( ObjectDisposedException ) {
+			}
 		}
 	}
 
@@ -531,6 +563,8 @@ public sealed class AppSettingsBackend(
 				this._scheduledWorkerTask = null;
 			}
 			HackLogger.Warn( "Settings", $"Could not flush queued UI config: {e.Message}", e );
+		} finally {
+			this.ReleaseResourceRef();
 		}
 	}
 
@@ -556,40 +590,40 @@ public sealed class AppSettingsBackend(
 					return;
 				}
 			} finally {
-				bool shouldDispose;
 				lock( this._saveGate ) {
-					shouldDispose = ReferenceEquals( this._debounceCts, cts );
-					if( shouldDispose ) {
+					if( ReferenceEquals( this._debounceCts, cts ) ) {
 						this._debounceCts = null;
 					}
 				}
-				if( shouldDispose ) {
-					cts.Dispose();
-				}
+				cts.Dispose();
 			}
 		}
 	}
 
 	private async Task DrainPendingToDiskAsync( CancellationToken ct )
 	{
-		using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource( this._lifetimeCts.Token, ct );
-		await this._writeSemaphore.WaitAsync( linkedCts.Token ).ConfigureAwait( false );
+		if( !this.TryRetainResources() ) {
+			throw new ObjectDisposedException( this.GetType().FullName );
+		}
 		try {
-			_ = this.TryDrainPendingLocked();
+			using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource( this._lifetimeCts.Token, ct );
+			await this._writeSemaphore.WaitAsync( linkedCts.Token ).ConfigureAwait( false );
+			try {
+				_ = this.TryDrainPendingLocked();
+			} finally {
+				this._writeSemaphore.Release();
+			}
 		} finally {
-			this._writeSemaphore.Release();
+			this.ReleaseResourceRef();
 		}
 	}
 
 	private void TrackBackgroundTask( Task task )
 	{
-		if( task.IsCompleted ) {
+		if( task.IsCompleted || !this.TryRetainResources() ) {
 			return;
 		}
 		lock( this._tasksGate ) {
-			if( Volatile.Read( ref this._disposed ) != 0 ) {
-				return;
-			}
 			this._backgroundTasks.Add( task );
 		}
 		_ = task.ContinueWith(
@@ -598,11 +632,54 @@ public sealed class AppSettingsBackend(
 				lock( owner._tasksGate ) {
 					owner._backgroundTasks.Remove( completed );
 				}
+				owner.ReleaseResourceRef();
 			},
 			this,
 			CancellationToken.None,
 			TaskContinuationOptions.ExecuteSynchronously,
 			TaskScheduler.Default );
+	}
+
+	private bool TryEnterActiveCall()
+	{
+		if( !this.TryRetainResources() ) {
+			return false;
+		}
+		if( Volatile.Read( ref this._disposed ) != 0 ) {
+			this.ReleaseResourceRef();
+			return false;
+		}
+		return true;
+	}
+
+	private bool TryRetainResources()
+	{
+		while( true ) {
+			int current = Volatile.Read( ref this._resourceRefs );
+			if( current <= 0 ) {
+				return false;
+			}
+			if( Interlocked.CompareExchange( ref this._resourceRefs, current + 1, current ) == current ) {
+				return true;
+			}
+		}
+	}
+
+	private void ReleaseResourceRef()
+	{
+		if( Interlocked.Decrement( ref this._resourceRefs ) == 0 ) {
+			this.DisposeResourcesOnce();
+		}
+	}
+
+	private void DisposeResourcesOnce()
+	{
+		if( Interlocked.Exchange( ref this._resourcesDisposed, 1 ) != 0 ) {
+			return;
+		}
+		this._writeSemaphore.Dispose();
+		this._lifetimeCts.Dispose();
+		this._resourcesReleasedTcs.TrySetResult();
 	}
 
 	private static async Task ObservePreloadAsync( Task<JsonFileSettingsProvider> preload )

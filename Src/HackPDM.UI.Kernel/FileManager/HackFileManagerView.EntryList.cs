@@ -231,7 +231,11 @@ public sealed partial class HackFileManagerView
 			this._leaveCts.Token );
 		try {
 			await this.ViewModel.ShowEntryDetailsAsync( entry );
-			if( this._left || linkedCts.IsCancellationRequested || this.VersionTabs is not { } tabs ) {
+			if( this._left
+				|| linkedCts.IsCancellationRequested
+				|| this._hasPendingDetailEntry
+				|| !ReferenceEquals( this.ViewModel.CurrentDetailEntry, entry )
+				|| this.VersionTabs is not { } tabs ) {
 				return;
 			}
 			if( entry is null ) {

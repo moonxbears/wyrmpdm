@@ -6,7 +6,7 @@ namespace HackPDM.Tests.Integration;
 /// A SolidWorks preview read from the file survives the trip to Odoo's preview_image field
 /// (sent the same way a staged version sends it) and comes back unchanged.
 /// </summary>
-[Collection( OdooCollection.Name )]
+[Collection( SharedStateCollection.Name )]
 public class VersionPreviewTests
 {
 	public VersionPreviewTests() => OdooTestServer.ConfigureClient();

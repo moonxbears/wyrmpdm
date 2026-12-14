@@ -167,7 +167,7 @@ internal static class GroupedColumnPresenter
 
 		if( showIconColumn && TryResolveTemplate( pageResources, "IconCellTemplate" ) is { } iconTemplate ) {
 			table.Columns.Add( new TableViewTemplateColumn {
-				Width = new GridLength( 54 ),
+				Width = new GridLength( RowSizing.ComputeTableIconColumnWidth( table, RowSizing.Typography ) ),
 				CanReorder = true,
 				CanResize = true,
 				CanSort = false,

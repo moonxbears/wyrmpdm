@@ -63,7 +63,7 @@ internal static class OdooRpc
 			static el => Result<JsonElement>.Success( el.ValueKind == JsonValueKind.Undefined ? default : el.Clone() ),
 			timeoutMs, token );
 
-	internal static async Task<Result<T>> CallAndParseAsync<T>(
+	internal static Task<Result<T>> CallAndParseAsync<T>(
 		string service,
 		string method,
 		IReadOnlyList<object?> args,
@@ -71,6 +71,51 @@ internal static class OdooRpc
 		int? timeoutMs = null,
 		CancellationToken token = default,
 		bool retryTransient = true )
+		=> SendWithRetryAsync(
+			service,
+			method,
+			args,
+			( request, url, timeout, ct ) => request.SendJsonAsync(
+				url,
+				root => OdooTransport.ParseRpcResult( root, parse ),
+				timeout,
+				token: ct ),
+			timeoutMs,
+			token,
+			retryTransient );
+
+	internal static Task<Result<T>> CallStreamAsync<T>(
+		string service,
+		string method,
+		IReadOnlyList<object?> args,
+		Func<Stream, CancellationToken, ValueTask<Result<T>>> readStream,
+		int? timeoutMs = null,
+		CancellationToken token = default,
+		bool retryTransient = true )
+	{
+		ArgumentNullException.ThrowIfNull( readStream );
+		return SendWithRetryAsync(
+			service,
+			method,
+			args,
+			( request, url, timeout, ct ) => request.SendJsonStreamAsync(
+				url,
+				readStream,
+				timeout,
+				token: ct ),
+			timeoutMs,
+			token,
+			retryTransient );
+	}
+
+	private static async Task<Result<T>> SendWithRetryAsync<T>(
+		string service,
+		string method,
+		IReadOnlyList<object?> args,
+		Func<JsonRpcRequest, string, int, CancellationToken, Task<Result<T>>> sendAsync,
+		int? timeoutMs,
+		CancellationToken token,
+		bool retryTransient )
 	{
 		OdooConnectionSettings conn = Settings.Connection;
 		if( OdooEndpoint.InsecureReason( conn.OdooUrl, allowPlainHttp: !conn.OdooUseHttps ) is { } insecure )
@@ -84,11 +129,11 @@ internal static class OdooRpc
 		int maxAttempts = retryTransient && IsIdempotentCall( service, method, args ) ? 3 : 1;
 		for( int attempt = 1; attempt <= maxAttempts; attempt++ ) {
 			try {
-				return await request.SendJsonAsync(
+				return await sendAsync(
+					request,
 					conn.OdooUrl + JsonRpcEndpoint,
-					root => OdooTransport.ParseRpcResult( root, parse ),
 					timeoutMs ?? ObjectTimeout,
-					token: token ).ConfigureAwait( false );
+					token ).ConfigureAwait( false );
 			} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
 				throw;
 			} catch( Exception e ) when( attempt < maxAttempts && IsTransientTransportError( e, token ) ) {
@@ -128,6 +173,26 @@ internal static class OdooRpc
 			"execute",
 			[ conn.OdooDb, Settings.OdooId, conn.OdooPass, model, method, .. args ],
 			parse,
+			timeoutMs,
+			token,
+			retryTransient );
+	}
+
+	internal static Task<Result<T>> ExecuteStreamAsync<T>(
+		string model,
+		string method,
+		IReadOnlyList<object?> args,
+		Func<Stream, CancellationToken, ValueTask<Result<T>>> readStream,
+		int? timeoutMs = null,
+		CancellationToken token = default,
+		bool retryTransient = true )
+	{
+		OdooConnectionSettings conn = Settings.Connection;
+		return CallStreamAsync(
+			"object",
+			"execute",
+			[ conn.OdooDb, Settings.OdooId, conn.OdooPass, model, method, .. args ],
+			readStream,
 			timeoutMs,
 			token,
 			retryTransient );
@@ -184,12 +249,29 @@ internal static class OdooRpc
 		=> ExecuteAsync<IReadOnlyList<int>>(
 			model, "search", limit is null ? [ domain ?? OdooDomain.All ] : [ domain ?? OdooDomain.All, 0, limit ], timeoutMs, token );
 
+	internal static Task<Result<PagedIntList>> SearchIdsPagedAsync(
+		string model,
+		OdooDomain? domain = null,
+		int? timeoutMs = null,
+		CancellationToken token = default )
+		=> ExecuteStreamAsync(
+			model,
+			"search",
+			[ domain ?? OdooDomain.All ],
+			OdooStreamJsonReader.ReadIntPagesAsync,
+			timeoutMs,
+			token );
+
 	public static Task<Result<int>> SearchCountAsync(
 		string model, OdooDomain? domain = null, int? timeoutMs = null, CancellationToken token = default )
 		=> ExecuteAsync<int>( model, "search_count", [ domain ?? OdooDomain.All ], timeoutMs, token );
 
 	public static T[] SliceChunk<T>( IReadOnlyList<T> source, int offset, int maxSize )
 	{
+		if( source is PagedIntList paged && typeof( T ) == typeof( int ) ) {
+			int[] sliced = paged.CopySlice( offset, maxSize );
+			return Unsafe.As<int[], T[]>( ref sliced );
+		}
 		int count = Math.Min( maxSize, source.Count - offset );
 		T[] chunk = new T[ count ];
 		for( int i = 0; i < count; i++ )

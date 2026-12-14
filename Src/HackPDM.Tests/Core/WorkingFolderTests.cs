@@ -34,6 +34,17 @@ public sealed class SymlinkFactAttribute : FactAttribute
 	}
 }
 
+/// <summary>A [Fact] skipped on non-Windows platforms.</summary>
+public sealed class WindowsFactAttribute : FactAttribute
+{
+	public WindowsFactAttribute()
+	{
+		if( !OperatingSystem.IsWindows() ) {
+			this.Skip = "Windows-specific file locking behavior applies only on Windows.";
+		}
+	}
+}
+
 /// <summary>A [Fact] skipped on Windows or when running as root (chmod 000 does not deny root).</summary>
 public sealed class NonRootUnixFactAttribute : FactAttribute
 {

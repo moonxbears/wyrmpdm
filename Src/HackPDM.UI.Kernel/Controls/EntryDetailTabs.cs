@@ -231,7 +231,9 @@ public sealed partial class EntryDetailTabs : TabView
 		this.RefreshTabVisibility( selectedEntry );
 
 		string? tabId = this.SelectedTabName;
-		if( string.IsNullOrWhiteSpace( tabId ) || token.IsCancellationRequested ) {
+		if( string.IsNullOrWhiteSpace( tabId )
+			|| token.IsCancellationRequested
+			|| Volatile.Read( ref this._refreshGeneration ) != generation ) {
 			return;
 		}
 		if( this._customProviders.TryGetValue( tabId, out IInspectorTabViewProvider? provider ) ) {
@@ -240,8 +242,9 @@ public sealed partial class EntryDetailTabs : TabView
 				try {
 					await provider.RefreshAsync( view, selectedEntry, token );
 				} catch( OperationCanceledException ) when( token.IsCancellationRequested ) {
-				} catch( Exception ex ) {
+				} catch( Exception ex ) when( Volatile.Read( ref this._refreshGeneration ) == generation ) {
 					HackLogger.Warn( nameof( EntryDetailTabs ), $"Custom inspector tab '{tabId}' refresh failed: {ex.Message}", ex );
+				} catch( Exception ) {
 				}
 			}
 		}

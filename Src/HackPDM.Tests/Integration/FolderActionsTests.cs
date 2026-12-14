@@ -8,7 +8,7 @@ namespace HackPDM.Tests.Integration;
 /// Directory-tree actions (commit folder, get latest with/without sub-folders, check out,
 /// undo check out, delete, restore) and single-assembly undo checkout on KitBot samples.
 /// </summary>
-[Collection( OdooCollection.Name )]
+[Collection( SharedStateCollection.Name )]
 public sealed class FolderActionsTests( ITestOutputHelper output ) : LiveVaultTests( "tree-act", "TR" ), IAsyncLifetime
 {
 	private const string TopAssembly = SwSamples.ScrewAndNutsAssembly;

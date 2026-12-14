@@ -14,14 +14,12 @@ public sealed class ServerFolderConfigTests
 	{
 		using PwaScope pwa = new( create: true );
 		OdooLookupCache previousLookups = OdooDefaults.Instance.Lookups;
-		try
-		{
+		try {
 			OdooDefaults.Instance.Lookups = OdooLookupCache.Empty;
 			Assert.Equal( PwaPaths.DefaultRoot, PwaPaths.Root );
 			Assert.Equal( PwaPaths.DefaultRoot, OdooDefaults.Instance.ServerRootName );
 
-			OdooDefaults.Instance.Lookups = new OdooLookupCache
-			{
+			OdooDefaults.Instance.Lookups = new OdooLookupCache {
 				HpDirectoryRoot = new HpDirectory { id = 5, name = "Engineering", IsRecord = true },
 			};
 
@@ -40,9 +38,7 @@ public sealed class ServerFolderConfigTests
 
 			OdooDefaults.Instance.Lookups = OdooLookupCache.Empty;
 			Assert.Equal( PwaPaths.DefaultRoot, PwaPaths.Root );
-		}
-		finally
-		{
+		} finally {
 			OdooDefaults.Instance.Lookups = previousLookups;
 		}
 	}
@@ -94,12 +90,10 @@ public sealed class ServerFolderConfigTests
 				observedRecursive = call.Args[ 6 ].GetBoolean();
 				return new { restored_dir_ids = new[] { 10, 11 } };
 			} )
-			.On( HpDirectory.ModelName, "search_read", _ => new object[]
-			{
-				new { id = 1, name = "Engineering", parent_id = false, deleted = false },
-				new { id = 10, name = "Archived", parent_id = new object[] { 1, "Engineering" }, deleted = true },
-				new { id = 11, name = "Sub", parent_id = new object[] { 10, "Engineering / Archived" }, deleted = true },
-			} )
+			.WithDirectories(
+				( 1, 0, "Engineering", false ),
+				( 10, 1, "Archived", true ),
+				( 11, 10, "Sub", true ) )
 			.Host();
 
 		Result<IReadOnlyList<int>> restored = await HpDirectory.RestoreAsync( [ 10, 10, 0 ], recursive: true );

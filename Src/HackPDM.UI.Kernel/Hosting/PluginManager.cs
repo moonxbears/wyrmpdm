@@ -73,6 +73,7 @@ internal sealed class PluginManager : IPluginManager
 	private readonly FontRegistry _fonts;
 
 	private EditionServiceProvider? _provider;
+	private Task? _shutdownTask;
 	private int _started;
 	private int _shellReady;
 	private int _shutdownStarted;
@@ -431,10 +432,23 @@ internal sealed class PluginManager : IPluginManager
 
 	public async Task ShutdownAsync( CancellationToken ct = default )
 	{
-		if( Interlocked.Exchange( ref this._shutdownStarted, 1 ) != 0 ) {
-			return;
+		Task? shutdownTask;
+		lock( this._gate ) {
+			shutdownTask = this._shutdownTask;
+			if( shutdownTask is null ) {
+				ct.ThrowIfCancellationRequested();
+				shutdownTask = Interlocked.Exchange( ref this._shutdownStarted, 1 ) != 0
+					? Task.CompletedTask
+					: this.ShutdownCoreAsync( CancellationToken.None );
+				this._shutdownTask = shutdownTask;
+			}
 		}
 
+		await shutdownTask.WaitAsync( ct ).ConfigureAwait( false );
+	}
+
+	private async Task ShutdownCoreAsync( CancellationToken ct )
+	{
 		await this.FlushPendingRollbacksAsync( ct ).ConfigureAwait( false );
 
 		IReadOnlyList<IAppLifecycleHook> hooks = this._lifecycleHooks.GetAppHooks();

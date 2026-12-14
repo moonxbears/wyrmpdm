@@ -4,7 +4,7 @@ namespace HackPDM.Tests.Integration;
 /// Multi-user concurrency and load tests: simultaneous directory/dependency browsing,
 /// concurrent checkout race serialization, and case-insensitive entry uniqueness.
 /// </summary>
-[Collection( OdooCollection.Name )]
+[Collection( SharedStateCollection.Name )]
 public sealed class ConcurrencyLoadTests
 {
 	public ConcurrencyLoadTests() => OdooTestServer.ConfigureClient();

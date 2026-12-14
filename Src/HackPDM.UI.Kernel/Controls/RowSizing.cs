@@ -146,8 +146,10 @@ public static class RowSizing
 	private const double TableMinGap = 4;
 	private const double IconVerticalPadTotal = 4.0;
 	private const double FolderIconVerticalPadTotal = 10.0;
-	private const double GroupedEntryBaseHeight = 26.0;
+	private const double GroupedEntryBaseHeight = DisplaySettings.DefaultRowHeight;
 	private const double IconBaseRatio = 29.0 / 24.0;
+	private const double GroupedIconHorizontalPad = 6.0;
+	private const double TableIconHorizontalPad = 4.0;
 	private const double ColumnChromeOverhead = 16.0;
 	private const double DefaultNonTextWidth = ColumnChromeOverhead + 12.0;
 	private const int PruneInterval = 256;
@@ -334,9 +336,7 @@ public static class RowSizing
 				continue;
 			}
 			if( column is TableViewTemplateColumn && column.SortMemberPath is null && !column.CanSort ) {
-				double rowH = table.RowHeight > 0 ? table.RowHeight : typography.ComputeRowHeight( DisplaySettings.DefaultRowHeight );
-				double iconH = ComputeIconHeight( rowH );
-				double iconColW = Math.Ceiling( Math.Round( iconH * IconBaseRatio ) + 2 + typography.EffectiveCellPadX * 2 );
+				double iconColW = ComputeTableIconColumnWidth( table, typography );
 				column.SetValue( BaseWidthProperty, iconColW / typography.ColumnScale );
 				column.SetValue( AppliedWidthProperty, iconColW );
 				column.Width = new GridLength( iconColW );
@@ -359,11 +359,23 @@ public static class RowSizing
 		return Math.Max( 12, Math.Round( containerRowHeight - IconVerticalPadTotal ) );
 	}
 
+	internal static double ComputeIconWidth( double iconHeight )
+	{
+		return Math.Ceiling( iconHeight * IconBaseRatio );
+	}
+
+	internal static double ComputeTableIconColumnWidth( TableView table, ITypographyController typography )
+	{
+		double rowH = table.RowHeight > 0 ? table.RowHeight : typography.ComputeRowHeight( DisplaySettings.DefaultRowHeight );
+		double iconH = ComputeIconHeight( rowH );
+		return Math.Ceiling( ComputeIconWidth( iconH ) + TableIconHorizontalPad + typography.EffectiveCellPadX * 2 );
+	}
+
 	internal static double ComputeGroupedIconColumnWidth( ITypographyController typography )
 	{
 		double rowH = Math.Max( DisplaySettings.MinRowHeight, typography.ComputeRowHeight( GroupedEntryBaseHeight ) );
 		double iconH = ComputeIconHeight( rowH );
-		return Math.Ceiling( Math.Round( iconH * IconBaseRatio ) + 6 );
+		return Math.Ceiling( ComputeIconWidth( iconH ) + GroupedIconHorizontalPad );
 	}
 
 	internal static void RegisterGroupedColumns( GroupedEntryColumnWidths widths )
@@ -437,7 +449,9 @@ public static class RowSizing
 				s_rows.RemoveAll( static r => !r.TryGetTarget( out _ ) );
 			}
 
-			if( element is TableView table ) {
+			if( GetScalesIcon( element ) ) {
+				element.Loaded += static ( sender, _ ) => ApplyIconScale( ( FrameworkElement )sender, Typography );
+			} else if( element is TableView table ) {
 				table.Loaded += static ( sender, _ ) => {
 					TableView tv = (TableView)sender;
 					ScaleColumns( tv );
@@ -461,6 +475,8 @@ public static class RowSizing
 				};
 			} else if( element is TreeViewItem item ) {
 				item.Loaded += static ( sender, _ ) => ApplyTreeItemVisualsIfStale( ( TreeViewItem )sender, Typography );
+			} else if( element is ListViewItem listItem ) {
+				listItem.Loaded += static ( sender, _ ) => Apply( ( FrameworkElement )sender, treesToRefresh: null );
 			} else if( element is Grid grid ) {
 				grid.Loaded += static ( sender, _ ) => {
 					if( GetScalesColumns( ( Grid )sender ) ) {
@@ -575,7 +591,7 @@ public static class RowSizing
 	{
 		double rowH = containerRowHeight ?? ResolveIconContainerRowHeight( element, typography );
 		double h = ComputeIconHeight( rowH );
-		double w = Math.Round( h * IconBaseRatio );
+		double w = ComputeIconWidth( h );
 		if( Math.Abs( element.Height - h ) > 0.05 ) {
 			element.Height = h;
 		}

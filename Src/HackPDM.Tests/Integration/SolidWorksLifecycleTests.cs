@@ -9,7 +9,7 @@ namespace HackPDM.Tests.Integration;
 /// <see cref="PdmWorkflowService"/> and <see cref="EntryListService"/>.
 /// Needs the gitignored KitBot samples (skipped when absent).
 /// </summary>
-[Collection( OdooCollection.Name )]
+[Collection( SharedStateCollection.Name )]
 public sealed class SolidWorksLifecycleTests( ITestOutputHelper output ) : LiveVaultTests( "sw-life", "SW" ), IAsyncLifetime
 {
 	private const string Assembly = SwSamples.ScrewAndNutsAssembly;

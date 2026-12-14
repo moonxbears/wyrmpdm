@@ -8,7 +8,7 @@ namespace HackPDM.Tests.Integration;
 /// without needing the UI.
 /// Requires the data from Odoo/ci/seed_smoke_data.py (root / Projects / Parts with 3 entries).
 /// </summary>
-[Collection( OdooCollection.Name )]
+[Collection( SharedStateCollection.Name )]
 public class DirectoryNavigationTests
 {
 	private static readonly string[] SeededEntries = [ "bracket.txt", "plate.txt", "readme.txt" ];

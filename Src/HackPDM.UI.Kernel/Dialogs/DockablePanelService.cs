@@ -325,6 +325,7 @@ public sealed class DockablePanelService : IDockablePanelService, IDisposable
 				win.Close();
 			} else {
 				HomeView.Current?.HideDrawerImmediate( this._spec.PanelId );
+				( this.CurrentElement as StatusDialogView )?.CloseOwnedWindows();
 			}
 		}
 
@@ -372,6 +373,7 @@ public sealed class DockablePanelService : IDockablePanelService, IDisposable
 		public void Dispose()
 		{
 			this.CancelInFlightDetach( suppressDockRestore: true );
+			( this.CurrentElement as StatusDialogView )?.CloseOwnedWindows();
 			if( this._window is { } win ) {
 				this.UnbindWindow( win, this.CurrentElement, clearContent: true, closeWindow: true );
 			}
@@ -655,6 +657,7 @@ public sealed class DockablePanelService : IDockablePanelService, IDisposable
 
 		private void OnClosed( object sender, WindowEventArgs args )
 		{
+			( this.CurrentElement as StatusDialogView )?.CloseOwnedWindows();
 			if( sender is Window win ) {
 				this.UnbindWindow( win, this.CurrentElement, clearContent: false, closeWindow: false );
 			}

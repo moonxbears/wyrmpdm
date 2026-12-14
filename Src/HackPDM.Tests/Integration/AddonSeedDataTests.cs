@@ -4,7 +4,7 @@ namespace HackPDM.Tests.Integration;
 /// Verifies against a live Odoo server that the <c>hackpdm</c> addon's expected
 /// <c>hp.settings</c> records are loaded into Odoo with the expected values.
 /// </summary>
-[Collection( OdooCollection.Name )]
+[Collection( SharedStateCollection.Name )]
 public class AddonSeedDataTests
 {
 	private const string Module = "hackpdm";

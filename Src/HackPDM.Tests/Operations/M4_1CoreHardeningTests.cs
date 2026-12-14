@@ -299,4 +299,74 @@ public sealed class M4_1CoreHardeningTests
 		Assert.Equal( "root / Projects / Archive", hit.Directory );
 		Assert.Contains( "\"deleted\",\"=\",true", Assert.Single( host.Calls, c => c.Model == HpEntry.ModelName ).DomainJson );
 	}
+
+	[Fact]
+	public async Task ExecuteCommitAsync_PreTryCancellationAndFailure_ClearsActiveCommitState()
+	{
+		await using OdooTestHost host = OdooMock.Commit( 910 ).Host();
+		string filePath = host.WriteVaultText( "pre-try-cancel.txt", "payload" );
+
+		using CancellationTokenSource cts = new();
+		DocumentParserRegistry parsers = new();
+		parsers.Add( new CancelingMetadataParser( cts ) );
+		PdmWorkflowService cancelSvc = PdmWorkflowService.Create(
+			new RecordingReporter( pausable: true ),
+			documentParsers: parsers );
+
+		PdmResult<CommitOutcomeDto> cancelRes = await cancelSvc.ExecuteCommitAsync(
+			new ExecuteCommitCommand( LocalPaths: [ filePath ] ),
+			ct: cts.Token );
+
+		Assert.False( cancelRes.IsSuccess );
+		Assert.Equal( PdmErrorCode.Cancelled, cancelRes.Error?.Code );
+		Assert.False( cancelSvc.HasActiveCommit );
+		await cancelSvc.WaitActiveCommitCleanupAsync( TimeSpan.FromSeconds( 5 ) ).Wait5s();
+
+		PdmWorkflowService failSvc = PdmWorkflowService.Create( new ThrowOnBeginReporter() );
+		PdmResult<CommitOutcomeDto> failRes = await failSvc.ExecuteCommitAsync(
+			new ExecuteCommitCommand( LocalPaths: [ filePath ] ) );
+
+		Assert.False( failRes.IsSuccess );
+		Assert.False( failSvc.HasActiveCommit );
+		await failSvc.WaitActiveCommitCleanupAsync( TimeSpan.FromSeconds( 5 ) ).Wait5s();
+	}
+
+	private sealed class CancelingMetadataParser( CancellationTokenSource cts ) : IDocumentMetadataParser
+	{
+		public string ParserId => "test.canceling-parser";
+		public int Priority => 0;
+
+		public bool CanHandle( string filePath, ReadOnlySpan<byte> headerBytes )
+			=> filePath.EndsWith( ".txt", StringComparison.OrdinalIgnoreCase );
+
+		public Task<IReadOnlyList<string>> ReadDependenciesAsync( string filePath, CancellationToken ct )
+		{
+			cts.Cancel();
+			return Task.FromResult<IReadOnlyList<string>>( [] );
+		}
+
+		public Task<IReadOnlyDictionary<string, string>> ReadPropertiesAsync( string filePath, CancellationToken ct )
+			=> Task.FromResult<IReadOnlyDictionary<string, string>>( new Dictionary<string, string>() );
+
+		public Task<byte[]?> ExtractPreviewBytesAsync( string filePath, CancellationToken ct )
+			=> Task.FromResult<byte[]?>( null );
+	}
+
+	private sealed class ThrowOnBeginReporter : IOperationReporter
+	{
+		public OperationPauseController? PauseController => null;
+		public void Log( StatusMessage status, string message ) { }
+		public void ShowWindow() { }
+		public CancellationTokenSource BeginOperation() => throw new InvalidOperationException( "begin-failed" );
+		public CancellationTokenSource BeginOperation( bool canPause ) => throw new InvalidOperationException( "begin-failed" );
+		public void Cancel() { }
+		public void SetTotal( int total ) { }
+		public void SetProcessed( int processed ) { }
+		public void Advance( int processed, int skipped = 0 ) { }
+		public void AddDownloadedBytes( long bytes ) { }
+		public void AddUploadedBytes( long bytes ) { }
+		public void RestoreProgress( int total, int processed, int skipped, long downloadedBytes ) { }
+		public void Complete() { }
+		public Task NotifyAsync( string message, string caption = "Status" ) => Task.CompletedTask;
+	}
 }

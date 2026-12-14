@@ -5,7 +5,7 @@ namespace HackPDM.Tests.Integration;
 /// HpDirectory.CreateNew used to index its result array wrongly, so creating any directory threw.
 /// Requires the data from Odoo/ci/seed_smoke_data.py (root / Projects / Parts).
 /// </summary>
-[Collection( OdooCollection.Name )]
+[Collection( SharedStateCollection.Name )]
 public class DirectoryCreationTests
 {
 	public DirectoryCreationTests() => OdooTestServer.ConfigureClient();

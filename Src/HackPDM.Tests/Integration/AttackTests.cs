@@ -6,7 +6,7 @@ namespace HackPDM.Tests.Integration;
 /// Tries to break the vault through the client's own code as two regular (non-admin) users,
 /// Alice and Bob, each with their own working folder.
 /// </summary>
-[Collection( OdooCollection.Name )]
+[Collection( SharedStateCollection.Name )]
 public sealed class AttackTests( ITestOutputHelper output ) : LiveVaultTests( "atk", "AT" ), IAsyncLifetime
 {
 	private const string Password = "hackpdm-attack-pw";
