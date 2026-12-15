@@ -53,9 +53,10 @@ public class FileManagerStateTests
 		state.MarkStale( FileManagerRefresh.Tree );
 		Assert.True( state.Stale.HasFlag( FileManagerRefresh.Tree ) );
 
-		DirectoryNode tree = new( "root", 1 );
-		state.TreeRefreshed( tree );
-		Assert.Same( tree, state.Tree );
+		FolderTreeSnapshot snapshot = FolderTreeSnapshot.FromDirectoryNode( new DirectoryNode( "root", 1 ) );
+		state.SnapshotRefreshed( snapshot );
+		Assert.Same( snapshot, state.TreeSnapshot );
+		Assert.Same( snapshot, state.SnapshotStore.GetSnapshot( includeDeleted: false ) );
 		Assert.Equal( FileManagerRefresh.None, state.Stale );
 	}
 
@@ -69,8 +70,7 @@ public class FileManagerStateTests
 		Assert.Null( state.PendingLocate );
 
 		List<string?> handled = [];
-		state.LocateRequested += ( _, file ) =>
-		{
+		state.LocateRequested += ( _, file ) => {
 			handled.Add( file );
 			return Task.CompletedTask;
 		};
@@ -82,12 +82,15 @@ public class FileManagerStateTests
 	[Fact]
 	public void Reset_ForgetsTheContext()
 	{
-		FileManagerState state = new() { Tree = new( "root", 1 ), SelectedPath = @"root\a", SelectedEntryNames = [ "x.txt" ] };
+		FolderTreeSnapshot snapshot = FolderTreeSnapshot.FromDirectoryNode( new DirectoryNode( "root", 1 ) );
+		FileManagerState state = new() { TreeSnapshot = snapshot, SelectedPath = @"root\a", SelectedEntryNames = [ "x.txt" ] };
+		state.SnapshotStore.PublishSnapshot( includeDeleted: false, snapshot );
 		state.ExpandedPaths.Add( "root" );
 		state.RememberEntries( @"root\a", false, Rows( 1 ) );
 		state.Reset();
 
-		Assert.Null( state.Tree );
+		Assert.Null( state.TreeSnapshot );
+		Assert.Null( state.SnapshotStore.GetSnapshot( includeDeleted: false ) );
 		Assert.Null( state.SelectedPath );
 		Assert.Empty( state.SelectedEntryNames );
 		Assert.Empty( state.ExpandedPaths );
@@ -176,9 +179,8 @@ public class FileManagerStateTests
 	{
 		FileManagerState state = new();
 		(IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? received = null;
-		state.LocateWithOptionsRequested += ( segments, fileName, notify ) =>
-		{
-			received = ( segments, fileName, notify );
+		state.LocateWithOptionsRequested += ( segments, fileName, notify ) => {
+			received = (segments, fileName, notify);
 			return Task.CompletedTask;
 		};
 
@@ -196,8 +198,7 @@ public class FileManagerStateTests
 		int tornCount = 0;
 		int doubleTakeCount = 0;
 
-		for( int i = 0; i < 10_000; i++ )
-		{
+		for( int i = 0; i < 10_000; i++ ) {
 			bool even = ( i & 1 ) == 0;
 			string[] segments = even ? [ "Even" ] : [ "Odd", "Sub" ];
 			Task reqTask = Task.Run( () => state.RequestLocateAsync( segments, even ? "even.txt" : "odd.txt", even ) );
@@ -209,8 +210,7 @@ public class FileManagerStateTests
 			var r2 = await take2;
 			if( r1 is not null && r2 is not null )
 				doubleTakeCount++;
-			foreach( var r in new[] { r1, r2 } )
-			{
+			foreach( var r in new[] { r1, r2 } ) {
 				if( r is null )
 					continue;
 				bool validEven = r.Value.FileName == "even.txt" && r.Value.NotifyOnFailure && r.Value.Segments.Count == 1;
@@ -242,7 +242,8 @@ public class FileManagerStateTests
 		}
 
 		ExpectAdvanceThenHold( FileManagerRefresh.Entries, () => state.RememberEntries( @"root\a", false, Rows( 1 ) ) );
-		ExpectAdvanceThenHold( FileManagerRefresh.Tree, () => state.TreeRefreshed( new DirectoryNode( "root", 1 ) ) );
+		FolderTreeSnapshot rootSnapshot = FolderTreeSnapshot.FromDirectoryNode( new DirectoryNode( "root", 1 ) );
+		ExpectAdvanceThenHold( FileManagerRefresh.Tree, () => state.SnapshotRefreshed( rootSnapshot ) );
 		ExpectAdvanceThenHold( FileManagerRefresh.All, state.Reset );
 		ExpectAdvanceThenHold( FileManagerRefresh.Entries );
 	}

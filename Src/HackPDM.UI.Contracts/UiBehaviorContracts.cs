@@ -4,15 +4,14 @@ using System.ComponentModel;
 using System.Threading;
 using System.Threading.Tasks;
 
+using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.Presentation.Configuration;
 using HackPDM.Presentation.Contracts;
+using HackPDM.Presentation.FileManager;
 
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-
-using TreeView = Microsoft.UI.Xaml.Controls.TreeView;
 
 namespace HackPDM.UI.Contracts;
 
@@ -53,19 +52,18 @@ public interface IScrollBehavior
 /// <summary>Read-only contract describing a bound folder tree node for multi-registered tree adorners.</summary>
 public interface IFolderTreeNodeInfo : INotifyPropertyChanged
 {
-	TreeView? ParentTree { get; }
-	TreeViewNode? Node { get; }
+	FolderNodeId NodeId { get; }
 	string? Name { get; }
 	string? FullPath { get; }
 	int? DirectoryId { get; }
+	FolderOriginKind Origin { get; }
 	int Depth { get; }
 	int SiblingIndex { get; }
-	bool IsLastSibling { get; }
-	bool[] AncestorContinuations { get; }
+	bool IsLastVisibleSibling { get; }
 	int BranchRevision { get; }
-	bool HasSubfolders { get; }
+	bool HasChildren { get; }
 	bool IsExpanded { get; }
-	bool IsSelectedInTree { get; }
+	bool IsSelected { get; }
 	int SubfolderCount { get; }
 }
 
@@ -85,17 +83,97 @@ public interface IFolderTreeNodeAdorner
 		return null;
 	}
 
-	void OnSelectionChanged( TreeView tree, TreeViewNode? selectedNode )
+	bool TryUpdateLeadingElement( UIElement element, IFolderTreeNodeInfo nodeInfo )
+	{
+		return false;
+	}
+
+	bool TryUpdateTrailingElement( UIElement element, IFolderTreeNodeInfo nodeInfo )
+	{
+		return false;
+	}
+
+	void AttachTree( UIElement treeHost )
 	{
 	}
 
-	void OnBranchStructureChanged( TreeView tree, TreeViewNode? selectedNode )
+	void DetachTree( UIElement treeHost )
 	{
 	}
 
-	void OnThemeOrLayoutChanged( TreeView tree, TreeViewNode? selectedNode, bool refreshBrushes = true )
+	void OnSelectionChanged( UIElement treeHost, FolderNodeId selectedNode )
 	{
 	}
+
+	void OnBranchStructureChanged( UIElement treeHost, FolderNodeId selectedNode )
+	{
+	}
+
+	void OnThemeOrLayoutChanged( UIElement treeHost, FolderNodeId selectedNode, bool refreshBrushes = true )
+	{
+	}
+}
+
+/// <summary>Immutable viewport geometry and topology snapshot passed to <see cref="IFolderTreeViewportAdorner"/>.</summary>
+public readonly record struct FolderTreeViewportFrame(
+	double ViewportWidth,
+	double ViewportHeight,
+	double RowHeight,
+	double IndentWidth,
+	double ChevronCenterX,
+	double HorizontalOffsetPx,
+	double FracOffsetY,
+	int FirstVisibleRow,
+	int VisibleSlotCount,
+	double RasterizationScale,
+	ITreeViewportTopology Topology );
+
+/// <summary>Viewport-level folder tree adorner rendering across visible rows in a single overlay layer.</summary>
+public interface IFolderTreeViewportAdorner
+{
+	string AdornerId { get; }
+	int Priority { get; }
+	UIElement CreateOverlayLayer();
+	void RenderViewport( UIElement overlayLayer, in FolderTreeViewportFrame frame );
+	void OnThemeChanged( UIElement overlayLayer );
+}
+
+/// <summary>Automation and test target exposing folder tree selection, expansion, and row counts.</summary>
+public interface IFolderTreeAutomationTarget
+{
+	int TotalNodeCount { get; }
+	int VisibleRowCount { get; }
+	string? SelectedNodeName { get; }
+	string? SelectedNodePath { get; }
+	bool TrySelectByNameOrPath( string nameOrPath, out string? resolved );
+	bool TrySetExpandedByNameOrPath( string nameOrPath, bool expanded, out string? resolved );
+	void ExpandAll();
+	void CollapseAll();
+}
+
+/// <summary>Automation and test target representing a single materialized folder tree row.</summary>
+public interface IFolderTreeRowAutomationTarget
+{
+	string FolderName { get; }
+	string FullPath { get; }
+	bool IsExpanded { get; }
+	bool HasChildren { get; }
+	void InvokeSelect();
+	void SetExpanded( bool expanded );
+}
+
+/// <summary>Logical pixel-offset scroll target supporting programmatic scrolling and touchpad session tracking.</summary>
+public interface ILogicalScrollTarget
+{
+	double VerticalOffsetPx { get; }
+	double HorizontalOffsetPx { get; }
+	double ScrollableHeightPx { get; }
+	double ScrollableWidthPx { get; }
+	double ViewportHeightPx { get; }
+	double RowHeightPx { get; }
+	void ScrollToPx( double horizontalOffsetPx, double verticalOffsetPx );
+	bool IsTouchpadSessionActive { get; }
+	event Action? ScrollInterrupted;
 }
 
 /// <summary>Immutable snapshot describing the currently rendered entry preview.</summary>

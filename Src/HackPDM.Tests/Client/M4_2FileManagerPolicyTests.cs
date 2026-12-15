@@ -96,33 +96,59 @@ public sealed class M4_2FileManagerPolicyTests
 		HashSet<DirectoryNode> expanded = [ root ];
 		Assert.Same( collapsedMid, FolderBadgeRules.ResolveVisibleNode(
 			root, [ "Mid", "Sub" ], expanded.Contains, n => n.Children, n => n.Name ) );
+
+		FolderTreeSnapshot badgeSnapshot = FolderTreeSnapshot.FromDirectoryNode( root );
+		FolderTreeProjection badgeProjection = new( badgeSnapshot, FolderExpansionIntent.CreateDefault( baseExpandDepth: 1 ) );
+		FolderBadgeStore badgeStore = new();
+		Assert.True( badgeStore.RecordChange( @"Root\Mid\Sub", LocalChangeKind.Created, badgeProjection, nowTickMs: 1_000 ) );
+		Assert.True( badgeStore.TryGetEntry( @"Root\Mid", out FolderBadgeEntry entry ) );
+		Assert.Equal( "( + ) created", entry.DisplayText );
+		Assert.Equal( 1, badgeStore.Count );
 	}
 
 	[Fact]
-	public void DirectoryTreePlan_ComputesContinuationsFilterAndNearestAncestor()
+	public void FolderTreeSnapshotProjection_ComputesOriginsLastSiblingFilterAndNearestAncestor()
 	{
 		DirectoryNode root = TestKit.Dir( "Root", 1, existsLocally: true,
 			TestKit.Dir( "Alpha", 2, existsLocally: true, TestKit.Dir( "Bracket", 4, existsLocally: true ) ),
 			TestKit.Dir( "Beta", 3, existsLocally: false ) );
 
-		var plan = TreeRules.BuildPlan( root, new HashSet<string>( StringComparer.OrdinalIgnoreCase ) { "Root", @"Root\Alpha" } );
-		Assert.Equal( FolderOriginKind.Synced, plan.Origin );
-		Assert.Equal( 2, plan.Children.Count );
-		Assert.False( plan.Children[ 0 ].IsLastSibling );
-		Assert.True( plan.Children[ 1 ].IsLastSibling );
-		Assert.Equal( FolderOriginKind.RemoteOnly, plan.Children[ 1 ].Origin );
-		Assert.Equal( [ true ], plan.Children[ 0 ].Children[ 0 ].AncestorContinuations );
+		FolderTreeSnapshot snapshot = FolderTreeSnapshot.FromDirectoryNode( root );
+		FolderExpansionIntent intent = new(
+			baseExpandDepth: 1,
+			new HashSet<string>( StringComparer.OrdinalIgnoreCase ) { "Root", @"Root\Alpha" },
+			new HashSet<string>( StringComparer.OrdinalIgnoreCase ) );
+		FolderTreeProjection projection = new( snapshot, intent );
 
-		var (filtered, shownCount, totalCount) = TreeRules.FilterAndBuildPlan( root, "Brack" );
-		Assert.NotNull( filtered );
-		Assert.Equal( 4, totalCount );
-		Assert.Equal( 3, shownCount );
-		Assert.Equal( @"Root\Alpha", TreeRules.FindNearestAncestorPath( @"Root\Alpha\MissingChild", plan ) );
+		Assert.Equal( 4, projection.VisibleCount );
+		FolderRowSnapshot rootRow = projection.GetSlot( 0 );
+		FolderRowSnapshot alphaRow = projection.GetSlot( 1 );
+		FolderRowSnapshot bracketRow = projection.GetSlot( 2 );
+		FolderRowSnapshot betaRow = projection.GetSlot( 3 );
+
+		Assert.Equal( FolderOriginKind.Synced, rootRow.Origin );
+		Assert.False( alphaRow.IsLastSibling );
+		Assert.Equal( FolderOriginKind.Synced, alphaRow.Origin );
+		Assert.True( bracketRow.IsLastSibling );
+		Assert.True( projection.TryResolveAncestorAtDepth( bracketRow.NodeId, 1, out FolderNodeId alphaAncestor ) );
+		Assert.Equal( alphaRow.NodeId, alphaAncestor );
+		Assert.False( projection.IsLastSibling( alphaAncestor ) );
+		Assert.True( betaRow.IsLastSibling );
+		Assert.Equal( FolderOriginKind.RemoteOnly, betaRow.Origin );
+
+		Assert.True( projection.TryApplyFilter( "Brack", folderFilters: null, CancellationToken.None ) );
+		Assert.Equal( 4, projection.TotalCount );
+		Assert.Equal( 3, projection.ShownCount );
+		Assert.Equal( 3, projection.VisibleCount );
+
+		int nearestIdx = snapshot.FindNearestAncestor( @"Root\Alpha\MissingChild" );
+		Assert.True( nearestIdx >= 0 );
+		Assert.Equal( @"Root\Alpha", snapshot.MaterializeFullPath( nearestIdx ) );
 
 		using CancellationTokenSource canceled = new();
 		canceled.Cancel();
-		Assert.Null( TreeRules.TryBuildPlan( root, token: canceled.Token ) );
-		Assert.Null( TreeRules.TryFilterAndBuildPlan( root, "Brack", token: canceled.Token ).Plan );
+		Assert.False( projection.TryApplyFilter( "Brack", folderFilters: null, canceled.Token ) );
+		Assert.False( projection.TryUpdateSnapshot( snapshot, canceled.Token ) );
 	}
 
 	[Fact]
@@ -134,19 +160,22 @@ public sealed class M4_2FileManagerPolicyTests
 		WatcherRules.MergeQueuedChange( queue, new LocalFileChange( filePath, LocalChangeKind.Deleted, false ) );
 		Assert.Empty( queue );
 
-		var index = WatcherRules.BuildNameIndex( [ new EntryRow { Name = "Part.sldprt" } ] );
+		Dictionary<string, int> index = WatcherRules.BuildNameIndex( [ new EntryRow { Name = "Part.sldprt" } ] );
 		Assert.Equal( OperatingSystem.IsWindows(), index.ContainsKey( "part.sldprt" ) );
 		Assert.True( index.ContainsKey( "Part.sldprt" ) );
 
 		using PwaScope pwa = new( create: false );
 		DirectoryNode root = TestKit.Dir( "root", 1, existsLocally: true, TestKit.Dir( "Sub", 0, existsLocally: true ) );
-		var batch = WatcherRules.ClassifyChanges(
+		FolderTreeSnapshot snapshot = FolderTreeSnapshot.FromDirectoryNode( root );
+		ClassifiedWatcherBatch batch = WatcherRules.ClassifyChanges(
 			[ new LocalFileChange( Path.Combine( pwa.Absolute, "Sub" ), LocalChangeKind.Deleted, IsDirectory: false ) ],
-			listed: @"root\Sub", activeFolder: @"root\Sub", treeSnapshot: root, treeLock: new Lock(),
-			entriesLoading: false, directoryExists: _ => false );
+			listed: @"root\Sub", activeFolder: @"root\Sub", treeSnapshot: snapshot,
+			entriesLoading: false, out FolderTreeSnapshot? updatedSnapshot, directoryExists: _ => false );
 		Assert.True( batch.TreeChanged );
 		Assert.True( batch.ReloadCurrentEntries );
 		Assert.Equal( "root", batch.FallbackSelectedPath );
+		Assert.NotNull( updatedSnapshot );
+		Assert.False( updatedSnapshot!.TryFindBySegments( [ "Sub" ], out _ ) );
 	}
 
 	[Fact]

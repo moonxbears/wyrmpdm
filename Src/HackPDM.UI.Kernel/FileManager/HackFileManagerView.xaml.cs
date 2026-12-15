@@ -30,7 +30,6 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 
 using TableView = WinUI.TableView.TableView;
-using TreeView = Microsoft.UI.Xaml.Controls.TreeView;
 
 namespace HackPDM.FileManager;
 
@@ -131,14 +130,14 @@ public sealed partial class HackFileManagerView : Page
 	public HackFileManagerViewModel ViewModel { get; }
 
 	/// <summary>Folders from the root to the selected one, shown in the breadcrumb bar.</summary>
-	public RangeObservableCollection<TreeData> BreadcrumbPath { get; } = [];
+	public RangeObservableCollection<FolderBreadcrumbDisplayItem> BreadcrumbPath { get; } = [];
 
 	internal bool IsLeft => this._left;
 
 	internal bool IsWindowPinned =>
 		WindowHelper.MainWindow?.AppWindow.Presenter is OverlappedPresenter { IsAlwaysOnTop: true };
 
-	private TreeView OdooDirectoryTree => this.FoldersPaneCard.Tree;
+	private FolderTreeViewport OdooDirectoryTree => this.FoldersPaneCard.Tree;
 
 	protected override void OnNavigatedTo( NavigationEventArgs e )
 	{
@@ -188,7 +187,7 @@ public sealed partial class HackFileManagerView : Page
 
 	internal string? ResolveCurrentFolderPath( bool absolute )
 	{
-		string? treePath = this.ViewModel.LastSelectedNodePath ?? this.LastSelectedNode?.LinkedData.FullPath;
+		string? treePath = this.ViewModel.LastSelectedNodePath ?? this.GetSelectedFolderPath();
 		IEnumerable<string?> breadcrumbNames = this.BreadcrumbPath.Select( static item => item.Name );
 		return absolute
 			? PathCopyRules.ResolveFolderAbsolutePath( treePath, breadcrumbNames, vaultRoot: this.ViewModel.ResolveVaultRoot() )
@@ -578,20 +577,10 @@ public sealed partial class HackFileManagerView : Page
 		this.OdooDirectoryTree.SelectionChanged += this.HandleTreeSelectionChanged;
 		this._pageScope.Add( () => this.OdooDirectoryTree.SelectionChanged -= this.HandleTreeSelectionChanged );
 
-		Microsoft.UI.Xaml.Input.RightTappedEventHandler treeRightTap = ( _, e ) => this.HandleTreeRightTapped( e );
-		this.OdooDirectoryTree.RightTapped += treeRightTap;
-		this._pageScope.Add( () => this.OdooDirectoryTree.RightTapped -= treeRightTap );
-
-		RoutedEventHandler treeLostFocus = ( _, _ ) => this.HandleTreeLostFocus();
-		this.OdooDirectoryTree.LostFocus += treeLostFocus;
-		this._pageScope.Add( () => this.OdooDirectoryTree.LostFocus -= treeLostFocus );
-
 		this.FoldersPaneCard.NodeExpansionChanged += this.OnTreeNodeExpansionChanged;
 		this._pageScope.Add( () => this.FoldersPaneCard.NodeExpansionChanged -= this.OnTreeNodeExpansionChanged );
 		this.FoldersPaneCard.AllExpandedChanged += this.RecordExpandedState;
 		this._pageScope.Add( () => this.FoldersPaneCard.AllExpandedChanged -= this.RecordExpandedState );
-		this.FoldersPaneCard.ItemLoaded += this.OnTreeViewItemLoaded;
-		this._pageScope.Add( () => this.FoldersPaneCard.ItemLoaded -= this.OnTreeViewItemLoaded );
 
 		this.OdooDirectoryBreadcrumb.ItemClicked += this.OdooDirectoryBreadcrumb_ItemClicked;
 		this._pageScope.Add( () => this.OdooDirectoryBreadcrumb.ItemClicked -= this.OdooDirectoryBreadcrumb_ItemClicked );
@@ -1299,7 +1288,7 @@ public sealed partial class HackFileManagerView : Page
 
 	#region Accessors used by smoke tests
 
-	public TreeView GetOdooDirectoryTree() => this.OdooDirectoryTree;
+	public FolderTreeViewport GetOdooDirectoryTree() => this.OdooDirectoryTree;
 	public TableView GetOdooEntryList() => this.OdooEntryList;
 
 	internal void SelectEntriesForTest( params EntryRow[] rows )

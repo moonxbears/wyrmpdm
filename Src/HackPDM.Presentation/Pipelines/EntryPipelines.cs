@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.Presentation.Contracts;
+using HackPDM.Presentation.FileManager;
 
 namespace HackPDM.Presentation.Pipelines;
 
@@ -371,12 +372,31 @@ public sealed class EntryFilterPipeline : IEntryFilterPipeline
 	}
 }
 
+/// <summary>Zero-allocation folder metadata view passed to <see cref="IFolderFilter"/> implementations.</summary>
+public readonly record struct FolderFilterNode(
+	string Name,
+	int DirectoryId,
+	FolderOriginKind Origin,
+	bool IsDeleted,
+	bool ExistsLocally,
+	bool HasChildren );
+
 /// <summary>Ordered predicate filtering folder tree nodes.</summary>
 public interface IFolderFilter
 {
 	string FilterId { get; }
 	int Priority { get; }
 	bool ShouldInclude( DirectoryNode node, string? query );
+
+	bool ShouldInclude( in FolderFilterNode node, string? query )
+	{
+		DirectoryNode legacy = new( node.Name, node.DirectoryId )
+		{
+			ExistsLocally = node.ExistsLocally,
+			IsDeleted = node.IsDeleted,
+		};
+		return this.ShouldInclude( legacy, query );
+	}
 }
 
 /// <summary>Mutable priority-ordered pipeline of folder filters.</summary>
@@ -388,6 +408,7 @@ public interface IFolderFilterPipeline
 	bool Remove( string filterId );
 	IReadOnlyList<IFolderFilter> GetFilters();
 	bool ShouldInclude( DirectoryNode node, string? query );
+	bool ShouldInclude( in FolderFilterNode node, string? query );
 }
 
 /// <summary>Default owner-scoped <see cref="IFolderFilterPipeline"/> implementation.</summary>
@@ -456,6 +477,20 @@ public sealed class FolderFilterPipeline : IFolderFilterPipeline
 		for( int i = 0; i < filters.Count; i++ ) {
 			if( !filters[ i ].ShouldInclude( node, query ) )
 				return false;
+		}
+		return true;
+	}
+
+	public bool ShouldInclude( in FolderFilterNode node, string? query )
+	{
+		IReadOnlyList<IFolderFilter> filters = this._ledger.GetOrdered();
+		if( filters.Count == 0 ) {
+			return true;
+		}
+		for( int i = 0; i < filters.Count; i++ ) {
+			if( !filters[ i ].ShouldInclude( in node, query ) ) {
+				return false;
+			}
 		}
 		return true;
 	}

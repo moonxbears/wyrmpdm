@@ -97,6 +97,8 @@ internal static class FileManagerKernelDefaults
 	// Command IDs — Folder tree
 	public const string CmdTreeExpandAll = "kernel.cmd.tree.expandAll";
 	public const string CmdTreeCollapseAll = "kernel.cmd.tree.collapseAll";
+	public const string CmdTreeExpandSubtree = "kernel.cmd.tree.expandSubtree";
+	public const string CmdTreeCollapseSubtree = "kernel.cmd.tree.collapseSubtree";
 	public const string CmdTreeClearFilter = "kernel.cmd.tree.clearFilter";
 	public const string CmdFolderDownloadAll = "kernel.cmd.folder.downloadLatestAll";
 	public const string CmdFolderDownloadTop = "kernel.cmd.folder.downloadLatestTop";
@@ -222,8 +224,7 @@ internal static class FileManagerKernelDefaults
 		ScrollBehaviorHost.Configure( () => services.GetOptional<IScrollBehavior>() );
 		RowSizing.Configure(
 			() => services.GetOptional<ITypographyController>(),
-			() => services.GetOptional<IUiConfigStore>(),
-			() => services.GetAll<IFolderTreeNodeAdorner>() );
+			() => services.GetOptional<IUiConfigStore>() );
 	}
 
 	/// <summary>Registers <see cref="HackFileManagerView"/> page activation and custom File Manager header/group-bar component factories.</summary>
@@ -561,6 +562,24 @@ internal static class FileManagerKernelDefaults
 			p => runtime.ResolveController( p )?.IsViewActive == true,
 			( p, _ ) => {
 				runtime.ResolveController( p )?.CollapseAllTree();
+				return Task.CompletedTask;
+			} ) );
+
+		commands.Add( new CommandDescriptor(
+			CmdTreeExpandSubtree,
+			"Expand Subtree",
+			p => runtime.ResolveController( p )?.CanExpandOrCollapseSelectedSubtree() == true,
+			( p, _ ) => {
+				runtime.ResolveController( p )?.ExpandSelectedSubtree();
+				return Task.CompletedTask;
+			} ) );
+
+		commands.Add( new CommandDescriptor(
+			CmdTreeCollapseSubtree,
+			"Collapse Subtree",
+			p => runtime.ResolveController( p )?.CanExpandOrCollapseSelectedSubtree() == true,
+			( p, _ ) => {
+				runtime.ResolveController( p )?.CollapseSelectedSubtree();
 				return Task.CompletedTask;
 			} ) );
 
@@ -1177,6 +1196,20 @@ internal static class FileManagerKernelDefaults
 			Label: "Open Directory",
 			Anchor: SlotAnchor.InGroup( "shell", 10 ),
 			CommandId: CmdFolderOpenDirectory ) );
+
+		slots.Add( UiSlotKeys.FileManagerFolderTreeContextMenu, new MenuContribution<FolderSelectionContext>(
+			ContributionId: "kernel.folder.expandSubtree",
+			Kind: MenuItemKind.Action,
+			Label: "Expand Subtree",
+			Anchor: SlotAnchor.InGroup( "tree", 10 ),
+			CommandId: CmdTreeExpandSubtree ) );
+
+		slots.Add( UiSlotKeys.FileManagerFolderTreeContextMenu, new MenuContribution<FolderSelectionContext>(
+			ContributionId: "kernel.folder.collapseSubtree",
+			Kind: MenuItemKind.Action,
+			Label: "Collapse Subtree",
+			Anchor: SlotAnchor.InGroup( "tree", 20 ),
+			CommandId: CmdTreeCollapseSubtree ) );
 	}
 
 	// ------------------------------------------------------------------ slots: file entry right-click context menu (Shot 3)

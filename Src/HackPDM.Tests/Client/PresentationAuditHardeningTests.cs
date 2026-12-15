@@ -54,7 +54,8 @@ public sealed class PresentationAuditHardeningTests
 	public async Task FileManagerState_ConcurrentStaleResetTreeAndWatcher_PreservesConsistency()
 	{
 		FileManagerState state = new();
-		DirectoryNode root = TestKit.Dir( "root", 1, existsLocally: true, TestKit.Dir( "Sub", 2, existsLocally: true ) );
+		FolderTreeSnapshot snapshot = FolderTreeSnapshot.FromDirectoryNode(
+			TestKit.Dir( "root", 1, existsLocally: true, TestKit.Dir( "Sub", 2, existsLocally: true ) ) );
 		EntryListResult sampleEntries = new( [ new EntryRow { Name = "part.sldprt" } ], 1, 0, 1 );
 		IReadOnlyList<LocalFileChange> watcherChanges =
 		[
@@ -84,7 +85,7 @@ public sealed class PresentationAuditHardeningTests
 		Task[] workers =
 		[
 			RunWorker( () => {
-				state.TreeRefreshed( root );
+				state.SnapshotRefreshed( snapshot );
 				state.SelectedPath = @"root\Sub";
 				_ = state.AddExpandedPath( @"root\Sub" );
 				_ = state.SnapshotExpandedPaths();

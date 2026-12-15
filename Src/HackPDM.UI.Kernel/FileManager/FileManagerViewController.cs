@@ -4,12 +4,13 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using HackPDM.Controls;
+using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.Presentation.Configuration;
+using HackPDM.Presentation.FileManager;
 using HackPDM.Presentation.State;
 using HackPDM.UI.Contracts;
 
-using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 
 namespace HackPDM.FileManager;
@@ -235,6 +236,21 @@ internal sealed class FileManagerViewController : IFileManagerViewController
 		this.ActiveView?.CollapseAllTreeFolders();
 	}
 
+	internal bool CanExpandOrCollapseSelectedSubtree()
+	{
+		return this.ActiveView?.CanExpandOrCollapseSelectedSubtree == true;
+	}
+
+	internal void ExpandSelectedSubtree()
+	{
+		this.ActiveView?.ExpandSelectedTreeSubtree();
+	}
+
+	internal void CollapseSelectedSubtree()
+	{
+		this.ActiveView?.CollapseSelectedTreeSubtree();
+	}
+
 	internal void ExpandAllGroups()
 	{
 		this.ActiveView?.SetAllGroupsExpanded( true );
@@ -259,14 +275,14 @@ internal sealed class FileManagerViewController : IFileManagerViewController
 		}
 	}
 
-	internal IReadOnlyList<TreeViewNode> GetSubfolderNodes()
+	internal IReadOnlyList<FolderRowSnapshot> GetSubfolderRows()
 	{
-		return this.ActiveView?.GetSubfolderNodes() ?? [];
+		return this.ActiveView?.GetSubfolderRows() ?? [];
 	}
 
-	internal void JumpToSubfolder( TreeViewNode node )
+	internal void JumpToSubfolder( FolderNodeId nodeId )
 	{
-		this.ActiveView?.JumpToSubfolderNode( node );
+		this.ActiveView?.JumpToSubfolderNode( nodeId );
 	}
 
 	internal event Action? ChromeStateChanged;
@@ -287,9 +303,18 @@ internal sealed class FileManagerViewController : IFileManagerViewController
 		this.CopyFeedbackTriggered?.Invoke();
 	}
 
-	internal TreeData? GetCurrentFolderData()
+	internal FolderRowSnapshot? GetCurrentFolderSnapshot()
 	{
-		return this.ActiveView?.LastSelectedNode?.LinkedData;
+		return this.ActiveView?.GetSelectedFolderSnapshot();
+	}
+
+	internal static string FormatOriginLabel( FolderOriginKind origin )
+	{
+		return origin switch {
+			FolderOriginKind.LocalOnly => "Local only",
+			FolderOriginKind.RemoteOnly => "Server only",
+			_ => "Synced",
+		};
 	}
 
 	internal string? ResolveCurrentFolderPath( bool absolute )

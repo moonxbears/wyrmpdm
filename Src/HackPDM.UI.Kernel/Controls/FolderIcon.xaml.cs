@@ -21,6 +21,13 @@ public sealed partial class FolderIcon : UserControl
 	private static readonly FolderPalette s_fallbackLocalPalette = CreateFallbackPalette( 0xFF_28BD60, 0xFF_8EF2B2, 0xFF_198A44, 0xFF_3CD474, 0xFF_0D5729 );
 	private static readonly FolderPalette s_fallbackRemotePalette = CreateFallbackPalette( 0xFF_2998E6, 0xFF_8AD8FF, 0xFF_186CA8, 0xFF_47B3FA, 0xFF_0C436E );
 
+	private static long s_cachedGen = -1;
+	private static bool s_cachedIsDark;
+	private static FolderPalette? s_cachedRoot;
+	private static FolderPalette? s_cachedSynced;
+	private static FolderPalette? s_cachedLocal;
+	private static FolderPalette? s_cachedRemote;
+
 	public static readonly DependencyProperty OriginProperty = DependencyProperty.Register(
 		nameof( Origin ), typeof( FolderOriginKind ), typeof( FolderIcon ),
 		new PropertyMetadata( FolderOriginKind.Synced, static ( d, _ ) => ( (FolderIcon)d ).ApplyVisualState() ) );
@@ -134,9 +141,35 @@ public sealed partial class FolderIcon : UserControl
 		return KernelThemeBrushes.IsDarkActive( this );
 	}
 
-	private FolderPalette ActivePalette( bool isDark )
+	private FolderPalette ActivePalette( bool isDark, long cacheGen )
 	{
+		if( cacheGen == 0 && !this.IsLoaded ) {
+			return this.BuildPalette( this.IsRoot, this.Origin, isDark );
+		}
+
+		if( s_cachedGen != cacheGen || s_cachedIsDark != isDark ) {
+			s_cachedGen = cacheGen;
+			s_cachedIsDark = isDark;
+			s_cachedRoot = null;
+			s_cachedSynced = null;
+			s_cachedLocal = null;
+			s_cachedRemote = null;
+		}
+
 		if( this.IsRoot ) {
+			return s_cachedRoot ??= this.BuildPalette( isRoot: true, this.Origin, isDark );
+		}
+
+		return this.Origin switch {
+			FolderOriginKind.RemoteOnly => s_cachedRemote ??= this.BuildPalette( isRoot: false, FolderOriginKind.RemoteOnly, isDark ),
+			FolderOriginKind.LocalOnly => s_cachedLocal ??= this.BuildPalette( isRoot: false, FolderOriginKind.LocalOnly, isDark ),
+			_ => s_cachedSynced ??= this.BuildPalette( isRoot: false, FolderOriginKind.Synced, isDark ),
+		};
+	}
+
+	private FolderPalette BuildPalette( bool isRoot, FolderOriginKind origin, bool isDark )
+	{
+		if( isRoot ) {
 			return this.ResolvePalette(
 				"HackFolderOriginRootBrush",
 				"HackFolderRootHighlightBrush",
@@ -147,7 +180,7 @@ public sealed partial class FolderIcon : UserControl
 				isDark );
 		}
 
-		return this.Origin switch {
+		return origin switch {
 			FolderOriginKind.RemoteOnly => this.ResolvePalette(
 				"HackFolderOriginRemoteBrush",
 				"HackFolderRemoteHighlightBrush",
@@ -202,48 +235,41 @@ public sealed partial class FolderIcon : UserControl
 
 	private void ApplyIsOpen( bool open )
 	{
-		if( !this.IsLoaded ) {
-			return;
-		}
 		this.ClosedGroup.Visibility = ( !open ).ToVisibility();
+		this.OpenGroup.Visibility = open.ToVisibility();
 		if( open ) {
-			this.ApplyOpenPalette( this.ActivePalette( this.ResolveIsDark() ) );
+			long cacheGen = ThemeBrushCache.ActiveInstance?.Generation ?? 0;
+			this.ApplyOpenPalette( this.ActivePalette( this.ResolveIsDark(), cacheGen ) );
 		}
-	}
-
-	private void OpenGroup_Loaded( object sender, RoutedEventArgs e )
-	{
-		this.ApplyOpenPalette( this.ActivePalette( this.ResolveIsDark() ) );
 	}
 
 	private void ApplyOpenPalette( FolderPalette palette )
 	{
-		if( this.OpenFolderBack is not null ) {
-			this.OpenFolderBack.Fill = palette.OpenBack;
-			this.OpenFolderBack.Stroke = palette.Stroke;
-		}
-		if( this.OpenFolderFront is not null ) {
-			this.OpenFolderFront.Fill = palette.OpenFront;
-			this.OpenFolderFront.Stroke = palette.Stroke;
-		}
+		this.OpenFolderBack.Fill = palette.OpenBack;
+		this.OpenFolderBack.Stroke = palette.Stroke;
+		this.OpenFolderFront.Fill = palette.OpenFront;
+		this.OpenFolderFront.Stroke = palette.Stroke;
 	}
 
 	private void ApplyVisualState()
 	{
-		if( !this.IsLoaded ) {
-			return;
-		}
 		FolderOriginKind origin = this.Origin;
 		bool isRoot = this.IsRoot;
 		bool isDark = this.ResolveIsDark();
 		long cacheGen = ThemeBrushCache.ActiveInstance?.Generation ?? 0;
-		if( this._appliedState == (origin, isRoot, isDark, cacheGen) ) {
+		bool canCacheState = cacheGen > 0 || this.IsLoaded;
+		if( canCacheState && this._appliedState == (origin, isRoot, isDark, cacheGen) ) {
 			return;
 		}
-		this._appliedState = (origin, isRoot, isDark, cacheGen);
+		if( canCacheState ) {
+			this._appliedState = (origin, isRoot, isDark, cacheGen);
+		}
 
 		bool isLocal = origin == FolderOriginKind.LocalOnly;
 		bool isRemote = origin == FolderOriginKind.RemoteOnly;
+		this.RootAccent.Visibility = isRoot.ToVisibility();
+		this.LocalBadge.Visibility = isLocal.ToVisibility();
+		this.RemoteBadge.Visibility = isRemote.ToVisibility();
 		if( this.IsLocalOrigin != isLocal ) {
 			this.IsLocalOrigin = isLocal;
 		}
@@ -251,7 +277,7 @@ public sealed partial class FolderIcon : UserControl
 			this.IsRemoteOrigin = isRemote;
 		}
 
-		FolderPalette palette = this.ActivePalette( isDark );
+		FolderPalette palette = this.ActivePalette( isDark, cacheGen );
 		this.ClosedFolderBody.Fill = palette.Closed;
 		this.ClosedFolderBody.Stroke = palette.Stroke;
 		this.ClosedFolderHighlight.Fill = palette.Highlight;

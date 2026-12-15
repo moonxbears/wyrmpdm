@@ -5,10 +5,12 @@ using System.Threading.Tasks;
 
 using HackPDM.Controls;
 using HackPDM.Core.Configuration;
+using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
 using HackPDM.Infrastructure;
 using HackPDM.Presentation.Commands;
 using HackPDM.Presentation.Contracts;
+using HackPDM.Presentation.FileManager;
 using HackPDM.Presentation.Pipelines;
 using HackPDM.UI.Contracts;
 using HackPDM.UI.Kernel.Hosting;
@@ -151,9 +153,9 @@ internal sealed class OriginPillComponentFactory : IComponentFactory<FileManager
 
 		void SyncState()
 		{
-			if( controller?.GetCurrentFolderData() is { } data ) {
-				label.Text = data.OriginLabel;
-				if( controller.ResolveOriginBrush( data.Origin ) is { } dotBrush ) {
+			if( controller?.GetCurrentFolderSnapshot() is { } snapshot ) {
+				label.Text = FileManagerViewController.FormatOriginLabel( snapshot.Origin );
+				if( controller.ResolveOriginBrush( snapshot.Origin ) is { } dotBrush ) {
 					dot.Fill = dotBrush;
 				}
 				pill.Visibility = Visibility.Visible;
@@ -221,7 +223,7 @@ internal sealed class CopyPathComponentFactory : IComponentFactory<FileManagerTo
 		int feedbackVersion = 0;
 		void SyncEnabled()
 		{
-			button.IsEnabled = controller?.GetCurrentFolderData() is not null;
+			button.IsEnabled = controller?.GetCurrentFolderSnapshot() is not null;
 		}
 
 		async void ShowCopiedFeedback()
@@ -321,7 +323,7 @@ internal sealed class SubfoldersComponentFactory : IComponentFactory<FileManager
 
 		void SyncState()
 		{
-			int childCount = controller?.ActiveView?.SubfolderCount ?? controller?.GetSubfolderNodes().Count ?? 0;
+			int childCount = controller?.ActiveView?.SubfolderCount ?? controller?.GetSubfolderRows().Count ?? 0;
 			button.Visibility = ( childCount > 0 ).ToVisibility();
 			if( childCount > 0 ) {
 				label.Text = $"{childCount} subfolder{( childCount == 1 ? string.Empty : "s" )}";
@@ -352,7 +354,7 @@ internal sealed class SubfoldersComponentFactory : IComponentFactory<FileManager
 				if( controller is null ) {
 					return;
 				}
-				IReadOnlyList<TreeViewNode> children = controller.GetSubfolderNodes();
+				IReadOnlyList<FolderRowSnapshot> children = controller.GetSubfolderRows();
 				if( children.Count == 0 ) {
 					return;
 				}
@@ -360,21 +362,21 @@ internal sealed class SubfoldersComponentFactory : IComponentFactory<FileManager
 				bool hasSlotItems = flyout.Items.Count > 0;
 				int insertAt = 0;
 				for( int i = 0; i < children.Count; i++ ) {
-					TreeViewNode child = children[ i ];
-					TreeData data = child.LinkedData;
-					string suffix = data.Origin == FolderOriginKind.Synced ? string.Empty : $"  [{data.OriginLabel}]";
-					SolidColorBrush? tint = controller.ResolveOriginBrush( data.Origin );
+					FolderRowSnapshot child = children[ i ];
+					string originLabel = FileManagerViewController.FormatOriginLabel( child.Origin );
+					string suffix = child.Origin == FolderOriginKind.Synced ? string.Empty : $"  [{originLabel}]";
+					SolidColorBrush? tint = controller.ResolveOriginBrush( child.Origin );
 					FontIcon folderIcon = new() { Glyph = "\uE8B7" };
 					if( tint is not null ) {
 						folderIcon.Foreground = tint;
 					}
 					MenuFlyoutItem item = new()
 					{
-						Text = $"{data.Name}{suffix}",
+						Text = $"{child.Name}{suffix}",
 						Icon = folderIcon,
 					};
-					TreeViewNode captured = child;
-					RoutedEventHandler clickHandler = ( _, _ ) => controller.JumpToSubfolder( captured );
+					FolderNodeId capturedId = child.NodeId;
+					RoutedEventHandler clickHandler = ( _, _ ) => controller.JumpToSubfolder( capturedId );
 					item.Click += clickHandler;
 					dynamicItemScope.Add( () => item.Click -= clickHandler );
 					flyout.Items.Insert( insertAt++, item );

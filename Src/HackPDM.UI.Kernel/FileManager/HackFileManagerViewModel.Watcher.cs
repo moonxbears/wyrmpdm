@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using HackPDM.Core.Application;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
+using HackPDM.Core.Queries;
 using HackPDM.Core.Services;
 using HackPDM.Infrastructure;
 using HackPDM.Presentation.Events;
@@ -201,7 +202,7 @@ public sealed partial class HackFileManagerViewModel
 
 		try {
 			if( overflow ) {
-				this.RequestRefresh( FileManagerRefresh.All );
+				await this.ResyncLocalTreeAfterBurstAsync();
 			} else if( batch is not null ) {
 				await this.ApplyLocalChangesAsync( batch );
 			}
@@ -235,7 +236,7 @@ public sealed partial class HackFileManagerViewModel
 			return;
 		}
 		if( effectiveBatch.Count > BulkReloadChangeThreshold ) {
-			this.RequestRefresh( FileManagerRefresh.All );
+			await this.ResyncLocalTreeAfterBurstAsync();
 			return;
 		}
 
@@ -250,10 +251,14 @@ public sealed partial class HackFileManagerViewModel
 			string? activeFolder = this.LastSelectedNodePath;
 			string? listed = this.IsListLoaded ? activeFolder : null;
 			bool entriesLoading = !this.IsListLoaded && activeFolder is not null;
-			DirectoryNode? treeSnapshot = this._state.Tree;
+			FolderTreeSnapshot? treeSnapshot = this._state.TreeSnapshot;
 
-			ClassifiedWatcherBatch classified = await Task.Run(
-				() => WatcherRules.ClassifyChanges( effectiveBatch, listed, activeFolder, treeSnapshot, this._treeLock, entriesLoading, Directory.Exists ),
+			(ClassifiedWatcherBatch classified, FolderTreeSnapshot? updatedSnapshot) = await Task.Run(
+				() => {
+					ClassifiedWatcherBatch batchResult = WatcherRules.ClassifyChanges(
+						effectiveBatch, listed, activeFolder, treeSnapshot, entriesLoading, out FolderTreeSnapshot? nextSnapshot, Directory.Exists );
+					return (batchResult, nextSnapshot);
+				},
 				this._pageCancellation.Token );
 			if( this.IsDisposed ) {
 				return;
@@ -271,8 +276,11 @@ public sealed partial class HackFileManagerViewModel
 			if( classified.FallbackSelectedPath is not null ) {
 				this.LastSelectedNodePath = classified.FallbackSelectedPath;
 			}
-			if( classified.TreeChanged && treeSnapshot is not null && !this.IsDisposed && this.TreeLoaded is { } onTreeLoaded ) {
-				await onTreeLoaded( treeSnapshot );
+			if( classified.TreeChanged && updatedSnapshot is not null ) {
+				this._state.SnapshotRefreshed( updatedSnapshot );
+				if( !this.IsDisposed && this.TreeLoaded is { } onTreeLoaded ) {
+					await onTreeLoaded( updatedSnapshot );
+				}
 			}
 			foreach( KeyValuePair<string, LocalChangeKind> pair in classified.Elsewhere ) {
 				this.FolderChanged?.Invoke( pair.Key, pair.Value );
@@ -316,6 +324,87 @@ public sealed partial class HackFileManagerViewModel
 				}
 			}
 		}
+	}
+
+	private async Task ResyncLocalTreeAfterBurstAsync()
+	{
+		if( this.IsDisposed ) {
+			return;
+		}
+
+		bool entered = false;
+		try {
+			await this._localChangesGate.WaitAsync( this._pageCancellation.Token );
+			entered = true;
+			if( this.IsDisposed ) {
+				return;
+			}
+
+			FolderTreeSnapshot? currentSnapshot = this._state.TreeSnapshot;
+			string vaultRoot = this.ResolveVaultRoot();
+			if( currentSnapshot is null || string.IsNullOrWhiteSpace( vaultRoot ) ) {
+				this.RequestRefresh( FileManagerRefresh.All );
+				return;
+			}
+
+			CancellationToken token = this._pageCancellation.Token;
+			FolderTreeSnapshot? resynced = await Task.Run(
+				() => QueryTree.ResyncLocalOverlay( currentSnapshot, vaultRoot, token ),
+				token );
+			if( this.IsDisposed || token.IsCancellationRequested ) {
+				return;
+			}
+
+			if( resynced is not null ) {
+				if( this._state.SnapshotStore.TryApplyResyncOverlay( currentSnapshot.IncludeDeleted, currentSnapshot, resynced ) ) {
+					this._state.SnapshotRefreshed( resynced, publishToStore: false );
+				} else if( this._state.SnapshotStore.GetSnapshot( currentSnapshot.IncludeDeleted ) is { } latest ) {
+					resynced = latest;
+					this._state.SnapshotRefreshed( resynced, publishToStore: false );
+				} else {
+					this._state.SnapshotRefreshed( resynced, publishToStore: true );
+				}
+
+				if( ResolveFallbackSelectedPath( resynced, this.LastSelectedNodePath ) is { } fallbackPath ) {
+					this.LastSelectedNodePath = fallbackPath;
+				}
+				if( this.TreeLoaded is { } onTreeLoaded ) {
+					await onTreeLoaded( resynced );
+				}
+			}
+
+			this.RequestRefresh( FileManagerRefresh.Entries );
+		} catch( OperationCanceledException ) {
+		} catch( ObjectDisposedException ) {
+		} catch( Exception ex ) {
+			HackLogger.Error( "FileManager", $"Resyncing local directory tree after burst failed: {ex.Message}", ex );
+		} finally {
+			if( entered ) {
+				try {
+					this._localChangesGate.Release();
+				} catch( ObjectDisposedException ) {
+				}
+			}
+		}
+	}
+
+	private static string? ResolveFallbackSelectedPath( FolderTreeSnapshot treeSnapshot, string? activeFolder )
+	{
+		if( string.IsNullOrEmpty( activeFolder ) || treeSnapshot.Count == 0 || treeSnapshot.IsTombstoned( 0 ) ) {
+			return null;
+		}
+		string[] selectedSegments = PwaPaths.Segments( activeFolder );
+		if( treeSnapshot.TryFindBySegments( selectedSegments, out _ ) ) {
+			return null;
+		}
+		int len = selectedSegments.Length - 1;
+		while( len > 0 && !treeSnapshot.TryFindBySegments( selectedSegments.AsSpan( 0, len ), out _ ) ) {
+			len--;
+		}
+		string rootName = treeSnapshot.GetName( 0 );
+		return len == 0
+			? rootName
+			: string.Join( PwaPaths.NameSeparator, [ rootName, .. selectedSegments[ ..len ] ] );
 	}
 
 	private void ApplyLiveBatchResult(

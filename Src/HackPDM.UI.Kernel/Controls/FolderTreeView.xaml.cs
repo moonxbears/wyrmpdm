@@ -1,11 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
-using System.Runtime.CompilerServices;
 using System.Threading;
 
+using HackPDM.Core.Pdm;
 using HackPDM.Infrastructure;
 using HackPDM.Presentation.Contracts;
+using HackPDM.Presentation.FileManager;
 using HackPDM.UI.Contracts;
 using HackPDM.UI.Kernel.Hosting;
 
@@ -13,13 +13,41 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 
-using TreeView = Microsoft.UI.Xaml.Controls.TreeView;
+using BindableAttribute = Microsoft.UI.Xaml.Data.BindableAttribute;
 
 namespace HackPDM.Controls;
 
+/// <summary>XAML-bindable breadcrumb item wrapping <see cref="FolderBreadcrumbItem"/> without <c>init</c>-only setters (avoids WinUI XamlTypeInfo CS8852).</summary>
+[Bindable]
+public sealed class FolderBreadcrumbDisplayItem
+{
+	public FolderBreadcrumbDisplayItem(
+		FolderNodeId nodeId,
+		string name,
+		int depth,
+		bool isLastSibling,
+		bool isRoot,
+		FolderOriginKind origin )
+	{
+		this.NodeId = nodeId;
+		this.Name = name;
+		this.Depth = depth;
+		this.IsLastSibling = isLastSibling;
+		this.IsRoot = isRoot;
+		this.Origin = origin;
+	}
+
+	public FolderNodeId NodeId { get; }
+	public string Name { get; }
+	public int Depth { get; }
+	public bool IsLastSibling { get; }
+	public bool IsRoot { get; }
+	public FolderOriginKind Origin { get; }
+}
+
 /// <summary>
-/// Reusable folder-tree pane card with reactive header slot toolbar, multi-registered
-/// <see cref="IFolderTreeNodeAdorner"/> composition, shared node template, and loading overlay.
+/// Reusable folder-tree pane card with reactive header slot toolbar, virtualized
+/// <see cref="FolderTreeViewport"/>, viewport adorner composition, and loading overlay.
 /// </summary>
 public sealed partial class FolderTreeView : UserControl
 {
@@ -28,44 +56,38 @@ public sealed partial class FolderTreeView : UserControl
 
 	public static readonly DependencyProperty LoadingStatusProperty = DependencyProperty.Register(
 		nameof( LoadingStatus ), typeof( string ), typeof( FolderTreeView ),
-		new PropertyMetadata( string.Empty, static ( d, _ ) => ( (FolderTreeView)d ).UpdateLoadingStatusVisibility() ) );
+		new PropertyMetadata( string.Empty, static ( d, _ ) => ( ( FolderTreeView )d ).UpdateLoadingStatusVisibility() ) );
 
-	private sealed class AdornerSlotCache
-	{
-		public bool PanelsResolved;
-		public StackPanel? Leading;
-		public StackPanel? Trailing;
-		public TreeData? AppliedData;
-	}
-
-	private readonly ObservableCollection<TreeData> _treeItems = [];
 	private readonly UiSubscriptionScope _loadedScope = new();
 	private readonly UiSubscriptionScope _slotScope = new();
-	private readonly List<IFolderTreeNodeAdorner> _adorners = [];
-	private readonly ConditionalWeakTable<TreeViewItem, AdornerSlotCache> _adornerSlots = new();
 	private SlotToolbarHost<FolderSelectionContext>? _headerToolbarHost;
-	private TreeData? _selectedData;
-	private bool _suppressExpansionEvents;
+	private IList<FolderBreadcrumbItem>? _rawBreadcrumbTarget;
 
 	public FolderTreeView()
 	{
 		this.InitializeComponent();
-		this.FolderTree.ItemsSource = this._treeItems;
-		this.FolderTree.Expanding += this.OnTreeExpanding;
-		this.FolderTree.Collapsed += this.OnTreeCollapsed;
+		this.FolderTree.SelectionChanged += this.OnViewportSelectionChanged;
+		this.FolderTree.NodeExpansionChanged += this.OnViewportNodeExpansionChanged;
+		this.FolderTree.AllExpandedChanged += this.OnViewportAllExpandedChanged;
 		this.Loaded += this.OnControlLoaded;
 		this.Unloaded += this.OnControlUnloaded;
 	}
 
-	public event Action<TreeViewNode?, bool>? NodeExpansionChanged;
+	public event Action<FolderNodeId>? SelectionChanged;
+	public event Action<FolderNodeId, bool>? NodeExpansionChanged;
 	public event Action? AllExpandedChanged;
-	public event Action<TreeViewItem>? ItemLoaded;
 
-	public TreeView Tree => this.FolderTree;
-	public TreeViewNode? SelectedNode { get; private set; }
-	public RangeObservableCollection<TreeData>? BreadcrumbTarget { get; set; }
+	public FolderTreeViewport Viewport => this.FolderTree;
+	public FolderTreeViewport Tree => this.FolderTree;
+	public FolderNodeId SelectedNodeId => this.FolderTree.SelectedNodeId;
+	public FolderTreeProjection? TreeProjection => this.FolderTree.TreeProjection;
+	public RangeObservableCollection<FolderBreadcrumbDisplayItem>? BreadcrumbTarget { get; set; }
 
-	private TreeViewNode? CurrentSelectedNode => this.SelectedNode ?? this.FolderTree.SelectedNode;
+	public void SetBreadcrumbTarget( IList<FolderBreadcrumbItem>? target )
+	{
+		this._rawBreadcrumbTarget = target;
+		this.SyncSelection();
+	}
 
 	public object? HeaderContent {
 		get => this.HeaderHost.Content;
@@ -110,10 +132,6 @@ public sealed partial class FolderTreeView : UserControl
 		set => this.SetValue( LoadingStatusProperty, value );
 	}
 
-	/// <summary>
-	/// Attaches multi-registered <see cref="IFolderTreeNodeAdorner"/> instances and optionally binds
-	/// <see cref="UiSlotKeys.FolderTreeHeaderActions"/> onto the unified header action toolbar.
-	/// </summary>
 	public IDisposable Configure(
 		IEditionServiceProvider services,
 		Func<FolderSelectionContext>? headerContextFactory = null,
@@ -122,7 +140,10 @@ public sealed partial class FolderTreeView : UserControl
 		ArgumentNullException.ThrowIfNull( services );
 		this.DetachSlots();
 
-		this.SetAdorners( services.GetAll<IFolderTreeNodeAdorner>() );
+		this.SetAdorners( services.GetAll<IFolderTreeViewportAdorner>() );
+		if( services.GetOptional<IScrollBehavior>() is { } scrollBehavior ) {
+			_ = this._slotScope.Add( this.FolderTree.AttachScrollBehavior( scrollBehavior ) );
+		}
 
 		if( headerContextFactory is not null ) {
 			SlotToolbarOptions options = new(
@@ -142,75 +163,157 @@ public sealed partial class FolderTreeView : UserControl
 		return DisposeAction.Create( this.DetachSlots );
 	}
 
-	/// <summary>Replaces the active ordered <see cref="IFolderTreeNodeAdorner"/> list.</summary>
-	public void SetAdorners( IEnumerable<IFolderTreeNodeAdorner> adorners )
+	public IDisposable Configure(
+		IEnumerable<IFolderTreeViewportAdorner>? adorners,
+		IScrollBehavior? scrollBehavior = null )
 	{
-		ArgumentNullException.ThrowIfNull( adorners );
-		this._adorners.Clear();
-		this._adornerSlots.Clear();
-		this._adorners.AddRange( adorners );
-		this._adorners.Sort( static ( a, b ) => {
-			int cmp = a.Priority.CompareTo( b.Priority );
-			return cmp != 0 ? cmp : string.Compare( a.AdornerId, b.AdornerId, StringComparison.Ordinal );
-		} );
+		this.DetachSlots();
+		if( adorners is not null ) {
+			this.SetAdorners( adorners );
+		} else {
+			this.FolderTree.SetViewportAdorners( null );
+		}
+		if( scrollBehavior is not null ) {
+			_ = this._slotScope.Add( this.FolderTree.AttachScrollBehavior( scrollBehavior ) );
+		}
+		return DisposeAction.Create( this.DetachSlots );
 	}
 
-	/// <summary>Detaches any reactive header slot host attached via <see cref="Configure"/>.</summary>
+	public void SetAdorners( IEnumerable<IFolderTreeViewportAdorner> adorners )
+	{
+		ArgumentNullException.ThrowIfNull( adorners );
+		this.FolderTree.SetViewportAdorners( adorners );
+	}
+
 	public void DetachSlots()
 	{
 		this._headerToolbarHost = null;
 		this._slotScope.Clear();
 	}
 
-	/// <summary>Refreshes enabled/visible state of the reactive folder-tree header actions toolbar.</summary>
 	public void RefreshHeaderActions()
 	{
 		this._headerToolbarHost?.RefreshState();
 	}
 
+	public void BindSnapshot(
+		FolderTreeSnapshot? snapshot,
+		FolderTreeProjection? projection = null,
+		FolderBadgeStore? badgeStore = null )
+	{
+		if( snapshot is null && projection is null ) {
+			this.BindProjection( null, badgeStore );
+			return;
+		}
+		if( projection is null ) {
+			projection = new FolderTreeProjection( snapshot! );
+		} else if( snapshot is not null && !ReferenceEquals( projection.Snapshot, snapshot ) ) {
+			projection.UpdateSnapshot( snapshot );
+		}
+		this.BindProjection( projection, badgeStore );
+	}
+
+	public void BindProjection( FolderTreeProjection? projection, FolderBadgeStore? badgeStore = null )
+	{
+		this.FolderTree.BindProjection( projection, badgeStore );
+		this.SyncSelection();
+	}
+
+	public void SelectNode( FolderNodeId nodeId, bool scrollIntoView = false )
+	{
+		this.FolderTree.SelectNode( nodeId, scrollIntoView );
+	}
+
+	public bool SelectByPath( string? path, bool scrollIntoView = false )
+	{
+		return this.FolderTree.SelectByPath( path, scrollIntoView );
+	}
+
 	public void ExpandAll()
 	{
-		this.SetAllExpanded( true );
+		this.FolderTree.ExpandAll();
 	}
 
 	public void CollapseAll()
 	{
-		this.SetAllExpanded( false );
+		this.FolderTree.CollapseAll();
 	}
 
-	public void SyncSelection( TreeViewNode? node )
+	public void ExpandSubtree( FolderNodeId nodeId )
 	{
-		this.SelectedNode = node;
-		if( this._selectedData is not null && !ReferenceEquals( this._selectedData.Node, node ) ) {
-			this._selectedData.IsSelectedInTree = false;
-		}
-		this._selectedData = node?.LinkedData;
-		if( this._selectedData is not null ) {
-			this._selectedData.IsSelectedInTree = true;
-		}
+		this.FolderTree.ExpandSubtree( nodeId );
+	}
+
+	public void CollapseSubtree( FolderNodeId nodeId )
+	{
+		this.FolderTree.CollapseSubtree( nodeId );
+	}
+
+	public void ScrollToNode( FolderNodeId nodeId, bool center = true )
+	{
+		this.FolderTree.ScrollToNode( nodeId, center );
+	}
+
+	public void PulseNode( FolderNodeId nodeId )
+	{
+		this.FolderTree.PulseNode( nodeId );
+	}
+
+	public void NotifyBadgesUpdated()
+	{
+		this.FolderTree.NotifyBadgesUpdated();
+	}
+
+	public void SyncSelection()
+	{
+		FolderTreeProjection? projection = this.FolderTree.TreeProjection;
+		IReadOnlyList<FolderBreadcrumbItem> chain = projection?.SelectedAncestorChain ?? [];
+
 		if( this.BreadcrumbTarget is { } breadcrumb ) {
-			node?.UpdateBreadCrumbCollection( breadcrumb );
+			if( chain.Count == 0 || projection is null ) {
+				breadcrumb.ClearIfNonEmpty();
+			} else {
+				FolderTreeSnapshot snapshot = projection.Snapshot;
+				List<FolderBreadcrumbDisplayItem> displayItems = new( chain.Count );
+				for( int i = 0; i < chain.Count; i++ ) {
+					FolderBreadcrumbItem item = chain[ i ];
+					FolderOriginKind origin = item.NodeId.IsValid && item.NodeId.Index < snapshot.Count
+						? FolderTreeProjection.ResolveOrigin( in snapshot.GetRecord( item.NodeId.Index ) )
+						: FolderOriginKind.Synced;
+					displayItems.Add( new FolderBreadcrumbDisplayItem(
+						item.NodeId,
+						item.Name,
+						item.Depth,
+						item.IsLastSibling,
+						item.Depth == 0,
+						origin ) );
+				}
+				breadcrumb.ReplaceAll( displayItems );
+			}
 		}
-		for( int i = 0; i < this._adorners.Count; i++ ) {
-			this._adorners[ i ].OnSelectionChanged( this.FolderTree, node );
+
+		if( this._rawBreadcrumbTarget is { } rawTarget ) {
+			if( rawTarget is RangeObservableCollection<FolderBreadcrumbItem> rangeRaw ) {
+				if( chain.Count == 0 ) {
+					rangeRaw.ClearIfNonEmpty();
+				} else {
+					rangeRaw.ReplaceAll( chain );
+				}
+			} else {
+				rawTarget.Clear();
+				for( int i = 0; i < chain.Count; i++ ) {
+					rawTarget.Add( chain[ i ] );
+				}
+			}
 		}
+
 		this.RefreshHeaderActions();
 	}
 
 	public void SyncThemeLayout( bool refreshBrushes = true )
 	{
-		TreeViewNode? current = this.CurrentSelectedNode;
-		for( int i = 0; i < this._adorners.Count; i++ ) {
-			this._adorners[ i ].OnThemeOrLayoutChanged( this.FolderTree, current, refreshBrushes );
-		}
-	}
-
-	public void NotifyBranchStructureChanged()
-	{
-		TreeViewNode? current = this.CurrentSelectedNode;
-		for( int i = 0; i < this._adorners.Count; i++ ) {
-			this._adorners[ i ].OnBranchStructureChanged( this.FolderTree, current );
-		}
+		_ = refreshBrushes;
+		this.FolderTree.NotifyThemeChanged();
 	}
 
 	private void OnControlLoaded( object sender, RoutedEventArgs e )
@@ -232,14 +335,20 @@ public sealed partial class FolderTreeView : UserControl
 		this.SyncThemeLayout( refreshBrushes: false );
 	}
 
-	private void OnTreeExpanding( TreeView sender, TreeViewExpandingEventArgs e )
+	private void OnViewportSelectionChanged( FolderNodeId selectedNode )
 	{
-		this.HandleNodeExpansionChanged( e.Node, expanded: true );
+		this.SyncSelection();
+		this.SelectionChanged?.Invoke( selectedNode );
 	}
 
-	private void OnTreeCollapsed( TreeView sender, TreeViewCollapsedEventArgs e )
+	private void OnViewportNodeExpansionChanged( FolderNodeId nodeId, bool expanded )
 	{
-		this.HandleNodeExpansionChanged( e.Node, expanded: false );
+		this.NodeExpansionChanged?.Invoke( nodeId, expanded );
+	}
+
+	private void OnViewportAllExpandedChanged()
+	{
+		this.AllExpandedChanged?.Invoke();
 	}
 
 	private static void SetSlot( ContentPresenter host, object? content )
@@ -260,135 +369,14 @@ public sealed partial class FolderTreeView : UserControl
 		this.UpdateLoadingStatusVisibility();
 	}
 
-	private void HandleNodeExpansionChanged( TreeViewNode? node, bool expanded )
-	{
-		if( this._suppressExpansionEvents ) {
-			return;
-		}
-		node?.LinkedData.NotifyBranchChanged();
-		this.NodeExpansionChanged?.Invoke( node, expanded );
-		this.NotifyBranchStructureChanged();
-	}
-
 	private void ExpandAll_Click( object sender, RoutedEventArgs e )
 	{
-		this.SetAllExpanded( true );
+		this.ExpandAll();
 	}
 
 	private void CollapseAll_Click( object sender, RoutedEventArgs e )
 	{
-		this.SetAllExpanded( false );
-	}
-
-	private void SetAllExpanded( bool expanded )
-	{
-		UiGuards.RunSuppressed( ref this._suppressExpansionEvents, () => {
-			foreach( TreeViewNode root in this.FolderTree.RootNodes ) {
-				SetSubtreeExpanded( root, expanded, keepRootOpen: !expanded );
-			}
-			this.AllExpandedChanged?.Invoke();
-			this.NotifyBranchStructureChanged();
-		} );
-	}
-
-	private static void SetSubtreeExpanded( TreeViewNode node, bool expanded, bool keepRootOpen )
-	{
-		bool targetExpanded = ( keepRootOpen && node.Depth == 0 ) || expanded;
-		if( node.Children.Count > 0 && node.IsExpanded != targetExpanded ) {
-			node.IsExpanded = targetExpanded;
-			node.LinkedData?.NotifyBranchChanged();
-		}
-		foreach( TreeViewNode child in node.Children ) {
-			SetSubtreeExpanded( child, expanded, keepRootOpen: false );
-		}
-	}
-
-	private void TreeViewItem_Loaded( object sender, RoutedEventArgs e )
-	{
-		if( sender is not TreeViewItem item ) {
-			return;
-		}
-
-		this.RefreshItemAdorners( item );
-		this.ItemLoaded?.Invoke( item );
-	}
-
-	private void TreeViewItem_DataContextChanged( FrameworkElement sender, DataContextChangedEventArgs args )
-	{
-		if( sender is TreeViewItem item ) {
-			this.RefreshItemAdorners( item );
-		}
-	}
-
-	private void RefreshItemAdorners( TreeViewItem item )
-	{
-		if( this._adorners.Count == 0 ) {
-			return;
-		}
-		TreeData? nodeData = item.DataContext as TreeData ?? this.FolderTree.NodeFromContainer( item )?.LinkedData;
-		if( nodeData is null ) {
-			return;
-		}
-
-		AdornerSlotCache cache = this._adornerSlots.GetOrCreateValue( item );
-		if( cache.PanelsResolved && ReferenceEquals( cache.AppliedData, nodeData ) ) {
-			return;
-		}
-		if( !cache.PanelsResolved ) {
-			(cache.Leading, cache.Trailing) = FindAdornerPanels( item );
-			cache.PanelsResolved = true;
-		}
-		cache.AppliedData = nodeData;
-
-		StackPanel? leadingPanel = cache.Leading;
-		StackPanel? trailingPanel = cache.Trailing;
-		if( leadingPanel is not null && !ReferenceEquals( leadingPanel.Tag, nodeData ) ) {
-			leadingPanel.Tag = nodeData;
-			leadingPanel.Children.Clear();
-			for( int i = 0; i < this._adorners.Count; i++ ) {
-				if( this._adorners[ i ].CreateLeadingElement( nodeData ) is { } leading ) {
-					leadingPanel.Children.Add( leading );
-				}
-			}
-			leadingPanel.Visibility = ( leadingPanel.Children.Count > 0 ).ToVisibility();
-		}
-
-		if( trailingPanel is not null && !ReferenceEquals( trailingPanel.Tag, nodeData ) ) {
-			trailingPanel.Tag = nodeData;
-			trailingPanel.Children.Clear();
-			for( int i = 0; i < this._adorners.Count; i++ ) {
-				if( this._adorners[ i ].CreateTrailingElement( nodeData ) is { } trailing ) {
-					trailingPanel.Children.Add( trailing );
-				}
-			}
-			trailingPanel.Visibility = ( trailingPanel.Children.Count > 0 ).ToVisibility();
-		}
-	}
-
-	private static (StackPanel? Leading, StackPanel? Trailing) FindAdornerPanels( DependencyObject root )
-	{
-		StackPanel? leading = null;
-		StackPanel? trailing = null;
-		VisualTreeWalker.Walk( root, node => {
-			if( leading is not null && trailing is not null ) {
-				return false;
-			}
-			if( !ReferenceEquals( node, root ) && node is TreeViewItem or FolderIcon ) {
-				return false;
-			}
-			if( node is StackPanel panel ) {
-				if( string.Equals( panel.Name, "LeadingAdornersPanel", StringComparison.Ordinal ) ) {
-					leading = panel;
-					return false;
-				}
-				if( string.Equals( panel.Name, "TrailingAdornersPanel", StringComparison.Ordinal ) ) {
-					trailing = panel;
-					return false;
-				}
-			}
-			return true;
-		} );
-		return (leading, trailing);
+		this.CollapseAll();
 	}
 
 	private static Style? ResolveStyle( string key )

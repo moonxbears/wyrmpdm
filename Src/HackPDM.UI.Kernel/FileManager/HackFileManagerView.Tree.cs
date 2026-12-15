@@ -5,19 +5,17 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using HackPDM.Controls;
+using HackPDM.Core.Application;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Pdm;
+using HackPDM.Core.Primitives;
 using HackPDM.Core.Services;
 using HackPDM.Infrastructure;
 using HackPDM.Presentation.FileManager;
 
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Animation;
-
-using TreeView = Microsoft.UI.Xaml.Controls.TreeView;
 
 namespace HackPDM.FileManager;
 
@@ -26,47 +24,65 @@ public sealed partial class HackFileManagerView
 	private const int TreeRebuildCooldownMs = 50;
 	private const int FolderFilterDebounceMs = 150;
 	private const int TreeSelectionDebounceMs = 75;
-	private const string ChangeBadgeTag = "change-badge";
 
 	private static readonly Windows.UI.Color s_fallbackSyncedDotColor = UiColors.ToUiColor( 0xFF_F0AD32 );
 	private static readonly Windows.UI.Color s_fallbackLocalDotColor = UiColors.ToUiColor( 0xFF_28BD60 );
 	private static readonly Windows.UI.Color s_fallbackRemoteDotColor = UiColors.ToUiColor( 0xFF_2998E6 );
-	private static readonly Windows.UI.Color s_fallbackCreatedBadgeColor = UiColors.ToUiColor( 0xFF_2E9E44 );
-	private static readonly Windows.UI.Color s_fallbackDeletedBadgeColor = UiColors.ToUiColor( 0xFF_D13438 );
-	private static readonly Windows.UI.Color s_fallbackUpdatedBadgeColor = UiColors.ToUiColor( 0xFF_C78400 );
 
-	private readonly Dictionary<TreeViewNode, (long Tick, LocalChangeKind Kind)> _recentBadges = [];
-	private readonly List<(Storyboard Story, Panel Panel, TextBlock Badge, EventHandler<object> Completed)> _activeBadgeStories = [];
-	private long _badgeWindowStartTick;
-	private int _badgesInWindow;
-
+	private readonly Lock _filterWorkerGate = new();
 	private CancellationTokenSource? _treeSelectionCancellation;
 	private CancellationTokenSource? _treeRebuildCts;
+	private CancellationTokenSource? _filterWorkerRunCts;
 	private Task? _treeFilterTask;
+	private FolderTreeSnapshot? _pendingFilterSnapshot;
+	private string? _pendingFilterQuery;
+	private bool _hasPendingFilterWork;
+	private bool _filterWorkerRunning;
+
 	private long _lastTreeRebuildTick = long.MinValue / 2;
 	private long _lastTreeSelectionTick = long.MinValue / 2;
-	private DirectoryNode? _fullTreeRoot;
+	private FolderTreeSnapshot? _currentSnapshot;
+	private FolderTreeProjection? _projection;
+	private FolderTreeProjection? _standbyProjection;
+	private FolderExpansionIntent? _expansionIntent;
+	private FolderNodeId _selectedNodeId = FolderNodeId.None;
 	private int _totalTreeFolderCount;
 	private bool _isFilteringTree;
 	private bool _suppressFilterTextChanged;
-	private TreeViewNode? _loadingNode;
+	private FolderNodeId _loadingNodeId = FolderNodeId.None;
 	private string? _loadingTreePath;
 	private int? _loadingDirectoryId;
 	private int _locateDepth;
-	private TreeViewNode? _locateTargetNode;
+	private FolderNodeId _locateTargetNodeId = FolderNodeId.None;
 
-	public TreeViewNode? LastSelectedNode { get; set; }
 	public Task? TreeSelectionTask { get; private set; }
 	internal int BadgesShown { get; private set; }
 
-	internal bool CanNavigateUp => this.LastSelectedNode?.Parent is { Depth: >= 0 };
+	internal bool CanNavigateUp => this._projection is not null
+		&& this._selectedNodeId.IsValid
+		&& this._projection.GetParent( this._selectedNodeId ).IsValid;
 
 	internal bool CanClearFolderFilter => !string.IsNullOrEmpty( this.FolderFilterBox.Text );
 
+	internal bool CanExpandOrCollapseSelectedSubtree => this.GetSelectedFolderSnapshot() is { HasChildren: true };
+
+	internal int SubfolderCount {
+		get {
+			if( this._currentSnapshot is null || !this._selectedNodeId.IsValid || this._selectedNodeId.Index >= this._currentSnapshot.Count ) {
+				return 0;
+			}
+			return Math.Max( 0, this._currentSnapshot.GetRecord( this._selectedNodeId.Index ).ChildCount );
+		}
+	}
+
 	internal void NavigateUp()
 	{
-		if( this.LastSelectedNode?.Parent is { Depth: >= 0 } parent ) {
-			this.JumpToTreeNode( parent );
+		if( this._projection is null || !this._selectedNodeId.IsValid ) {
+			return;
+		}
+		FolderNodeId parent = this._projection.GetParent( this._selectedNodeId );
+		if( parent.IsValid ) {
+			this.JumpToNode( parent );
 		}
 	}
 
@@ -86,27 +102,42 @@ public sealed partial class HackFileManagerView
 		this.FoldersPaneCard.CollapseAll();
 	}
 
-	internal int SubfolderCount => this.LastSelectedNode?.Children.Count ?? 0;
-
-	internal IReadOnlyList<TreeViewNode> GetSubfolderNodes()
+	internal void ExpandSelectedTreeSubtree()
 	{
-		if( this.LastSelectedNode is not { Children.Count: > 0 } node ) {
-			return [];
+		if( this._selectedNodeId.IsValid ) {
+			this.FoldersPaneCard.ExpandSubtree( this._selectedNodeId );
 		}
-		if( node.Children is IReadOnlyList<TreeViewNode> readOnlyList ) {
-			return readOnlyList;
-		}
-		List<TreeViewNode> children = new( node.Children.Count );
-		for( int i = 0; i < node.Children.Count; i++ ) {
-			children.Add( node.Children[ i ] );
-		}
-		return children;
 	}
 
-	internal void JumpToSubfolderNode( TreeViewNode node )
+	internal void CollapseSelectedTreeSubtree()
 	{
-		ArgumentNullException.ThrowIfNull( node );
-		this.JumpToTreeNode( node );
+		if( this._selectedNodeId.IsValid ) {
+			this.FoldersPaneCard.CollapseSubtree( this._selectedNodeId );
+		}
+	}
+
+	internal FolderRowSnapshot? GetSelectedFolderSnapshot()
+	{
+		return this.OdooDirectoryTree.TryGetSelectedRow( out FolderRowSnapshot row ) ? row : null;
+	}
+
+	internal string? GetSelectedFolderPath()
+	{
+		return this._currentSnapshot is not null && this._selectedNodeId.IsValid && this._selectedNodeId.Index < this._currentSnapshot.Count
+			? this._currentSnapshot.MaterializeFullPath( this._selectedNodeId.Index )
+			: null;
+	}
+
+	internal IReadOnlyList<FolderRowSnapshot> GetSubfolderRows()
+	{
+		return this.OdooDirectoryTree.GetSelectedChildren();
+	}
+
+	internal void JumpToSubfolderNode( FolderNodeId nodeId )
+	{
+		if( nodeId.IsValid ) {
+			this.JumpToNode( nodeId );
+		}
 	}
 
 	internal Task LocateAsync( IReadOnlyList<string> segmentsBelowRoot, string? fileName, bool notifyOnFailure = true )
@@ -128,22 +159,31 @@ public sealed partial class HackFileManagerView
 
 	private void DisposeTree()
 	{
-		this.StopAllFolderBadges();
+		this.ViewModel.BadgeStore.Clear();
 		CtsHelper.CancelAndDispose( ref this._treeRebuildCts );
 		CtsHelper.CancelAndDispose( ref this._treeSelectionCancellation );
+		CancellationTokenSource? activeFilterCts;
+		lock( this._filterWorkerGate ) {
+			this._hasPendingFilterWork = false;
+			this._pendingFilterSnapshot = null;
+			this._pendingFilterQuery = null;
+			activeFilterCts = this._filterWorkerRunCts;
+			this._filterWorkerRunCts = null;
+		}
+		CtsHelper.CancelAndDispose( activeFilterCts );
 	}
 
-	private Task OnTreeLoadedAsync( DirectoryNode root )
+	private Task OnTreeLoadedAsync( FolderTreeSnapshot snapshot )
 	{
 		return this.RunTreeRebuildAsync( async token => {
 			long elapsed = Environment.TickCount64 - this._lastTreeRebuildTick;
-			if( this._fullTreeRoot is not null && elapsed < TreeRebuildCooldownMs && this.DispatcherQueue is not null ) {
+			if( this._currentSnapshot is not null && elapsed < TreeRebuildCooldownMs && this.DispatcherQueue is not null ) {
 				if( !await CtsHelper.DelayAsync( ( int )Math.Max( 10, TreeRebuildCooldownMs - elapsed ), token ) || this._left ) {
 					return;
 				}
 			}
-			this._fullTreeRoot = root;
-			await this.RebuildDisplayedTreeCoreAsync( this.FolderFilterBox.Text, token );
+			this._currentSnapshot = snapshot;
+			await this.EnqueueProjectionWorkAsync( snapshot, this.FolderFilterBox.Text, token );
 		}, "Rebuilding directory tree" );
 	}
 
@@ -153,8 +193,8 @@ public sealed partial class HackFileManagerView
 			if( debounceMs > 0 && !await CtsHelper.DelayAsync( debounceMs, token ) ) {
 				return;
 			}
-			if( !this._left && !token.IsCancellationRequested ) {
-				await this.RebuildDisplayedTreeCoreAsync( filterText, token );
+			if( !this._left && !token.IsCancellationRequested && this._currentSnapshot is { } snapshot ) {
+				await this.EnqueueProjectionWorkAsync( snapshot, filterText, token );
 			}
 		}, "Filtering directory tree" );
 	}
@@ -179,92 +219,254 @@ public sealed partial class HackFileManagerView
 		}
 	}
 
-	private bool IsSameLoadingTarget( TreeData data )
+	private FolderExpansionIntent EnsureExpansionIntent()
 	{
-		return this._loadingTreePath is not null
-			&& PwaPaths.SameTreePath( data.FullPath, this._loadingTreePath )
-			&& data.DirectoryId == this._loadingDirectoryId;
+		if( this._expansionIntent is not null ) {
+			return this._expansionIntent;
+		}
+		HashSet<string> saved = new( this.ViewModel.ExpandedPaths, StringComparer.OrdinalIgnoreCase );
+		this._expansionIntent = new FolderExpansionIntent(
+			baseExpandDepth: 1,
+			explicitExpanded: saved,
+			explicitCollapsed: new HashSet<string>( StringComparer.OrdinalIgnoreCase ) );
+		return this._expansionIntent;
 	}
 
-	private async Task RebuildDisplayedTreeCoreAsync( string? filterText, CancellationToken token )
+	private Task EnqueueProjectionWorkAsync( FolderTreeSnapshot snapshot, string? filterText, CancellationToken token )
 	{
-		if( this._fullTreeRoot is not { } fullRoot || this._left || token.IsCancellationRequested ) {
-			return;
+		if( this._left || token.IsCancellationRequested ) {
+			return Task.CompletedTask;
 		}
 
 		string query = filterText?.Trim() ?? string.Empty;
-		bool isFiltering = query.Length > 0;
-		(TreePlanNode? plan, int shownCount, int totalCount) = await this.ViewModel.BuildTreePlanAsync( fullRoot, query, token );
-		if( this._left || token.IsCancellationRequested ) {
+		CancellationTokenSource? toCancel = null;
+		Task workerTask;
+		lock( this._filterWorkerGate ) {
+			this._pendingFilterSnapshot = snapshot;
+			this._pendingFilterQuery = query;
+			this._hasPendingFilterWork = true;
+			toCancel = this._filterWorkerRunCts;
+			if( !this._filterWorkerRunning ) {
+				this._filterWorkerRunning = true;
+				this._treeFilterTask = this.DrainFilterWorkerAsync();
+			}
+			workerTask = this._treeFilterTask!;
+		}
+
+		if( toCancel is not null ) {
+			try {
+				toCancel.Cancel();
+			} catch( ObjectDisposedException ) {
+			}
+		}
+
+		return workerTask;
+	}
+
+	private async Task DrainFilterWorkerAsync()
+	{
+		try {
+			while( !this._left ) {
+				FolderTreeSnapshot snapshot;
+				string query;
+				CancellationTokenSource? runCts;
+				lock( this._filterWorkerGate ) {
+					if( !this._hasPendingFilterWork || this._left || this._pendingFilterSnapshot is null ) {
+						this._filterWorkerRunning = false;
+						return;
+					}
+					snapshot = this._pendingFilterSnapshot;
+					query = this._pendingFilterQuery ?? string.Empty;
+					this._hasPendingFilterWork = false;
+					runCts = CtsHelper.TryLink( CancellationToken.None, this._leaveCts );
+					if( runCts is null ) {
+						this._filterWorkerRunning = false;
+						return;
+					}
+					this._filterWorkerRunCts = runCts;
+				}
+
+				bool completed = false;
+				FolderTreeProjection? builtProjection = null;
+				try {
+					FolderExpansionIntent intentSnapshot = this.CloneExpansionIntent();
+					FolderTreeProjection workerProj = this.AcquireStandbyProjection( snapshot, intentSnapshot );
+					CancellationToken runToken = runCts.Token;
+
+					completed = await Task.Run( () => {
+						if( runToken.IsCancellationRequested ) {
+							return false;
+						}
+						if( !ReferenceEquals( workerProj.Snapshot, snapshot ) ) {
+							if( !workerProj.TryUpdateSnapshot( snapshot, runToken ) ) {
+								return false;
+							}
+						}
+						return workerProj.TryApplyFilter( query, this.ViewModel.FolderFilters, runToken );
+					}, runToken );
+
+					if( completed ) {
+						builtProjection = workerProj;
+					}
+				} catch( OperationCanceledException ) {
+					completed = false;
+				} catch( ObjectDisposedException ) {
+					completed = false;
+				} finally {
+					lock( this._filterWorkerGate ) {
+						if( ReferenceEquals( this._filterWorkerRunCts, runCts ) ) {
+							this._filterWorkerRunCts = null;
+						}
+					}
+					runCts.Dispose();
+				}
+
+				if( !completed || builtProjection is null || this._left ) {
+					continue;
+				}
+
+				bool superseded;
+				lock( this._filterWorkerGate ) {
+					superseded = this._hasPendingFilterWork;
+				}
+				if( superseded ) {
+					this._standbyProjection = builtProjection;
+					continue;
+				}
+
+				this.ApplyComputedProjection( builtProjection, snapshot, query );
+			}
+		} finally {
+			lock( this._filterWorkerGate ) {
+				this._filterWorkerRunning = false;
+			}
+		}
+	}
+
+	private FolderExpansionIntent CloneExpansionIntent()
+	{
+		FolderExpansionIntent current = this.EnsureExpansionIntent();
+		return new FolderExpansionIntent(
+			current.BaseExpandDepth,
+			new HashSet<string>( current.ExplicitExpanded, StringComparer.OrdinalIgnoreCase ),
+			new HashSet<string>( current.ExplicitCollapsed, StringComparer.OrdinalIgnoreCase ) );
+	}
+
+	private FolderTreeProjection AcquireStandbyProjection( FolderTreeSnapshot snapshot, FolderExpansionIntent intent )
+	{
+		FolderTreeProjection? standby = this._standbyProjection;
+		this._standbyProjection = null;
+		if( standby is not null ) {
+			standby.ExpansionIntent.BaseExpandDepth = intent.BaseExpandDepth;
+			standby.ExpansionIntent.ExplicitExpanded.Clear();
+			foreach( string path in intent.ExplicitExpanded ) {
+				_ = standby.ExpansionIntent.ExplicitExpanded.Add( path );
+			}
+			standby.ExpansionIntent.ExplicitCollapsed.Clear();
+			foreach( string path in intent.ExplicitCollapsed ) {
+				_ = standby.ExpansionIntent.ExplicitCollapsed.Add( path );
+			}
+			return standby;
+		}
+		return new FolderTreeProjection( snapshot, intent, this.ViewModel.FolderFilters );
+	}
+
+	private void ApplyComputedProjection( FolderTreeProjection nextProjection, FolderTreeSnapshot snapshot, string query )
+	{
+		if( this._left ) {
 			return;
 		}
 
-		this._totalTreeFolderCount = totalCount;
-		this._lastTreeRebuildTick = Environment.TickCount64;
-		this._recentBadges.Clear();
-		this._isFilteringTree = isFiltering;
+		(string? anchorPath, double anchorSubRowPx) = this.OdooDirectoryTree.CaptureScrollAnchor();
+		this._expansionIntent = nextProjection.ExpansionIntent;
+		this._standbyProjection = this._projection;
+		this._projection = nextProjection;
+		this._currentSnapshot = snapshot;
 
-		if( plan is null ) {
-			this.OdooDirectoryTree.RootNodes.Clear();
+		this._totalTreeFolderCount = snapshot.LiveCount;
+		this._lastTreeRebuildTick = Environment.TickCount64;
+		this._isFilteringTree = query.Length > 0;
+
+		if( nextProjection.VisibleCount == 0 ) {
+			this.FoldersPaneCard.BindProjection( nextProjection, this.ViewModel.BadgeStore );
 			this.EmptyTreeFilterPanel.Visibility = Visibility.Visible;
 			this.TreeSummaryText.Text = $"0 / {this._totalTreeFolderCount} folders matching \"{query}\"";
 			return;
 		}
 
 		this.EmptyTreeFilterPanel.Visibility = Visibility.Collapsed;
-		await DirectoryTreeBuilder.BuildSlicedAsync( this.OdooDirectoryTree, plan, sliceBudgetMs: 8, token );
-		if( this._left || token.IsCancellationRequested ) {
-			return;
-		}
-
-		if( !this._isFilteringTree && this.ViewModel.ExpandedPaths.Count == 0 && this.OdooDirectoryTree.RootNodes.Count > 0 ) {
-			TreeViewNode firstRoot = this.OdooDirectoryTree.RootNodes[ 0 ];
-			firstRoot.LinkedData.IsExpanded = true;
-			this.ViewModel.SetExpanded( firstRoot.LinkedData.FullPath, true );
-		}
-
-		this.RestoreSelectionAfterTreeRebuild( plan );
+		this.RestoreSelectionAfterTreeRebuild( nextProjection, snapshot );
+		this.FoldersPaneCard.BindProjection( nextProjection, this.ViewModel.BadgeStore );
+		this.OdooDirectoryTree.RestoreScrollAnchor( anchorPath, anchorSubRowPx );
 
 		this.TreeSummaryText.Text = this._isFilteringTree
-			? $"{shownCount} / {this._totalTreeFolderCount} folders matching \"{query}\""
+			? $"{nextProjection.ShownCount} / {this._totalTreeFolderCount} folders matching \"{query}\""
 			: $"{this._totalTreeFolderCount} folder{( this._totalTreeFolderCount == 1 ? string.Empty : "s" )}";
 	}
 
-	private void RestoreSelectionAfterTreeRebuild( TreePlanNode plan )
+	private bool IsSameLoadingTarget( FolderNodeId nodeId, FolderTreeSnapshot snapshot )
 	{
-		if( this.OdooDirectoryTree.FindTreeNode( this.ViewModel.LastSelectedNodePath ?? string.Empty ) is { Node: { } node } data ) {
-			data.EnsureVisible( this.OdooDirectoryTree );
-			if( !ReferenceEquals( this.LastSelectedNode, node ) ) {
-				this.SelectDirectory( node );
+		if( this._loadingTreePath is null || !nodeId.IsValid || nodeId.Index >= snapshot.Count ) {
+			return false;
+		}
+		string fullPath = snapshot.MaterializeFullPath( nodeId.Index );
+		int dirId = snapshot.GetRecord( nodeId.Index ).DirectoryId;
+		return PwaPaths.SameTreePath( fullPath, this._loadingTreePath ) && dirId == this._loadingDirectoryId;
+	}
+
+	private void RestoreSelectionAfterTreeRebuild( FolderTreeProjection projection, FolderTreeSnapshot snapshot )
+	{
+		string? desiredPath = this.ViewModel.LastSelectedNodePath;
+		if( !string.IsNullOrEmpty( desiredPath ) && snapshot.TryFindByPath( desiredPath, out FolderNodeId targetId ) ) {
+			if( !this._isFilteringTree ) {
+				EnsureAncestorsExpandedInProjection( projection, targetId );
 			}
+			if( this._selectedNodeId != targetId || projection.SelectedNode != targetId ) {
+				this.SelectDirectory( targetId, projection );
+			} else {
+				projection.SetSelectedNode( targetId );
+				this.FoldersPaneCard.SyncSelection();
+			}
+
 			if( this._locateDepth == 0
-				&& ( !this.IsSameLoadingTarget( data ) || ( this.ViewModel.IsEntriesStale && this.TreeSelectionTask is not { IsCompleted: false } ) ) ) {
-				this._loadingNode = node;
+				&& ( !this.IsSameLoadingTarget( targetId, snapshot )
+					|| ( this.ViewModel.IsEntriesStale && this.TreeSelectionTask is not { IsCompleted: false } ) ) ) {
+				this._loadingNodeId = targetId;
 				_ = this.LoadSelectedEntriesAsync();
 			}
 			return;
 		}
+
 		if( this._isFilteringTree ) {
+			if( this._selectedNodeId.IsValid && projection.SelectedNode != this._selectedNodeId ) {
+				projection.SetSelectedNode( this._selectedNodeId );
+			}
 			return;
 		}
 
-		TreeData? fallback = !string.IsNullOrEmpty( this.ViewModel.LastSelectedNodePath )
-			&& TreeRules.FindNearestAncestorPath( this.ViewModel.LastSelectedNodePath, plan ) is { } ancestorPath
-			? this.OdooDirectoryTree.FindTreeNode( ancestorPath )
-			: null;
-		this._loadingNode = null;
+		FolderNodeId fallbackId = FolderNodeId.None;
+		if( !string.IsNullOrEmpty( desiredPath ) ) {
+			int nearestIdx = snapshot.FindNearestAncestor( desiredPath );
+			if( nearestIdx >= 0 ) {
+				fallbackId = new FolderNodeId( nearestIdx );
+			}
+		} else if( snapshot.Count > 0 && !snapshot.IsTombstoned( 0 ) ) {
+			fallbackId = FolderNodeId.Root;
+		}
+
+		this._loadingNodeId = FolderNodeId.None;
 		this._loadingTreePath = null;
 		this._loadingDirectoryId = null;
 
-		if( fallback is { Node: { } fallbackNode } ) {
-			this.SelectDirectory( fallbackNode );
+		if( fallbackId.IsValid ) {
+			EnsureAncestorsExpandedInProjection( projection, fallbackId );
+			this.SelectDirectory( fallbackId, projection );
 			_ = this.LoadSelectedEntriesAsync();
-			fallback.EnsureVisible( this.OdooDirectoryTree );
 			return;
 		}
 
-		bool hadSelection = this.LastSelectedNode is not null || this.ViewModel.SelectedDirectory is not null;
-		this.SelectDirectory( null );
+		bool hadSelection = this._selectedNodeId.IsValid || this.ViewModel.SelectedDirectory is not null;
+		this.SelectDirectory( FolderNodeId.None, projection );
 		if( hadSelection ) {
 			CtsHelper.CancelAndDispose( ref this._treeSelectionCancellation );
 			this.CancelPendingSelectionDetails();
@@ -277,65 +479,93 @@ public sealed partial class HackFileManagerView
 		}
 	}
 
-	private void SelectDirectory( TreeViewNode? node )
+	private static void EnsureAncestorsExpandedInProjection( FolderTreeProjection projection, FolderNodeId nodeId )
 	{
-		this.LastSelectedNode = node;
-		this.FoldersPaneCard.SyncSelection( node );
-		this.ViewModel.SelectedDirectory = node?.LinkedData is { } data
-			? new DirectoryRef(
-				data.Name ?? string.Empty,
-				data.DirectoryId ?? 0,
-				data.FullPath ?? data.Name ?? string.Empty,
-				data.Origin == FolderOriginKind.RemoteOnly )
-			: null;
+		if( !nodeId.IsValid ) {
+			return;
+		}
+		FolderTreeSnapshot snapshot = projection.Snapshot;
+		int cursor = snapshot.GetRecord( nodeId.Index ).Parent;
+		bool changed = false;
+		int steps = 0;
+		while( cursor >= 0 && steps <= snapshot.Count ) {
+			FolderNodeId ancestorId = new( cursor );
+			if( !projection.IsNodeExpanded( ancestorId ) ) {
+				projection.ExpansionIntent.SetExpanded( snapshot.MaterializeFullPath( cursor ), true );
+				changed = true;
+			}
+			cursor = snapshot.GetRecord( cursor ).Parent;
+			steps++;
+		}
+		if( changed ) {
+			projection.Rebuild();
+		}
+	}
+
+	private void SelectDirectory( FolderNodeId nodeId, FolderTreeProjection? projectionOverride = null )
+	{
+		FolderTreeProjection? projection = projectionOverride ?? this._projection;
+		this._selectedNodeId = nodeId;
+		if( projection is not null ) {
+			if( projection.SelectedNode != nodeId ) {
+				projection.SetSelectedNode( nodeId );
+			}
+		}
+
+		if( nodeId.IsValid && projection is not null && nodeId.Index < projection.Snapshot.Count ) {
+			FolderTreeSnapshot snapshot = projection.Snapshot;
+			ref readonly TreeNodeRecord rec = ref snapshot.GetRecord( nodeId.Index );
+			string name = snapshot.GetName( nodeId.Index );
+			string fullPath = snapshot.MaterializeFullPath( nodeId.Index );
+			FolderOriginKind origin = FolderTreeProjection.ResolveOrigin( in rec );
+			this.ViewModel.SelectedDirectory = new DirectoryRef(
+				name,
+				rec.DirectoryId,
+				fullPath,
+				origin == FolderOriginKind.RemoteOnly );
+		} else {
+			this.ViewModel.SelectedDirectory = null;
+		}
+
+		this.FoldersPaneCard.SyncSelection();
 		this._headerLeftHost?.RefreshState();
 		this._headerRightHost?.RefreshState();
 		this._controller.NotifyChromeStateChanged();
 	}
 
-	private void JumpToTreeNode( TreeViewNode node )
+	private void JumpToNode( FolderNodeId nodeId )
 	{
-		node.LinkedData.EnsureVisible( this.OdooDirectoryTree );
-		if( !ReferenceEquals( this.LastSelectedNode, node ) ) {
-			this.SelectDirectory( node );
+		if( this._projection is null || !nodeId.IsValid ) {
+			return;
 		}
+		EnsureAncestorsExpandedInProjection( this._projection, nodeId );
+		if( this._selectedNodeId != nodeId ) {
+			this.SelectDirectory( nodeId );
+			_ = this.LoadSelectedEntriesAsync();
+		}
+		this.OdooDirectoryTree.SelectNode( nodeId, scrollIntoView: true );
+		this.OdooDirectoryTree.ScrollToNode( nodeId, center: false );
 	}
 
-	private void OnTreeNodeExpansionChanged( TreeViewNode? node, bool expanded )
+	private void OnTreeNodeExpansionChanged( FolderNodeId nodeId, bool expanded )
 	{
-		if( !this._isFilteringTree ) {
-			this.ViewModel.SetExpanded( node?.LinkedData.FullPath, expanded );
+		if( this._isFilteringTree || this._currentSnapshot is null || !nodeId.IsValid || nodeId.Index >= this._currentSnapshot.Count ) {
+			return;
+		}
+		string path = this._currentSnapshot.MaterializeFullPath( nodeId.Index );
+		this.ViewModel.SetExpanded( path, expanded );
+		if( this._projection is not null ) {
+			this._expansionIntent = this._projection.ExpansionIntent;
 		}
 	}
 
 	private void RecordExpandedState()
 	{
-		if( this._isFilteringTree ) {
+		if( this._isFilteringTree || this._projection is null ) {
 			return;
 		}
-		foreach( TreeViewNode root in this.OdooDirectoryTree.RootNodes ) {
-			this.RecordExpandedRecursive( root );
-		}
-	}
-
-	private void RecordExpandedRecursive( TreeViewNode node )
-	{
-		this.ViewModel.SetExpanded( node.LinkedData.FullPath, node.IsExpanded );
-		foreach( TreeViewNode child in node.Children ) {
-			this.RecordExpandedRecursive( child );
-		}
-	}
-
-	private SolidColorBrush ResolveBadgeBrush( LocalChangeKind kind )
-	{
-		(string key, Windows.UI.Color fallback) = kind switch {
-			LocalChangeKind.Created => ("HackBadgeCreatedBrush", s_fallbackCreatedBadgeColor),
-			LocalChangeKind.Deleted => ("HackBadgeDeletedBrush", s_fallbackDeletedBadgeColor),
-			_ => ("HackBadgeUpdatedBrush", s_fallbackUpdatedBadgeColor),
-		};
-		return this._themeBrushCache is not null
-			? this._themeBrushCache.GetSolidOrFallback( key, fallback )
-			: KernelThemeBrushes.GetSolidOrFallback( key, fallback, fallback: this );
+		this._expansionIntent = this._projection.ExpansionIntent;
+		this.ViewModel.ReplaceExpandedPaths( this._projection.ExpansionIntent.ExplicitExpanded );
 	}
 
 	private void OnThemeChanged()
@@ -351,15 +581,8 @@ public sealed partial class HackFileManagerView
 
 	private void OdooDirectoryBreadcrumb_ItemClicked( BreadcrumbBar sender, BreadcrumbBarItemClickedEventArgs args )
 	{
-		if( args.Item is TreeData { Node: { } node } ) {
-			this.JumpToTreeNode( node );
-		}
-	}
-
-	private void OnTreeViewItemLoaded( TreeViewItem item )
-	{
-		if( item.Content is Panel panel ) {
-			this.RemoveFolderBadges( panel );
+		if( args.Item is FolderBreadcrumbDisplayItem item && item.NodeId.IsValid ) {
+			this.JumpToNode( item.NodeId );
 		}
 	}
 
@@ -371,7 +594,7 @@ public sealed partial class HackFileManagerView
 		string text = this.FolderFilterBox.Text;
 		bool empty = string.IsNullOrWhiteSpace( text );
 		this.ClearFilterButton.Visibility = ( !empty ).ToVisibility();
-		this._treeFilterTask = this.RebuildDisplayedTreeAsync( text, debounceMs: empty ? 0 : FolderFilterDebounceMs );
+		_ = this.RebuildDisplayedTreeAsync( text, debounceMs: empty ? 0 : FolderFilterDebounceMs );
 	}
 
 	private void ClearFilterButton_Click( object sender, RoutedEventArgs e )
@@ -379,19 +602,20 @@ public sealed partial class HackFileManagerView
 		this.ClearFolderFilter();
 	}
 
-	private void HandleTreeSelectionChanged( TreeView sender, TreeViewSelectionChangedEventArgs args )
+	private void HandleTreeSelectionChanged( FolderNodeId nodeId )
 	{
 		try {
-			if( args.AddedItems.FirstOrDefault() is not TreeData { Node: { } node } data ) {
+			if( !nodeId.IsValid || this._currentSnapshot is null || nodeId.Index >= this._currentSnapshot.Count ) {
 				return;
 			}
-			if( ( this._locateDepth > 0 && !ReferenceEquals( node, this._locateTargetNode ) ) || node == this._loadingNode ) {
+			if( ( this._locateDepth > 0 && nodeId != this._locateTargetNodeId ) || nodeId == this._loadingNodeId ) {
 				return;
 			}
-			if( this.IsSameLoadingTarget( data ) && ( this.TreeSelectionTask is { IsCompleted: false } || !this.ViewModel.IsEntriesStale ) ) {
-				this._loadingNode = node;
-				if( !ReferenceEquals( this.LastSelectedNode, node ) ) {
-					this.SelectDirectory( node );
+			if( this.IsSameLoadingTarget( nodeId, this._currentSnapshot )
+				&& ( this.TreeSelectionTask is { IsCompleted: false } || !this.ViewModel.IsEntriesStale ) ) {
+				this._loadingNodeId = nodeId;
+				if( this._selectedNodeId != nodeId ) {
+					this.SelectDirectory( nodeId );
 				}
 				return;
 			}
@@ -401,40 +625,21 @@ public sealed partial class HackFileManagerView
 				? TreeSelectionDebounceMs
 				: 0;
 			this._lastTreeSelectionTick = now;
-			this.SelectDirectory( node );
+			this.SelectDirectory( nodeId );
 			_ = this.LoadSelectedEntriesAsync( debounceMs: debounceMs );
 		} catch( Exception ex ) {
 			HackLogger.Warn( "FileManager", $"Tree selection failed: {ex.Message}", ex );
 		}
 	}
 
-	private void HandleTreeRightTapped( RightTappedRoutedEventArgs e )
-	{
-		if( ( e.OriginalSource as FrameworkElement )?.DataContext is not TreeData { Node: { } node } ) {
-			return;
-		}
-		if( !ReferenceEquals( this.OdooDirectoryTree.SelectedNode, node ) ) {
-			this.OdooDirectoryTree.SelectedNode = node;
-		} else if( !ReferenceEquals( this.LastSelectedNode, node ) ) {
-			this.SelectDirectory( node );
-		}
-	}
-
-	private void HandleTreeLostFocus()
-	{
-		if( this.OdooDirectoryTree.SelectedNode is { } node && !ReferenceEquals( this.LastSelectedNode, node ) ) {
-			this.SelectDirectory( node );
-		}
-	}
-
 	private async Task ReloadEntriesAsync()
 	{
 		try {
-			if( this.ViewModel.SelectedDirectory is null && this.OdooDirectoryTree.SelectedNode is null ) {
+			if( this.ViewModel.SelectedDirectory is null && !this.OdooDirectoryTree.SelectedNodeId.IsValid ) {
 				return;
 			}
-			if( this.LastSelectedNode is null && this.OdooDirectoryTree.SelectedNode is { } treeSelected ) {
-				this.SelectDirectory( treeSelected );
+			if( !this._selectedNodeId.IsValid && this.OdooDirectoryTree.SelectedNodeId.IsValid ) {
+				this.SelectDirectory( this.OdooDirectoryTree.SelectedNodeId );
 			}
 			await this.LoadSelectedEntriesAsync();
 		} catch( OperationCanceledException ) {
@@ -454,7 +659,7 @@ public sealed partial class HackFileManagerView
 
 	private Task LoadSelectedEntriesAsync( int debounceMs = 0 )
 	{
-		this._loadingNode = this.LastSelectedNode;
+		this._loadingNodeId = this._selectedNodeId;
 		this._loadingTreePath = this.ViewModel.LastSelectedNodePath;
 		this._loadingDirectoryId = this.ViewModel.SelectedDirectory?.DirectoryId;
 		CancellationTokenSource next = CtsHelper.Replace( ref this._treeSelectionCancellation );
@@ -514,7 +719,7 @@ public sealed partial class HackFileManagerView
 	private async Task OnLocateRequestedAsync( IReadOnlyList<string> segmentsBelowRoot, string? fileName, bool notifyOnFailure = true )
 	{
 		this._locateDepth++;
-		this._locateTargetNode = null;
+		this._locateTargetNodeId = FolderNodeId.None;
 		try {
 			await this.WaitWithTimeoutAsync( this.ViewModel.WaitForTreeLoadedAsync, seconds: 30 );
 
@@ -522,31 +727,37 @@ public sealed partial class HackFileManagerView
 				UiGuards.RunSuppressed(
 					ref this._suppressFilterTextChanged,
 					this.ClearFolderFilter );
-				this._treeFilterTask = this.RebuildDisplayedTreeAsync( string.Empty, debounceMs: 0 );
+				_ = this.RebuildDisplayedTreeAsync( string.Empty, debounceMs: 0 );
 			}
 
 			if( this._treeFilterTask is { IsCompleted: false } filterTask ) {
 				await filterTask;
 			}
-			if( this._left || this.OdooDirectoryTree.RootNodes.Count == 0 ) {
+			if( this._left || this._currentSnapshot is not { Count: > 0 } snapshot || this._projection is null ) {
 				return;
 			}
 
-			TreeViewNode node = this.OdooDirectoryTree.RootNodes[ 0 ];
-			foreach( string part in segmentsBelowRoot.Where( static p => p.Length > 0 ) ) {
-				node = node.Children.FirstOrDefault( n => string.Equals( n.LinkedData.Name, part, StringComparison.OrdinalIgnoreCase ) )
-					?? throw new ArgumentException( $"Directory '{part}' not found in folder tree.", nameof( segmentsBelowRoot ) );
+			string[] normalizedSegments = segmentsBelowRoot.Where( static p => p.Length > 0 ).ToArray();
+			if( !snapshot.TryFindBySegments( normalizedSegments, out FolderNodeId targetId ) ) {
+				string missing = normalizedSegments.Length > 0 ? normalizedSegments[ ^1 ] : string.Empty;
+				throw new ArgumentException( $"Directory '{missing}' not found in folder tree.", nameof( segmentsBelowRoot ) );
 			}
-			this._locateTargetNode = node;
 
-			bool changedFolder = !ReferenceEquals( this.LastSelectedNode, node );
+			this._locateTargetNodeId = targetId;
+			EnsureAncestorsExpandedInProjection( this._projection, targetId );
+
+			bool changedFolder = this._selectedNodeId != targetId;
 			if( changedFolder ) {
-				this.SelectDirectory( node );
+				this.SelectDirectory( targetId );
 				Task loadTask = this.LoadSelectedEntriesAsync();
-				node.LinkedData.EnsureVisible( this.OdooDirectoryTree );
+				this.OdooDirectoryTree.SelectNode( targetId, scrollIntoView: false );
+				this.OdooDirectoryTree.ScrollToNode( targetId, center: true );
+				this.OdooDirectoryTree.PulseNode( targetId );
 				await loadTask;
 			} else {
-				node.LinkedData.EnsureVisible( this.OdooDirectoryTree );
+				this.OdooDirectoryTree.SelectNode( targetId, scrollIntoView: false );
+				this.OdooDirectoryTree.ScrollToNode( targetId, center: true );
+				this.OdooDirectoryTree.PulseNode( targetId );
 				if( this.TreeSelectionTask is { } inFlight ) {
 					await inFlight;
 				} else if( !this.ViewModel.IsListLoaded ) {
@@ -558,12 +769,13 @@ public sealed partial class HackFileManagerView
 			if( this.IsUsingGroupedList && this.CurrentGroupingTask is { IsCompleted: false } gt ) {
 				await gt;
 			}
-			if( this._left || fileName is null || !ReferenceEquals( this.LastSelectedNode, node ) ) {
+			if( this._left || fileName is null || this._selectedNodeId != targetId ) {
 				return;
 			}
 
+			string targetPath = snapshot.MaterializeFullPath( targetId.Index );
 			EntryRow entry = this.ViewModel.Entries.FirstOrDefault( e => string.Equals( e.Name, fileName, StringComparison.OrdinalIgnoreCase ) )
-				?? throw new ArgumentException( $"Entry '{fileName}' was not found in '{node.LinkedData.FullPath}'.", nameof( fileName ) );
+				?? throw new ArgumentException( $"Entry '{fileName}' was not found in '{targetPath}'.", nameof( fileName ) );
 			this.SelectEntryRows( [ entry ], focus: true, scroll: true );
 		} catch( OperationCanceledException ) {
 		} catch( ObjectDisposedException ) {
@@ -573,102 +785,19 @@ public sealed partial class HackFileManagerView
 				await this.ViewModel.NotifyLocateFailedAsync( ex.Message );
 			}
 		} finally {
-			this._locateTargetNode = null;
+			this._locateTargetNodeId = FolderNodeId.None;
 			this._locateDepth--;
 		}
 	}
 
 	private void ShowFolderBadge( string treePath, LocalChangeKind kind )
 	{
-		if( this._left || this.OdooDirectoryTree.RootNodes.Count == 0 ) {
+		if( this._left || this._projection is null ) {
 			return;
 		}
-		TreeViewNode? node = FolderBadgeRules.ResolveVisibleNode(
-			this.OdooDirectoryTree.RootNodes[ 0 ], PwaPaths.Segments( treePath ),
-			static n => n.IsExpanded, static n => n.Children, static n => n.LinkedData.Name );
-		if( node is null || this.OdooDirectoryTree.ContainerFromNode( node ) is not TreeViewItem { Content: Panel panel, IsLoaded: true } ) {
-			return;
-		}
-
-		long now = Environment.TickCount64;
-		(long Tick, LocalChangeKind Kind)? recent = this._recentBadges.TryGetValue( node, out (long Tick, LocalChangeKind Kind) prev ) ? prev : null;
-		if( !FolderBadgeRules.ShouldShowBadge( now, recent, kind, ref this._badgeWindowStartTick, ref this._badgesInWindow ) ) {
-			return;
-		}
-		this._recentBadges[ node ] = (now, kind);
-
-		this.RemoveFolderBadges( panel );
-		string text = kind switch
-		{
-			LocalChangeKind.Created => "( + ) created",
-			LocalChangeKind.Deleted => "( - ) deleted",
-			_ => "( . ) updated",
-		};
-		SolidColorBrush brush = this.ResolveBadgeBrush( kind );
-		TextBlock badge = new()
-		{
-			Text = text,
-			Tag = ChangeBadgeTag,
-			FontSize = Math.Max( 9, RowSizing.Typography.EffectiveListFontSize - 2 ),
-			Margin = new Thickness( 8, 0, 0, 0 ),
-			VerticalAlignment = VerticalAlignment.Center,
-			Foreground = brush,
-			Opacity = 0,
-		};
-		panel.Children.Add( badge );
-
-		DoubleAnimationUsingKeyFrames fade = new();
-		fade.KeyFrames.Add( new LinearDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds( 200 ), Value = 1 } );
-		fade.KeyFrames.Add( new LinearDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds( 2400 ), Value = 1 } );
-		fade.KeyFrames.Add( new LinearDoubleKeyFrame { KeyTime = TimeSpan.FromMilliseconds( 3200 ), Value = 0 } );
-		Storyboard.SetTarget( fade, badge );
-		Storyboard.SetTargetProperty( fade, nameof( UIElement.Opacity ) );
-
-		Storyboard story = new();
-		story.Children.Add( fade );
-		EventHandler<object>? onCompleted = null;
-		onCompleted = ( _, _ ) => {
-			story.Completed -= onCompleted;
-			_ = this._activeBadgeStories.RemoveAll( e => ReferenceEquals( e.Story, story ) );
-			_ = panel.Children.Remove( badge );
-		};
-		this._activeBadgeStories.Add( (story, panel, badge, onCompleted) );
-		story.Completed += onCompleted;
-		story.Begin();
-		this.BadgesShown++;
-	}
-
-	private void RemoveFolderBadges( Panel panel )
-	{
-		for( int i = this._activeBadgeStories.Count - 1; i >= 0; i-- ) {
-			if( ReferenceEquals( this._activeBadgeStories[ i ].Panel, panel ) ) {
-				this.StopBadgeAt( i, removeFromList: true );
-			}
-		}
-		for( int i = panel.Children.Count - 1; i >= 0; i-- ) {
-			if( panel.Children[ i ] is TextBlock tb && ChangeBadgeTag.Equals( tb.Tag ) ) {
-				panel.Children.RemoveAt( i );
-			}
-		}
-	}
-
-	private void StopAllFolderBadges()
-	{
-		for( int i = this._activeBadgeStories.Count - 1; i >= 0; i-- ) {
-			this.StopBadgeAt( i, removeFromList: false );
-		}
-		this._activeBadgeStories.Clear();
-		this._recentBadges.Clear();
-	}
-
-	private void StopBadgeAt( int index, bool removeFromList )
-	{
-		(Storyboard story, Panel panel, TextBlock badge, EventHandler<object> completed) = this._activeBadgeStories[ index ];
-		story.Completed -= completed;
-		story.Stop();
-		_ = panel.Children.Remove( badge );
-		if( removeFromList ) {
-			this._activeBadgeStories.RemoveAt( index );
+		if( this.ViewModel.BadgeStore.RecordChange( treePath, kind, this._projection, Environment.TickCount64 ) ) {
+			this.BadgesShown++;
+			this.FoldersPaneCard.NotifyBadgesUpdated();
 		}
 	}
 }

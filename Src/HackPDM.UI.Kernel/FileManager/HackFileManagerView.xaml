@@ -194,16 +194,14 @@
 						VerticalAlignment="Center"
 						ItemsSource="{x:Bind BreadcrumbPath}">
 						<BreadcrumbBar.ItemTemplate>
-							<DataTemplate x:DataType="controls:TreeData">
+							<DataTemplate x:DataType="controls:FolderBreadcrumbDisplayItem">
 								<StackPanel
 									Padding="0,2"
 									Orientation="Horizontal"
-									Spacing="6"
-									ToolTipService.ToolTip="{x:Bind TooltipText, Mode=OneWay}">
+									Spacing="6">
 									<TextBlock
 										VerticalAlignment="Center"
 										Style="{StaticResource BodyMedium}"
-										FontWeight="{x:Bind NameFontWeight, Mode=OneWay}"
 										Text="{x:Bind Name}" />
 								</StackPanel>
 							</DataTemplate>
@@ -294,6 +292,7 @@
 					<Border Padding="16,4,16,12">
 						<TextBlock
 							x:Name="TreeSummaryText"
+							AutomationProperties.LiveSetting="Polite"
 							Style="{StaticResource HackCaptionStyle}"
 							Text="Loading folders…"
 							TextTrimming="CharacterEllipsis" />

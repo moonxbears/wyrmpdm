@@ -16,38 +16,20 @@ public interface IQueryTree
 	Task<DirectoryNode?> LoadAsync( IProgress<string>? progress, CancellationToken token = default ) => this.LoadAsync();
 	Task<DirectoryNode?> LoadAsync( IProgress<string>? progress, bool includeDeleted, CancellationToken token = default )
 		=> this.LoadAsync( progress, token );
+
+	async Task<FolderTreeSnapshot?> LoadSnapshotAsync( IProgress<string>? progress, bool includeDeleted, CancellationToken token = default )
+	{
+		DirectoryNode? root = await this.LoadAsync( progress, includeDeleted, token ).ConfigureAwait( false );
+		return root is null ? null : FolderTreeSnapshot.FromDirectoryNode( root, includeDeleted );
+	}
 }
 
 public sealed class QueryTree : IQueryTree
 {
-	internal readonly record struct FlatLocalDir( int ParentIdx, string Name );
-
-	private sealed class PagedLocalDirList
-	{
-		private const int PageSize = 2048;
-		private const int PageShift = 11;
-		private const int PageMask = PageSize - 1;
-
-		private readonly List<FlatLocalDir[]> _pages = [];
-		private int _count;
-
-		public int Count => this._count;
-
-		public FlatLocalDir this[ int index ] => this._pages[ index >> PageShift ][ index & PageMask ];
-
-		public int Add( FlatLocalDir value )
-		{
-			int index = this._count;
-			int pageIdx = index >> PageShift;
-			int slotIdx = index & PageMask;
-			if( pageIdx == this._pages.Count ) {
-				this._pages.Add( new FlatLocalDir[ PageSize ] );
-			}
-			this._pages[ pageIdx ][ slotIdx ] = value;
-			this._count++;
-			return index;
-		}
-	}
+	private static readonly Comparison<DirectoryNode> s_byNameDeterministic = static ( a, b ) => {
+		int cmp = StringComparer.OrdinalIgnoreCase.Compare( a.Name, b.Name );
+		return cmp != 0 ? cmp : StringComparer.Ordinal.Compare( a.Name, b.Name );
+	};
 
 	public Task<DirectoryNode?> LoadAsync() => this.LoadAsync( progress: null, includeDeleted: false, token: CancellationToken.None );
 
@@ -58,6 +40,12 @@ public sealed class QueryTree : IQueryTree
 		=> this.LoadAsync( progress, includeDeleted: false, token );
 
 	public async Task<DirectoryNode?> LoadAsync( IProgress<string>? progress, bool includeDeleted, CancellationToken token = default )
+	{
+		FolderTreeSnapshot? snapshot = await this.LoadSnapshotAsync( progress, includeDeleted, token ).ConfigureAwait( false );
+		return snapshot?.ToDirectoryNode();
+	}
+
+	public async Task<FolderTreeSnapshot?> LoadSnapshotAsync( IProgress<string>? progress, bool includeDeleted, CancellationToken token = default )
 	{
 		try {
 			if( OdooDefaults.Instance.Lookups.HpDirectoryRoot is not HpDirectory remoteRoot ) {
@@ -103,7 +91,7 @@ public sealed class QueryTree : IQueryTree
 			}
 
 			progress?.Report( "Merging local workspace folders…" );
-			return AssembleAndMergeIterative(
+			return FolderTreeSnapshotBuilder.Build(
 				rootId,
 				remoteRoot.name,
 				remoteRoot.deleted is true,
@@ -111,6 +99,7 @@ public sealed class QueryTree : IQueryTree
 				chunksRes.Value ?? [],
 				localDirs,
 				rootExists,
+				version: 1,
 				token );
 		} catch( OperationCanceledException ) {
 			throw;
@@ -242,213 +231,308 @@ public sealed class QueryTree : IQueryTree
 		return (dirs, true);
 	}
 
-	private static DirectoryNode AssembleAndMergeIterative(
-		int rootId,
-		string? remoteRootName,
-		bool rootDeletedFallback,
-		bool includeDeleted,
-		FlatRemoteDirectory[][] remoteChunks,
-		PagedLocalDirList localDirs,
-		bool rootExists,
-		CancellationToken token )
+	/// <summary>Scans local directories off-lock and returns an updated canonical snapshot overlay, or <see langword="null"/> if unchanged.</summary>
+	public static FolderTreeSnapshot? ResyncLocalOverlay( FolderTreeSnapshot current, string pwaPath, CancellationToken token = default )
 	{
-		Dictionary<string, string> namePool = new( StringComparer.Ordinal );
-		int totalRemote = 0;
-		for( int i = 0; i < remoteChunks.Length; i++ ) {
-			totalRemote += remoteChunks[ i ].Length;
+		ArgumentNullException.ThrowIfNull( current );
+		ArgumentException.ThrowIfNullOrWhiteSpace( pwaPath );
+		token.ThrowIfCancellationRequested();
+
+		(PagedLocalDirList localDirs, bool rootExists) = ScanLocalTreeIterative( pwaPath, token );
+		return FolderTreeSnapshotBuilder.ResyncLocalOverlay( current, localDirs, rootExists, token );
+	}
+
+	/// <summary>Resynchronizes local directory presence and local-only folders on <paramref name="root"/> against <paramref name="pwaPath"/>.</summary>
+	public static bool ResyncLocalDirectories( DirectoryNode root, string pwaPath, Lock treeGate, CancellationToken token = default )
+	{
+		ArgumentNullException.ThrowIfNull( root );
+		ArgumentException.ThrowIfNullOrWhiteSpace( pwaPath );
+		if( treeGate is null ) {
+			throw new ArgumentNullException( nameof( treeGate ) );
+		}
+		token.ThrowIfCancellationRequested();
+
+		(PagedLocalDirList localDirs, bool rootExists) = ScanLocalTreeIterative( pwaPath, token );
+		Dictionary<int, List<int>>? localChildrenByParent = FolderTreeSnapshotBuilder.BuildLocalChildrenByParent( localDirs, token );
+		token.ThrowIfCancellationRequested();
+
+		lock( treeGate ) {
+			return ReconcileLocalTreeIterative( root, localDirs, localChildrenByParent, rootExists );
+		}
+	}
+
+	private static bool ReconcileLocalTreeIterative(
+		DirectoryNode root,
+		PagedLocalDirList localDirs,
+		Dictionary<int, List<int>>? localChildrenByParent,
+		bool rootExists )
+	{
+		bool changed = false;
+		if( root.ExistsLocally != rootExists ) {
+			root.ExistsLocally = rootExists;
+			changed = true;
 		}
 
-		Dictionary<int, FlatRemoteDirectory> remoteById = new( totalRemote );
-		Dictionary<int, List<int>> remoteChildrenByParent = [];
-
-		for( int c = 0; c < remoteChunks.Length; c++ ) {
-			FlatRemoteDirectory[] chunk = remoteChunks[ c ];
-			for( int i = 0; i < chunk.Length; i++ ) {
-				token.ThrowIfCancellationRequested();
-				FlatRemoteDirectory dir = chunk[ i ];
-				if( dir.Id <= 0 ) {
-					continue;
-				}
-				if( !includeDeleted && dir.IsDeleted && dir.Id != rootId ) {
-					continue;
-				}
-				if( !remoteById.TryAdd( dir.Id, dir ) ) {
-					continue;
-				}
-				if( dir.ParentId > 0 && dir.Id != rootId ) {
-					if( !remoteChildrenByParent.TryGetValue( dir.ParentId, out List<int>? list ) ) {
-						remoteChildrenByParent[ dir.ParentId ] = list = [];
-					}
-					list.Add( dir.Id );
-				}
-			}
+		if( root.Children.Count == 0 && ( localChildrenByParent is null || !localChildrenByParent.ContainsKey( -1 ) ) ) {
+			return changed;
 		}
 
-		string resolvedRootName = !string.IsNullOrWhiteSpace( remoteRootName )
-			? remoteRootName.Trim()
-			: ( remoteById.TryGetValue( rootId, out FlatRemoteDirectory rootMeta ) && !string.IsNullOrWhiteSpace( rootMeta.Name )
-				? rootMeta.Name.Trim()
-				: OdooDefaults.Instance.ServerRootName );
-		bool rootIsDeleted = remoteById.TryGetValue( rootId, out FlatRemoteDirectory foundRoot )
-			? foundRoot.IsDeleted
-			: rootDeletedFallback;
+		Dictionary<string, string>? namePool = null;
+		bool checkRemoteCiFallback = !OperatingSystem.IsWindows();
+		Stack<(int LocalParentIdx, DirectoryNode TargetNode)> syncStack = new();
+		syncStack.Push( (-1, root) );
 
-		DirectoryNode rootNode = new( DedupName( namePool, resolvedRootName ), rootId )
-		{
-			ExistsLocally = rootExists,
-			IsDeleted = rootIsDeleted,
-		};
-
-		HashSet<int> visited = [ rootId ];
-		Stack<(int DirId, DirectoryNode Node)> remoteStack = new();
-		remoteStack.Push( (rootId, rootNode) );
-
-		while( remoteStack.Count > 0 ) {
-			token.ThrowIfCancellationRequested();
-			(int dirId, DirectoryNode node) = remoteStack.Pop();
-			if( !remoteChildrenByParent.TryGetValue( dirId, out List<int>? childIds ) ) {
+		while( syncStack.Count > 0 ) {
+			(int localParentIdx, DirectoryNode targetNode) = syncStack.Pop();
+			if( localChildrenByParent is null
+				|| localParentIdx < -1
+				|| !localChildrenByParent.TryGetValue( localParentIdx, out List<int>? localKidIndices ) ) {
+				if( ClearUnmatchedChildren( targetNode, syncStack ) ) {
+					changed = true;
+				}
 				continue;
 			}
 
-			node.Children.Capacity = childIds.Count;
-			for( int i = 0; i < childIds.Count; i++ ) {
-				int childId = childIds[ i ];
-				if( !visited.Add( childId ) || !remoteById.TryGetValue( childId, out FlatRemoteDirectory childMeta ) ) {
-					continue;
-				}
-				string childName = DedupName( namePool, childMeta.Name is { Length: > 0 } n ? n : PwaPaths.Root );
-				DirectoryNode childNode = new( childName, childMeta.Id )
-				{
-					IsDeleted = childMeta.IsDeleted,
-				};
-				node.Children.Add( childNode );
-				remoteStack.Push( (childMeta.Id, childNode) );
+			if( targetNode.Children.Count == 0 ) {
+				AddAllLocalChildren( targetNode, localDirs, localChildrenByParent, localKidIndices, ref namePool, syncStack );
+				changed = true;
+				continue;
+			}
+
+			if( ReconcileExistingChildren(
+				targetNode,
+				localDirs,
+				localChildrenByParent,
+				localKidIndices,
+				checkRemoteCiFallback,
+				ref namePool,
+				syncStack ) ) {
+				changed = true;
 			}
 		}
 
-		if( localDirs.Count > 0 ) {
-			Dictionary<int, List<int>> localChildrenByParent = [];
-			for( int i = 0; i < localDirs.Count; i++ ) {
-				int pIdx = localDirs[ i ].ParentIdx;
-				if( !localChildrenByParent.TryGetValue( pIdx, out List<int>? list ) ) {
-					localChildrenByParent[ pIdx ] = list = [];
-				}
-				list.Add( i );
-			}
-
-			MergeLocalChildrenIterative( rootNode, localDirs, localChildrenByParent, namePool, token );
-		}
-
-		rootNode.SortRecursive();
-		return rootNode;
+		return changed;
 	}
 
-	private static void MergeLocalChildrenIterative(
-		DirectoryNode rootNode,
+	private static bool ClearUnmatchedChildren(
+		DirectoryNode targetNode,
+		Stack<(int LocalParentIdx, DirectoryNode TargetNode)> syncStack )
+	{
+		bool changed = false;
+		for( int i = targetNode.Children.Count - 1; i >= 0; i-- ) {
+			DirectoryNode child = targetNode.Children[ i ];
+			if( !child.IsRemote ) {
+				targetNode.Children.RemoveAt( i );
+				changed = true;
+			} else {
+				if( child.ExistsLocally ) {
+					child.ExistsLocally = false;
+					changed = true;
+				}
+				if( child.Children.Count > 0 ) {
+					syncStack.Push( (-2, child) );
+				}
+			}
+		}
+		return changed;
+	}
+
+	private static void AddAllLocalChildren(
+		DirectoryNode targetNode,
 		PagedLocalDirList localDirs,
 		Dictionary<int, List<int>> localChildrenByParent,
-		Dictionary<string, string> namePool,
-		CancellationToken token )
+		List<int> localKidIndices,
+		ref Dictionary<string, string>? namePool,
+		Stack<(int LocalParentIdx, DirectoryNode TargetNode)> syncStack )
 	{
-		bool checkRemoteCiFallback = !OperatingSystem.IsWindows();
-		Stack<(int LocalParentIdx, DirectoryNode TargetNode)> mergeStack = new();
-		mergeStack.Push( (-1, rootNode) );
-
-		while( mergeStack.Count > 0 ) {
-			token.ThrowIfCancellationRequested();
-			(int localParentIdx, DirectoryNode targetNode) = mergeStack.Pop();
-			if( !localChildrenByParent.TryGetValue( localParentIdx, out List<int>? localKidIndices ) ) {
-				continue;
+		targetNode.Children.Capacity = localKidIndices.Count;
+		for( int i = 0; i < localKidIndices.Count; i++ ) {
+			int localIdx = localKidIndices[ i ];
+			DirectoryNode localNode = new( DedupName( ref namePool, localDirs[ localIdx ].Name ) )
+			{
+				ExistsLocally = true,
+			};
+			targetNode.Children.Add( localNode );
+			if( localChildrenByParent.ContainsKey( localIdx ) ) {
+				syncStack.Push( (localIdx, localNode) );
 			}
-
-			int existingCount = targetNode.Children.Count;
-			if( existingCount == 0 ) {
-				targetNode.Children.Capacity = localKidIndices.Count;
-				for( int i = 0; i < localKidIndices.Count; i++ ) {
-					int localIdx = localKidIndices[ i ];
-					DirectoryNode localNode = new( DedupName( namePool, localDirs[ localIdx ].Name ) )
-					{
-						ExistsLocally = true,
-					};
-					targetNode.Children.Add( localNode );
-					if( localChildrenByParent.ContainsKey( localIdx ) ) {
-						mergeStack.Push( (localIdx, localNode) );
-					}
-				}
-			} else if( existingCount <= 16 ) {
-				for( int i = 0; i < localKidIndices.Count; i++ ) {
-					int localIdx = localKidIndices[ i ];
-					string localName = localDirs[ localIdx ].Name;
-					DirectoryNode? matched = FindMatchingChildLinear( targetNode.Children, localName, checkRemoteCiFallback );
-					if( matched is null ) {
-						matched = new DirectoryNode( DedupName( namePool, localName ) );
-						targetNode.Children.Add( matched );
-					}
-					matched.ExistsLocally = true;
-					if( localChildrenByParent.ContainsKey( localIdx ) ) {
-						mergeStack.Push( (localIdx, matched) );
-					}
-				}
-			} else {
-				Dictionary<string, DirectoryNode> exactMap = new( existingCount, PwaPaths.PathComparer );
-				Dictionary<string, DirectoryNode>? remoteCi = checkRemoteCiFallback
-					? new Dictionary<string, DirectoryNode>( StringComparer.OrdinalIgnoreCase )
-					: null;
-				for( int i = 0; i < existingCount; i++ ) {
-					DirectoryNode existing = targetNode.Children[ i ];
-					exactMap.TryAdd( existing.Name, existing );
-					if( remoteCi is not null && existing.IsRemote ) {
-						remoteCi.TryAdd( existing.Name, existing );
-					}
-				}
-
-				for( int i = 0; i < localKidIndices.Count; i++ ) {
-					int localIdx = localKidIndices[ i ];
-					string localName = localDirs[ localIdx ].Name;
-					if( !exactMap.TryGetValue( localName, out DirectoryNode? matched )
-						&& ( remoteCi is null || !remoteCi.TryGetValue( localName, out matched ) ) ) {
-						matched = new DirectoryNode( DedupName( namePool, localName ) );
-						targetNode.Children.Add( matched );
-						exactMap.TryAdd( matched.Name, matched );
-					}
-					matched.ExistsLocally = true;
-					if( localChildrenByParent.ContainsKey( localIdx ) ) {
-						mergeStack.Push( (localIdx, matched) );
-					}
-				}
-			}
+		}
+		if( targetNode.Children.Count > 1 ) {
+			targetNode.Children.Sort( s_byNameDeterministic );
 		}
 	}
 
-	private static DirectoryNode? FindMatchingChildLinear(
+	private static bool ReconcileExistingChildren(
+		DirectoryNode targetNode,
+		PagedLocalDirList localDirs,
+		Dictionary<int, List<int>> localChildrenByParent,
+		List<int> localKidIndices,
+		bool checkRemoteCiFallback,
+		ref Dictionary<string, string>? namePool,
+		Stack<(int LocalParentIdx, DirectoryNode TargetNode)> syncStack )
+	{
+		List<DirectoryNode> children = targetNode.Children;
+		int existingCount = children.Count;
+		bool[] matched = ArrayPool<bool>.Shared.Rent( existingCount );
+		Array.Clear( matched, 0, existingCount );
+		bool changed = false;
+		bool addedAny = false;
+
+		try {
+			Dictionary<string, int>? exactMap = null;
+			Dictionary<string, int>? remoteCi = null;
+			if( existingCount > 16 ) {
+				exactMap = new Dictionary<string, int>( existingCount, PwaPaths.PathComparer );
+				for( int i = 0; i < existingCount; i++ ) {
+					DirectoryNode existing = children[ i ];
+					exactMap.TryAdd( existing.Name, i );
+					if( checkRemoteCiFallback && existing.IsRemote ) {
+						remoteCi ??= new Dictionary<string, int>( StringComparer.OrdinalIgnoreCase );
+						remoteCi.TryAdd( existing.Name, i );
+					}
+				}
+			}
+
+			bool canFallbackToRemoteCi = checkRemoteCiFallback && ( exactMap is null || remoteCi is not null );
+			List<int>? nonExact = null;
+			for( int i = 0; i < localKidIndices.Count; i++ ) {
+				int localIdx = localKidIndices[ i ];
+				string localName = localDirs[ localIdx ].Name;
+				int matchIdx = exactMap is not null
+					? ( exactMap.TryGetValue( localName, out int foundIdx ) ? foundIdx : -1 )
+					: FindExactChildIndex( children, existingCount, localName );
+				if( matchIdx >= 0 ) {
+					if( MarkMatchedChild( children[ matchIdx ], matchIdx, matched, localIdx, localChildrenByParent, syncStack ) ) {
+						changed = true;
+					}
+				} else if( canFallbackToRemoteCi ) {
+					( nonExact ??= [] ).Add( localIdx );
+				} else {
+					AppendLocalChild( children, localName, localIdx, localChildrenByParent, ref namePool, syncStack );
+					addedAny = true;
+					changed = true;
+				}
+			}
+
+			if( nonExact is not null ) {
+				for( int i = 0; i < nonExact.Count; i++ ) {
+					int localIdx = nonExact[ i ];
+					string localName = localDirs[ localIdx ].Name;
+					int matchIdx = remoteCi is not null
+						? ( remoteCi.TryGetValue( localName, out int foundIdx ) && !matched[ foundIdx ] ? foundIdx : -1 )
+						: FindUnmatchedRemoteCiChildIndex( children, existingCount, localName, matched );
+					if( matchIdx >= 0 ) {
+						if( MarkMatchedChild( children[ matchIdx ], matchIdx, matched, localIdx, localChildrenByParent, syncStack ) ) {
+							changed = true;
+						}
+					} else {
+						AppendLocalChild( children, localName, localIdx, localChildrenByParent, ref namePool, syncStack );
+						addedAny = true;
+						changed = true;
+					}
+				}
+			}
+
+			for( int i = existingCount - 1; i >= 0; i-- ) {
+				if( matched[ i ] ) {
+					continue;
+				}
+				DirectoryNode existing = children[ i ];
+				if( !existing.IsRemote ) {
+					children.RemoveAt( i );
+					changed = true;
+				} else {
+					if( existing.ExistsLocally ) {
+						existing.ExistsLocally = false;
+						changed = true;
+					}
+					if( existing.Children.Count > 0 ) {
+						syncStack.Push( (-2, existing) );
+					}
+				}
+			}
+
+			if( addedAny && children.Count > 1 ) {
+				children.Sort( s_byNameDeterministic );
+			}
+		} finally {
+			ArrayPool<bool>.Shared.Return( matched );
+		}
+
+		return changed;
+	}
+
+	private static int FindExactChildIndex( List<DirectoryNode> children, int existingCount, string localName )
+	{
+		for( int i = 0; i < existingCount; i++ ) {
+			if( string.Equals( children[ i ].Name, localName, PwaPaths.PathComparison ) ) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	private static int FindUnmatchedRemoteCiChildIndex(
+		List<DirectoryNode> children,
+		int existingCount,
+		string localName,
+		bool[] matched )
+	{
+		for( int i = 0; i < existingCount; i++ ) {
+			if( !matched[ i ] && children[ i ].IsRemote
+				&& string.Equals( children[ i ].Name, localName, StringComparison.OrdinalIgnoreCase ) ) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	private static bool MarkMatchedChild(
+		DirectoryNode existing,
+		int matchIdx,
+		bool[] matched,
+		int localIdx,
+		Dictionary<int, List<int>> localChildrenByParent,
+		Stack<(int LocalParentIdx, DirectoryNode TargetNode)> syncStack )
+	{
+		bool firstMatch = !matched[ matchIdx ];
+		matched[ matchIdx ] = true;
+		bool changed = false;
+		if( !existing.ExistsLocally ) {
+			existing.ExistsLocally = true;
+			changed = true;
+		}
+		if( firstMatch && ( existing.Children.Count > 0 || localChildrenByParent.ContainsKey( localIdx ) ) ) {
+			syncStack.Push( (localIdx, existing) );
+		}
+		return changed;
+	}
+
+	private static void AppendLocalChild(
 		List<DirectoryNode> children,
 		string localName,
-		bool checkRemoteCiFallback )
+		int localIdx,
+		Dictionary<int, List<int>> localChildrenByParent,
+		ref Dictionary<string, string>? namePool,
+		Stack<(int LocalParentIdx, DirectoryNode TargetNode)> syncStack )
 	{
-		DirectoryNode? fallback = null;
-		for( int i = 0; i < children.Count; i++ ) {
-			DirectoryNode existing = children[ i ];
-			if( string.Equals( existing.Name, localName, PwaPaths.PathComparison ) ) {
-				return existing;
-			}
-			if( checkRemoteCiFallback && fallback is null && existing.IsRemote
-				&& string.Equals( existing.Name, localName, StringComparison.OrdinalIgnoreCase ) ) {
-				fallback = existing;
-			}
+		DirectoryNode localNode = new( DedupName( ref namePool, localName ) )
+		{
+			ExistsLocally = true,
+		};
+		children.Add( localNode );
+		if( localChildrenByParent.ContainsKey( localIdx ) ) {
+			syncStack.Push( (localIdx, localNode) );
 		}
-		return fallback;
 	}
 
-	private static string DedupName( Dictionary<string, string> namePool, string raw )
+	private static string DedupName( ref Dictionary<string, string>? namePool, string raw )
 	{
 		if( string.IsNullOrEmpty( raw ) ) {
 			return string.Empty;
 		}
-		if( namePool.TryGetValue( raw, out string? existing ) ) {
-			return existing;
-		}
-		namePool.Add( raw, raw );
-		return raw;
+		namePool ??= new Dictionary<string, string>( StringComparer.Ordinal );
+		return FolderTreeSnapshot.DedupName( namePool, raw );
 	}
 
 	private static string BuildLocalTreePath( ReadOnlySpan<char> parentDirectory, ReadOnlySpan<char> folderName, int prefixLen, string rootName )

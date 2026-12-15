@@ -64,7 +64,6 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	private readonly IChangeBucketClassifierRegistry _changeClassifiers;
 	private readonly IEditionServiceProvider? _services;
 	private readonly StatusDialogViewModel? _statusLog;
-	private readonly Lock _treeLock = new();
 	private readonly CancellationTokenSource _pageCancellation = new();
 	private readonly Timer _settingsSaveTimer;
 	private readonly bool _restoring;
@@ -206,7 +205,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	public event Action<FileManagerRefresh>? RefreshRequested;
 	public event Action? GroupingChanged;
-	public event Func<DirectoryNode, Task>? TreeLoaded;
+	public event Func<FolderTreeSnapshot, Task>? TreeLoaded;
 	public event Func<IReadOnlyList<string>, string?, bool, Task>? LocateRequested;
 	public event Action<string, LocalChangeKind>? FolderChanged;
 	public event Action<bool>? LiveBatchApplying;
@@ -214,6 +213,8 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 
 	public bool IsDisposed { get; private set; }
 	public bool IsCurrentUserPdmAdmin => this._session.Current.IsPdmAdmin;
+	public FolderBadgeStore BadgeStore { get; } = new();
+	internal IFolderFilterPipeline FolderFilters => this._folderFilters;
 
 	public ICommandRegistry CommandRegistry => this._commandRegistry;
 	public ICommandDispatcher Commands => this._commands;
@@ -224,7 +225,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	public IEntryRowEnricherPipeline EntryEnrichers => this._entryEnrichers;
 
 	protected override bool IsShuttingDown => this.IsDisposed;
-	public bool HasKeptTree => this._state.Tree is not null && ( this._state.Stale & FileManagerRefresh.Tree ) == 0;
+	public bool HasKeptTree => this._state.TreeSnapshot is not null && ( this._state.Stale & FileManagerRefresh.Tree ) == 0;
 	public bool IsEntriesStale => ( this._state.Stale & FileManagerRefresh.Entries ) != 0;
 
 	[ObservableProperty] public partial bool IsTreeLoaded { get; set; }
@@ -398,6 +399,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	public Func<EntryRow, IComparable?>? ActiveGroupKey => this.IsGroupingEnabled ? this._groupKey : null;
 	public string ActiveGroupFieldName => this.GroupField ?? nameof( EntryRow.Status );
 	public string GroupedByLabelText => $"Grouped by {this.ActiveGroupFieldName}";
+	public bool HasExpandedPaths => this._state.HasExpandedPaths;
 	public IReadOnlySet<string> ExpandedPaths => this._state.SnapshotExpandedPaths();
 	public (string Field, bool Descending)? EntrySort => this._state.Sort;
 
@@ -478,18 +480,6 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 	public Task WaitForListLoadedAsync( CancellationToken token = default )
 	{
 		return this.IsListLoaded ? Task.CompletedTask : this._listLoadedTcs.Task.WaitAsync( token );
-	}
-
-	internal Task<(TreePlanNode? Plan, int ShownCount, int TotalCount)> BuildTreePlanAsync(
-		DirectoryNode root, string query, CancellationToken token = default )
-	{
-		return Task.Run( () => {
-			if( token.IsCancellationRequested ) {
-				return (null, 0, 0);
-			}
-			HashSet<string> expandedSnapshot = this._state.SnapshotExpandedPaths();
-			return TreeRules.TryFilterAndBuildPlan( root, query, expandedSnapshot, token, this._folderFilters );
-		} );
 	}
 
 	public (IReadOnlyList<string> Segments, string? FileName, bool NotifyOnFailure)? Activate()
@@ -620,6 +610,15 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		}
 	}
 
+	public void ReplaceExpandedPaths( IEnumerable<string> paths )
+	{
+		ArgumentNullException.ThrowIfNull( paths );
+		if( this.IsDisposed ) {
+			return;
+		}
+		this._state.ReplaceExpandedPaths( paths );
+	}
+
 	public IReadOnlyList<EntryRow> TakeSelectionToRestore()
 	{
 		IReadOnlyList<string> names = this._selectionToRestore;
@@ -645,11 +644,13 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 		}
 
 		this._isTreeLoadRunning = true;
+		bool loadedSuccessfully = false;
 		try {
 			bool nextFromServer = fromServer;
 			while( !this.IsDisposed ) {
 				this._pendingTreeReload = false;
 				this._pendingTreeReloadFromServer = false;
+				loadedSuccessfully = false;
 				this.IsTreeLoaded = false;
 				this.IsTreeLoading = true;
 				this.ClearLoadError();
@@ -664,22 +665,44 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 						}
 					} );
 					bool includeDeleted = this.ShowInactive;
-					DirectoryNode? root = !nextFromServer && this.HasKeptTree
-						? this._state.Tree
+					if( nextFromServer ) {
+						this._state.SnapshotStore.Invalidate( includeDeleted );
+					}
+
+					FolderTreeSnapshot? snapshot = !nextFromServer && this.HasKeptTree
+						? this._state.TreeSnapshot
 						: token.IsCancellationRequested
 							? null
-							: await Task.Run<DirectoryNode?>( async () =>
-								token.IsCancellationRequested
-									? null
-									: await this._directoryTree.LoadAsync( progress, includeDeleted, token ).ConfigureAwait( false ) );
+							: await this._state.SnapshotStore.GetOrLoadSnapshotAsync(
+								includeDeleted,
+								ct => Task.Run(
+									() => this._directoryTree.LoadSnapshotAsync( progress, includeDeleted, ct ),
+									ct ),
+								token );
 					if( token.IsCancellationRequested ) {
 						return;
 					}
-					if( root is not null && !ReferenceEquals( root, this._state.Tree ) ) {
-						this._state.TreeRefreshed( root );
+					if( snapshot is not null && this._state.SnapshotStore.NeedsOverlayResync( includeDeleted ) ) {
+						string vaultRoot = this.ResolveVaultRoot();
+						if( !string.IsNullOrWhiteSpace( vaultRoot ) ) {
+							FolderTreeSnapshot? resynced = await Task.Run(
+								() => QueryTree.ResyncLocalOverlay( snapshot, vaultRoot, token ),
+								token );
+							if( resynced is not null && this._state.SnapshotStore.TryApplyResyncOverlay( includeDeleted, snapshot, resynced ) ) {
+								snapshot = resynced;
+							} else if( this._state.SnapshotStore.GetSnapshot( includeDeleted ) is { } latest ) {
+								snapshot = latest;
+							}
+						}
 					}
-					if( root is not null && !this.IsDisposed && this.TreeLoaded is { } handler ) {
-						await handler( root );
+					if( snapshot is not null && !ReferenceEquals( snapshot, this._state.TreeSnapshot ) ) {
+						this._state.SnapshotRefreshed( snapshot, publishToStore: false );
+					}
+					if( snapshot is not null ) {
+						loadedSuccessfully = true;
+						if( !this.IsDisposed && this.TreeLoaded is { } handler ) {
+							await handler( snapshot );
+						}
 					}
 				}, ex => this.SetLoadError( "Loading directory tree", ex, "Failed to load folder tree" ) );
 
@@ -692,7 +715,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel
 			CtsHelper.CancelAndDispose( ref this._treeLoadCancellation );
 			if( !this.IsDisposed ) {
 				this.IsTreeLoading = false;
-				this.IsTreeLoaded = true;
+				if( loadedSuccessfully || this._state.TreeSnapshot is not null ) {
+					this.IsTreeLoaded = true;
+				}
 			}
 			this._isTreeLoadRunning = false;
 		}

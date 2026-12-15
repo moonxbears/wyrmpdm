@@ -48,68 +48,7 @@
 				Visibility="Collapsed" />
 
 			<Grid Grid.Row="2">
-				<TreeView
-					x:Name="FolderTree"
-					Padding="4,4,8,4"
-					VerticalAlignment="Stretch"
-					CanDragItems="False"
-					SelectionMode="Single"
-					Style="{StaticResource HackFolderTreeViewStyle}">
-					<TreeView.ItemTemplate>
-						<DataTemplate x:DataType="controls:TreeData">
-							<TreeViewItem
-								controls:RowSizing.BaseFontSize="14"
-								controls:RowSizing.BaseHeight="32"
-								CornerRadius="16"
-								DataContextChanged="TreeViewItem_DataContextChanged"
-								IsExpanded="{x:Bind IsExpanded, Mode=TwoWay}"
-								Loaded="TreeViewItem_Loaded"
-								Style="{StaticResource HackFolderTreeViewItemStyle}"
-								ToolTipService.ToolTip="{x:Bind TooltipText, Mode=OneWay}">
-								<StackPanel VerticalAlignment="Stretch" Orientation="Horizontal">
-									<StackPanel
-										x:Name="LeadingAdornersPanel"
-										VerticalAlignment="Stretch"
-										Orientation="Horizontal"
-										Visibility="Collapsed" />
-									<controls:FolderIcon
-										Margin="0,0,6,0"
-										VerticalAlignment="Center"
-										IconSize="20"
-										IsOpen="{x:Bind IsOpenFolder, Mode=OneWay}"
-										IsRoot="{x:Bind IsRootNode, Mode=OneWay}"
-										Origin="{x:Bind Origin, Mode=OneWay}" />
-									<TextBlock
-										Margin="0,0,6,0"
-										VerticalAlignment="Center"
-										FontWeight="{x:Bind NameFontWeight, Mode=OneWay}"
-										Text="{x:Bind Name}"
-										TextWrapping="NoWrap" />
-									<Border
-										MinWidth="20"
-										Margin="0,0,6,0"
-										Padding="6,1"
-										VerticalAlignment="Center"
-										Background="{ThemeResource HackSurfaceContainerHighBrush}"
-										CornerRadius="8"
-										Visibility="{x:Bind SubfolderCountVisibility, Mode=OneWay}">
-										<TextBlock
-											HorizontalAlignment="Center"
-											Foreground="{ThemeResource OnSurfaceVariantBrush}"
-											Style="{StaticResource LabelSmall}"
-											Text="{x:Bind SubfolderCountText, Mode=OneWay}" />
-									</Border>
-									<StackPanel
-										x:Name="TrailingAdornersPanel"
-										VerticalAlignment="Center"
-										Orientation="Horizontal"
-										Spacing="4"
-										Visibility="Collapsed" />
-								</StackPanel>
-							</TreeViewItem>
-						</DataTemplate>
-					</TreeView.ItemTemplate>
-				</TreeView>
+				<controls:FolderTreeViewport x:Name="FolderTree" />
 
 				<ContentPresenter x:Name="EmptyHost" Visibility="Collapsed" />
 

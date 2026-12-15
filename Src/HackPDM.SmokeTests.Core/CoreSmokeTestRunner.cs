@@ -39,8 +39,6 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 
-using TreeView = Microsoft.UI.Xaml.Controls.TreeView;
-
 namespace HackPDM.SmokeTests.Core;
 
 internal sealed record SmokeStepResult( string Name, bool Passed, long DurationMs, long MaxUiStallMs, string Detail );
@@ -70,7 +68,7 @@ public sealed class CoreSmokeContext
 {
 	public IEditionServiceProvider Services => HackAppHost.Services;
 	public HackFileManagerView? Page { get; set; }
-	public TreeData? Directory { get; set; }
+	public FolderRowSnapshot? Directory { get; set; }
 
 	public FrameworkElement WindowRoot => (FrameworkElement)HackApp.Window!.Content!;
 	public HomeView? Home => HackApp.HomePage;
@@ -106,7 +104,7 @@ public sealed class CoreSmokeContext
 	public Task WaitStable( Func<int> value, int quietMs = 750 )
 		=> CoreSmokeTestRunner.WaitStable( value, quietMs );
 
-	public IEnumerable<TreeData> AllTreeNodes( TreeView tree ) => CoreSmokeTestRunner.AllTreeNodes( tree );
+	public IEnumerable<FolderRowSnapshot> AllTreeNodes( FolderTreeViewport tree ) => CoreSmokeTestRunner.AllTreeNodes( tree );
 
 	public Task WaitUntilLocatedAsync( string fileName, string what )
 		=> CoreSmokeTestRunner.WaitUntilLocatedAsync( fileName, what );
@@ -224,7 +222,7 @@ internal static class CoreSmokeTestRunner
 
 		if( IsPerfOnly )
 		{
-			if( await Step( "entries list responsiveness", () => EntriesResponsivenessStepAsync( ctx, ctx.Page!, ctx.Directory! ) ) )
+			if( await Step( "entries list responsiveness", () => EntriesResponsivenessStepAsync( ctx, ctx.Page!, ctx.Directory!.Value ) ) )
 				_stoppedEarly = true;
 			return false;
 		}
@@ -321,36 +319,37 @@ internal static class CoreSmokeTestRunner
 
 	private static async Task<string> LoadDirectoryTreeStepAsync( CoreSmokeContext ctx )
 	{
-		var vm = ctx.Page!.ViewModel;
-		var tree = ctx.Page.GetOdooDirectoryTree();
+		HackFileManagerViewModel vm = ctx.Page!.ViewModel;
+		FolderTreeViewport tree = ctx.Page.GetOdooDirectoryTree();
 		string? wanted = Env( "HACKPDM_SMOKE_DIRECTORY" );
-		bool MatchesWanted( TreeData d )
+		bool MatchesWanted( FolderRowSnapshot d )
 			=> wanted is not { Length: > 0 } || string.Equals( d.Name, wanted, StringComparison.OrdinalIgnoreCase );
-		IEnumerable<TreeData> Nodes() => AllTreeNodes( tree );
-		static string FormatNodes( IEnumerable<TreeData> list )
+		IEnumerable<FolderRowSnapshot> Nodes() => AllTreeNodes( tree );
+		static string FormatNodes( IEnumerable<FolderRowSnapshot> list )
 			=> string.Join( ", ", list.Select( d => $"{d.FullPath}#{d.DirectoryId}" ) );
 
 		await WaitUntil( () => vm.IsTreeLoaded && Nodes().Any( d => d.DirectoryId is > 0 && MatchesWanted( d ) ),
 			"directory tree loaded from server", () => $"[{FormatNodes( Nodes() )}] treeLoaded={vm.IsTreeLoaded}" );
 
-		List<TreeData> all = [ .. Nodes() ];
-		ctx.Directory = wanted is { Length: > 0 }
-			? all.FirstOrDefault( MatchesWanted )
-			: all.FirstOrDefault( d => d.DirectoryId is > 0 && !d.HasSubfolders )
-				?? all.FirstOrDefault( d => d.DirectoryId is > 0 );
-		Require( ctx.Directory is not null,
+		List<FolderRowSnapshot> all = [ .. Nodes() ];
+		FolderRowSnapshot? chosen = wanted is { Length: > 0 }
+			? all.Where( MatchesWanted ).Cast<FolderRowSnapshot?>().FirstOrDefault()
+			: all.Where( d => d.DirectoryId is > 0 && !d.HasChildren ).Cast<FolderRowSnapshot?>().FirstOrDefault()
+				?? all.Where( d => d.DirectoryId is > 0 ).Cast<FolderRowSnapshot?>().FirstOrDefault();
+		Require( chosen is not null,
 			$"directory '{wanted ?? "<any remote>"}' not in tree: [{FormatNodes( all )}]"
 			+ $"; root={OdooDefaults.Instance.HpDirectoryRoot?.name}#{OdooDefaults.Instance.HpDirectoryRoot?.id}" );
-		return $"{all.Count} nodes; opening {ctx.Directory!.FullPath} (id {ctx.Directory.DirectoryId})";
+		ctx.Directory = chosen;
+		return $"{all.Count} nodes; opening {chosen!.Value.FullPath} (id {chosen.Value.DirectoryId})";
 	}
 
 	private static async Task<string> OpenDirectoryStepAsync( CoreSmokeContext ctx )
 	{
-		var page = ctx.Page!;
-		var vm = page.ViewModel;
+		HackFileManagerView page = ctx.Page!;
+		HackFileManagerViewModel vm = page.ViewModel;
 		int min = EnvInt( "HACKPDM_SMOKE_MIN_ENTRIES", 1 );
 
-		await SelectTreeDirAsync( page, ctx.Directory!, "tree selection applied" );
+		await SelectTreeDirAsync( page, ctx.Directory!.Value, "tree selection applied" );
 		var master = vm.Entries;
 		await WaitUntil( () => master.Count >= min && page.TreeSelectionTask is { IsCompleted: true },
 			$">= {min} entries listed", () => $"{master.Count} listed" );
@@ -386,23 +385,24 @@ internal static class CoreSmokeTestRunner
 			?? throw new InvalidOperationException( "no entry selected before leaving" );
 		EntryRow firstRow = oldVm.Entries[ 0 ];
 		FileManagerState fmState = ctx.Services.GetRequired<FileManagerState>();
-		var keptTree = fmState.Tree;
+		FolderTreeSnapshot? keptSnapshot = fmState.TreeSnapshot;
 
 		await NavigateToAsync<ProfileManagerView>( NavPageId.ProfileManager, "Profile Manager shown" );
 		Require( oldVm.IsDisposed, "the file manager's view model was not disposed when its page was left" );
 
-		var sw = Stopwatch.StartNew();
-		var page = ctx.Page = await NavigateToAsync<HackFileManagerView>(
+		Stopwatch sw = Stopwatch.StartNew();
+		HackFileManagerView page = ctx.Page = await NavigateToAsync<HackFileManagerView>(
 			NavPageId.FileManager, "file manager shown again", p => p != before );
-		var vm = page.ViewModel;
+		HackFileManagerViewModel vm = page.ViewModel;
+		FolderTreeViewport tree = page.GetOdooDirectoryTree();
 		Require( !ReferenceEquals( vm, oldVm ), "the view model was reused instead of made for the new visit" );
 
-		await WaitUntil( () => vm.IsListLoaded && page.LastSelectedNode?.LinkedData.FullPath == folder,
-			$"folder {folder} selected again", () => $"selected {page.LastSelectedNode?.LinkedData.FullPath ?? "nothing"}" );
+		await WaitUntil( () => vm.IsListLoaded && string.Equals( tree.SelectedNodePath, folder, StringComparison.OrdinalIgnoreCase ),
+			$"folder {folder} selected again", () => $"selected {tree.SelectedNodePath ?? "nothing"}" );
 		await WaitUntil( () => vm.SelectedEntries.Any( r => r.Name == selected.Name ), $"{selected.Name} selected again" );
 		await WaitUntil( () => vm.OHistories.Count > 0, "history tab filled again" );
 
-		Require( ReferenceEquals( fmState.Tree, keptTree ),
+		Require( ReferenceEquals( fmState.TreeSnapshot, keptSnapshot ),
 			"the directory tree was fetched again instead of kept" );
 		Require( vm.Entries.Any( r => ReferenceEquals( r, firstRow ) ),
 			"the folder's rows were fetched again instead of kept" );
@@ -440,16 +440,16 @@ internal static class CoreSmokeTestRunner
 		return $"{edited.Name} rebuilt, {others.Count} other rows untouched, added + removed a row, badge shown";
 	}
 
-	private static async Task<string> EntriesResponsivenessStepAsync( CoreSmokeContext ctx, HackFileManagerView page, TreeData directory )
+	private static async Task<string> EntriesResponsivenessStepAsync( CoreSmokeContext ctx, HackFileManagerView page, FolderRowSnapshot directory )
 	{
-		var vm = page.ViewModel;
-		var settle = await WatchStallsAsync( 3000 );
+		HackFileManagerViewModel vm = page.ViewModel;
+		(long Max, long LastBusyMs) settle = await WatchStallsAsync( 3000 );
 		int realized = CountRealizedEntryRows( page );
 
 		long selectMax = 0;
 		for( int i = 0; i < 5 && i < vm.Entries.Count; i++ )
 		{
-			var sw = Stopwatch.StartNew();
+			Stopwatch sw = Stopwatch.StartNew();
 			page.SelectEntriesForTest( vm.Entries[ i * 7 % vm.Entries.Count ] );
 			selectMax = Math.Max( selectMax, Math.Max( sw.ElapsedMilliseconds, ( await WatchStallsAsync( 300 ) ).Max ) );
 		}
@@ -460,13 +460,19 @@ internal static class CoreSmokeTestRunner
 			return shot + await _extension.CaptureAccessibilityShotsAsync( ctx, page );
 
 		string reopen = "no parent folder";
-		if( directory.Parent is { DirectoryId: > 0 } parent )
+		FolderTreeViewport tree = page.GetOdooDirectoryTree();
+		if( tree.TreeProjection is { } proj
+			&& proj.GetParent( directory.NodeId ) is { IsValid: true } parentId )
 		{
-			await SelectTreeDirAsync( page, parent, "parent folder selected" );
-			await WatchStallsAsync( 1500 );
-			await SelectTreeDirAsync( page, directory, "folder selected again" );
-			var again = await WatchStallsAsync( 3000 );
-			reopen = $"max stall {again.Max} ms, busy until +{again.LastBusyMs} ms";
+			FolderRowSnapshot parent = CreateRowSnapshot( proj, parentId.Index );
+			if( parent.DirectoryId > 0 )
+			{
+				await SelectTreeDirAsync( page, parent, "parent folder selected" );
+				await WatchStallsAsync( 1500 );
+				await SelectTreeDirAsync( page, directory, "folder selected again" );
+				(long Max, long LastBusyMs) again = await WatchStallsAsync( 3000 );
+				reopen = $"max stall {again.Max} ms, busy until +{again.LastBusyMs} ms";
+			}
 		}
 
 		string mode = vm.IsGroupingEnabled ? "grouped" : "table";
@@ -766,11 +772,13 @@ internal static class CoreSmokeTestRunner
 	private static EntryRow? FindEntry( HackFileManagerViewModel vm, string name )
 		=> vm.Entries.FirstOrDefault( e => e.Name == name );
 
-	private static Task SelectTreeDirAsync( HackFileManagerView page, TreeData dir, string what )
+	private static Task SelectTreeDirAsync( HackFileManagerView page, FolderRowSnapshot dir, string what )
 	{
-		var node = dir.Node;
-		dir.EnsureVisible( page.GetOdooDirectoryTree() );
-		return WaitUntil( () => page.LastSelectedNode == node, what );
+		FolderTreeViewport tree = page.GetOdooDirectoryTree();
+		_ = tree.TrySelectByNameOrPath( dir.FullPath, out string? _ );
+		return WaitUntil(
+			() => tree.SelectedNodeId == dir.NodeId && string.Equals( tree.SelectedNodePath, dir.FullPath, StringComparison.OrdinalIgnoreCase ),
+			what );
 	}
 
 	internal static async Task<TPage> NavigateToAsync<TPage>(
@@ -829,9 +837,40 @@ internal static class CoreSmokeTestRunner
 		}
 	}
 
-	internal static IEnumerable<TreeData> AllTreeNodes( TreeView tree ) => Flatten( tree.RootNodes.Select( n => n.LinkedData ) );
-	private static IEnumerable<TreeData> Flatten( IEnumerable<TreeData> nodes )
-		=> nodes.SelectMany( n => Flatten( n.Node?.Children.Select( c => c.LinkedData ) ?? [] ).Prepend( n ) );
+	internal static IEnumerable<FolderRowSnapshot> AllTreeNodes( FolderTreeViewport tree )
+	{
+		if( tree.TreeProjection is not { } proj )
+			yield break;
+
+		FolderTreeSnapshot snapshot = proj.Snapshot;
+		for( int i = 0; i < snapshot.Count; i++ )
+		{
+			if( !snapshot.IsTombstoned( i ) )
+				yield return CreateRowSnapshot( proj, i );
+		}
+	}
+
+	private static FolderRowSnapshot CreateRowSnapshot( FolderTreeProjection proj, int index )
+	{
+		FolderTreeSnapshot snapshot = proj.Snapshot;
+		ref readonly TreeNodeRecord rec = ref snapshot.GetRecord( index );
+		FolderNodeId nodeId = new( index );
+		return new FolderRowSnapshot(
+			nodeId,
+			proj.FindVisibleRow( nodeId ),
+			snapshot.GetName( index ),
+			snapshot.MaterializeFullPath( index ),
+			rec.DirectoryId,
+			FolderTreeProjection.ResolveOrigin( in rec ),
+			rec.Depth,
+			rec.IsDeleted,
+			rec.ExistsLocally,
+			rec.ChildCount > 0,
+			proj.IsNodeExpanded( nodeId ),
+			proj.IsLastSibling( nodeId ),
+			proj.SelectedNode == nodeId,
+			IsDirectMatch: false );
+	}
 
 	internal static async Task WaitUntil( Func<bool> condition, string what, Func<string>? detail = null )
 	{

@@ -52,7 +52,7 @@ public sealed class FileManagerState( Func<string, bool>? directoryExists = null
 	private readonly Lock _entriesGate = new();
 	private readonly Dictionary<EntriesCacheKey, LinkedListNode<EntriesCacheEntry>> _entriesByKey = new( EntriesCacheKeyComparer.Instance );
 	private readonly LinkedList<EntriesCacheEntry> _entriesLru = new();
-	private DirectoryNode? _tree;
+	private FolderTreeSnapshot? _treeSnapshot;
 	private string? _selectedPath;
 	private FileManagerRefresh _stale;
 	private string? _activeEntriesPath;
@@ -61,35 +61,23 @@ public sealed class FileManagerState( Func<string, bool>? directoryExists = null
 	private PendingLocateRequest? _pendingLocate;
 
 	public ISessionStateBag Extensions { get; } = new SessionStateBag();
+	public TreeSnapshotStore SnapshotStore { get; } = new();
+	public Lock TreeGate { get; } = new();
 
-	public DirectoryNode? Tree
-	{
-		get
-		{
-			lock( this._entriesGate ) {
-				return this._tree;
-			}
-		}
-		set
-		{
-			lock( this._entriesGate ) {
-				this._tree = value;
-			}
-		}
+	public FolderTreeSnapshot? TreeSnapshot {
+		get => Volatile.Read( ref this._treeSnapshot );
+		set => Volatile.Write( ref this._treeSnapshot, value );
 	}
 
 	public DirectoryRef? SelectedDirectory { get; set; }
 
-	public string? SelectedPath
-	{
-		get
-		{
+	public string? SelectedPath {
+		get {
 			lock( this._entriesGate ) {
 				return this._selectedPath;
 			}
 		}
-		set
-		{
+		set {
 			lock( this._entriesGate ) {
 				this._selectedPath = value;
 			}
@@ -97,6 +85,14 @@ public sealed class FileManagerState( Func<string, bool>? directoryExists = null
 	}
 
 	public HashSet<string> ExpandedPaths { get; } = new( StringComparer.OrdinalIgnoreCase );
+
+	public bool HasExpandedPaths {
+		get {
+			lock( this._entriesGate ) {
+				return this.ExpandedPaths.Count > 0;
+			}
+		}
+	}
 	public IReadOnlyList<string> SelectedEntryNames { get; set; } = [];
 	public string ActiveWorkspaceTabId { get; set; } = DefaultEntriesTabId;
 	public string? SelectedDetailTab { get; set; }
@@ -105,16 +101,13 @@ public sealed class FileManagerState( Func<string, bool>? directoryExists = null
 	public string? GroupField { get; set; }
 	public (string Field, bool Descending)? Sort { get; set; }
 
-	public FileManagerRefresh Stale
-	{
-		get
-		{
+	public FileManagerRefresh Stale {
+		get {
 			lock( this._entriesGate ) {
 				return this._stale;
 			}
 		}
-		private set
-		{
+		private set {
 			lock( this._entriesGate ) {
 				this._stale = value;
 			}
@@ -123,8 +116,7 @@ public sealed class FileManagerState( Func<string, bool>? directoryExists = null
 
 	public int StaleVersion => Volatile.Read( ref this._staleVersion );
 
-	public int LivePages
-	{
+	public int LivePages {
 		get => Volatile.Read( ref this._livePages );
 		set => Volatile.Write( ref this._livePages, value );
 	}
@@ -194,11 +186,14 @@ public sealed class FileManagerState( Func<string, bool>? directoryExists = null
 		this.Extensions.NotifyStale();
 	}
 
-	public void TreeRefreshed( DirectoryNode tree )
+	public void SnapshotRefreshed( FolderTreeSnapshot snapshot, bool publishToStore = true )
 	{
-		ArgumentNullException.ThrowIfNull( tree );
+		ArgumentNullException.ThrowIfNull( snapshot );
+		if( publishToStore ) {
+			this.SnapshotStore.PublishSnapshot( snapshot.IncludeDeleted, snapshot );
+		}
+		Volatile.Write( ref this._treeSnapshot, snapshot );
 		lock( this._entriesGate ) {
-			this._tree = tree;
 			this._stale &= ~FileManagerRefresh.Tree;
 		}
 	}
@@ -226,10 +221,23 @@ public sealed class FileManagerState( Func<string, bool>? directoryExists = null
 		}
 	}
 
+	public void ReplaceExpandedPaths( IEnumerable<string> paths )
+	{
+		ArgumentNullException.ThrowIfNull( paths );
+		lock( this._entriesGate ) {
+			this.ExpandedPaths.Clear();
+			foreach( string path in paths ) {
+				if( !string.IsNullOrWhiteSpace( path ) ) {
+					this.ExpandedPaths.Add( path );
+				}
+			}
+		}
+	}
+
 	public void LocalFilesChanged( IReadOnlyList<LocalFileChange>? changes, Func<string, bool>? directoryExists = null )
 	{
 		bool live = this.LivePages > 0;
-		(DirectoryNode? treeSnapshot, string? activePath) = this.CaptureTreeAndActivePath();
+		(FolderTreeSnapshot? treeSnapshot, string? activePath) = this.CaptureSnapshotAndActivePath();
 		if( changes is null || changes.Count > 250 ) {
 			if( live ) {
 				this.InvalidateBackgroundCachedFolders( activePath, static ( cachedPath, active ) => !PwaPaths.SameTreePath( cachedPath, active ) );
@@ -245,9 +253,12 @@ public sealed class FileManagerState( Func<string, bool>? directoryExists = null
 			LocalFileChange change = changes[ i ];
 			string? itemPath = PwaPaths.ToServerName( change.FullPath );
 			bool isDir = change.IsDirectory
-				|| ( change.Kind != LocalChangeKind.Deleted && checkDirectory is not null && checkDirectory( change.FullPath ) )
-				|| ( change.Kind == LocalChangeKind.Deleted && treeSnapshot is not null
-					&& PwaPaths.Segments( itemPath ) is { Length: > 0 } segs && treeSnapshot.FindBySegments( segs ) is not null );
+				|| ( change.Kind != LocalChangeKind.Deleted && checkDirectory is not null && checkDirectory( change.FullPath ) );
+			if( !isDir && change.Kind == LocalChangeKind.Deleted
+				&& treeSnapshot is not null
+				&& PwaPaths.Segments( itemPath ) is { Length: > 0 } segs ) {
+				isDir = treeSnapshot.TryFindBySegments( segs, out _ );
+			}
 
 			if( isDir ) {
 				what |= FileManagerRefresh.Tree;
@@ -282,7 +293,7 @@ public sealed class FileManagerState( Func<string, bool>? directoryExists = null
 	public void Reset()
 	{
 		lock( this._entriesGate ) {
-			this._tree = null;
+			Volatile.Write( ref this._treeSnapshot, null );
 			this.SelectedDirectory = null;
 			this._selectedPath = null;
 			this.ExpandedPaths.Clear();
@@ -291,6 +302,7 @@ public sealed class FileManagerState( Func<string, bool>? directoryExists = null
 			this.ActiveWorkspaceTabId = DefaultEntriesTabId;
 			this._stale = FileManagerRefresh.None;
 		}
+		this.SnapshotStore.Clear();
 		Interlocked.Exchange( ref this._pendingLocate, null );
 		this.Extensions.ClearAll();
 	}
@@ -301,10 +313,11 @@ public sealed class FileManagerState( Func<string, bool>? directoryExists = null
 		return new EntriesCacheKey( normalized, includeDeleted );
 	}
 
-	private (DirectoryNode? Tree, string? ActivePath) CaptureTreeAndActivePath()
+	private (FolderTreeSnapshot? Snapshot, string? ActivePath) CaptureSnapshotAndActivePath()
 	{
+		FolderTreeSnapshot? snapshot = Volatile.Read( ref this._treeSnapshot );
 		lock( this._entriesGate ) {
-			return (this._tree, this._selectedPath ?? this._activeEntriesPath);
+			return (snapshot, this._selectedPath ?? this._activeEntriesPath);
 		}
 	}
 
@@ -379,5 +392,316 @@ public sealed class FileManagerState( Func<string, bool>? directoryExists = null
 		return Interlocked.Exchange( ref this._pendingLocate, null ) is { } p
 			? (p.Segments, p.FileName, p.NotifyOnFailure)
 			: null;
+	}
+}
+
+/// <summary>
+/// Thread-safe snapshot store keyed by <c>includeDeleted</c> with single-flight load coalescing,
+/// atomic <see cref="Volatile"/> publication, and a 4,096-entry epoch-journaled watcher delta ring buffer.
+/// </summary>
+public sealed class TreeSnapshotStore
+{
+	public const int DeltaRingCapacity = 4_096;
+
+	private readonly record struct WatcherDeltaEntry( long Epoch, string[] SegmentsBelowRoot, bool Created );
+
+	private sealed class SnapshotSlot
+	{
+		public FolderTreeSnapshot? Snapshot;
+		public InFlightLoad? InFlight;
+		public long Generation;
+		public bool NeedsOverlayResync;
+	}
+
+	private sealed class InFlightLoad(
+		Lock gate,
+		CancellationTokenSource sharedCts,
+		long startJournalEpoch,
+		long generation )
+	{
+		private readonly Lock _gate = gate;
+		public readonly CancellationTokenSource SharedCts = sharedCts;
+		public readonly TaskCompletionSource<FolderTreeSnapshot?> Completion = new( TaskCreationOptions.RunContinuationsAsynchronously );
+		public readonly long StartJournalEpoch = startJournalEpoch;
+		public readonly long Generation = generation;
+		public int WaiterCount = 1;
+		public bool Completed;
+
+		public void ReleaseWaiter()
+		{
+			lock( this._gate ) {
+				if( this.WaiterCount > 0 ) {
+					this.WaiterCount--;
+				}
+				if( this.WaiterCount == 0 && !this.Completed ) {
+					try {
+						this.SharedCts.Cancel();
+					} catch( ObjectDisposedException ) {
+					}
+				}
+			}
+		}
+
+		public void MarkCompletedAndDispose()
+		{
+			lock( this._gate ) {
+				this.Completed = true;
+			}
+			this.SharedCts.Dispose();
+		}
+	}
+
+	private readonly Lock _gate = new();
+	private readonly SnapshotSlot _activeSlot = new();
+	private readonly SnapshotSlot _withDeletedSlot = new();
+	private readonly WatcherDeltaEntry[] _deltaRing = new WatcherDeltaEntry[ DeltaRingCapacity ];
+	private int _ringHead;
+	private int _ringCount;
+	private long _journalEpoch;
+	private long _evictedUpToEpoch;
+
+	public long JournalEpoch => Volatile.Read( ref this._journalEpoch );
+
+	public bool TryGetSnapshot( bool includeDeleted, [MaybeNullWhen( false )] out FolderTreeSnapshot snapshot )
+	{
+		SnapshotSlot slot = this.GetSlot( includeDeleted );
+		snapshot = Volatile.Read( ref slot.Snapshot );
+		return snapshot is not null;
+	}
+
+	public FolderTreeSnapshot? GetSnapshot( bool includeDeleted )
+	{
+		return Volatile.Read( ref this.GetSlot( includeDeleted ).Snapshot );
+	}
+
+	public bool NeedsOverlayResync( bool includeDeleted )
+	{
+		lock( this._gate ) {
+			return this.GetSlot( includeDeleted ).NeedsOverlayResync;
+		}
+	}
+
+	public void PublishSnapshot( bool includeDeleted, FolderTreeSnapshot? snapshot )
+	{
+		SnapshotSlot slot = this.GetSlot( includeDeleted );
+		lock( this._gate ) {
+			slot.Generation++;
+			slot.InFlight = null;
+			slot.NeedsOverlayResync = false;
+			Volatile.Write( ref slot.Snapshot, snapshot );
+		}
+	}
+
+	public bool TryCompareExchangeSnapshot(
+		bool includeDeleted,
+		FolderTreeSnapshot? expected,
+		FolderTreeSnapshot? replacement )
+	{
+		SnapshotSlot slot = this.GetSlot( includeDeleted );
+		return ReferenceEquals( Interlocked.CompareExchange( ref slot.Snapshot, replacement, expected ), expected );
+	}
+
+	public bool TryApplyResyncOverlay(
+		bool includeDeleted,
+		FolderTreeSnapshot expectedCurrent,
+		FolderTreeSnapshot? resyncedSnapshot )
+	{
+		ArgumentNullException.ThrowIfNull( expectedCurrent );
+		SnapshotSlot slot = this.GetSlot( includeDeleted );
+		lock( this._gate ) {
+			FolderTreeSnapshot? current = Volatile.Read( ref slot.Snapshot );
+			if( !ReferenceEquals( current, expectedCurrent ) ) {
+				return false;
+			}
+			slot.NeedsOverlayResync = false;
+			if( resyncedSnapshot is not null ) {
+				Volatile.Write( ref slot.Snapshot, resyncedSnapshot );
+			}
+			return true;
+		}
+	}
+
+	public async Task<FolderTreeSnapshot?> GetOrLoadSnapshotAsync(
+		bool includeDeleted,
+		Func<CancellationToken, Task<FolderTreeSnapshot?>> loader,
+		CancellationToken cancellationToken = default )
+	{
+		ArgumentNullException.ThrowIfNull( loader );
+		cancellationToken.ThrowIfCancellationRequested();
+
+		SnapshotSlot slot = this.GetSlot( includeDeleted );
+		if( Volatile.Read( ref slot.Snapshot ) is { } cached ) {
+			return cached;
+		}
+
+		InFlightLoad flight;
+		bool isLeader;
+		lock( this._gate ) {
+			if( Volatile.Read( ref slot.Snapshot ) is { } lockedCached ) {
+				return lockedCached;
+			}
+			if( slot.InFlight is { } existing && !existing.SharedCts.IsCancellationRequested ) {
+				existing.WaiterCount++;
+				flight = existing;
+				isLeader = false;
+			} else {
+				CancellationTokenSource sharedCts = new();
+				flight = new InFlightLoad( this._gate, sharedCts, this._journalEpoch, slot.Generation );
+				slot.InFlight = flight;
+				isLeader = true;
+			}
+		}
+
+		if( isLeader ) {
+			_ = this.DriveSingleFlightLoadAsync( slot, flight, loader );
+		}
+
+		try {
+			return await flight.Completion.Task.WaitAsync( cancellationToken ).ConfigureAwait( false );
+		} finally {
+			flight.ReleaseWaiter();
+		}
+	}
+
+	public bool ApplyLocalDelta( ReadOnlySpan<string> segmentsBelowRoot, bool created )
+	{
+		for( int i = 0; i < segmentsBelowRoot.Length; i++ ) {
+			if( string.IsNullOrEmpty( segmentsBelowRoot[ i ] ) ) {
+				return false;
+			}
+		}
+
+		string[] copy = segmentsBelowRoot.IsEmpty ? [] : segmentsBelowRoot.ToArray();
+		bool anyChanged = false;
+		lock( this._gate ) {
+			long epoch = Interlocked.Increment( ref this._journalEpoch );
+			this.AppendJournalEntryLocked( new WatcherDeltaEntry( epoch, copy, created ) );
+
+			anyChanged |= ApplyDeltaToSlotLocked( this._activeSlot, copy, created );
+			anyChanged |= ApplyDeltaToSlotLocked( this._withDeletedSlot, copy, created );
+		}
+		return anyChanged;
+	}
+
+	public void Invalidate( bool? includeDeleted = null )
+	{
+		lock( this._gate ) {
+			if( includeDeleted is null or false ) {
+				InvalidateSlotLocked( this._activeSlot );
+			}
+			if( includeDeleted is null or true ) {
+				InvalidateSlotLocked( this._withDeletedSlot );
+			}
+		}
+	}
+
+	public void Clear()
+	{
+		lock( this._gate ) {
+			InvalidateSlotLocked( this._activeSlot );
+			InvalidateSlotLocked( this._withDeletedSlot );
+			Array.Clear( this._deltaRing );
+			this._ringHead = 0;
+			this._ringCount = 0;
+			this._evictedUpToEpoch = this._journalEpoch;
+		}
+	}
+
+	private async Task DriveSingleFlightLoadAsync(
+		SnapshotSlot slot,
+		InFlightLoad flight,
+		Func<CancellationToken, Task<FolderTreeSnapshot?>> loader )
+	{
+		try {
+			FolderTreeSnapshot? loaded = await loader( flight.SharedCts.Token ).ConfigureAwait( false );
+			FolderTreeSnapshot? result;
+			lock( this._gate ) {
+				if( ReferenceEquals( slot.InFlight, flight ) ) {
+					slot.InFlight = null;
+				}
+				if( slot.Generation != flight.Generation ) {
+					result = Volatile.Read( ref slot.Snapshot );
+				} else if( loaded is not null ) {
+					if( flight.StartJournalEpoch < this._evictedUpToEpoch ) {
+						slot.NeedsOverlayResync = true;
+					}
+					loaded = this.ReplayJournalDeltasLocked( loaded, flight.StartJournalEpoch );
+					Volatile.Write( ref slot.Snapshot, loaded );
+					result = loaded;
+				} else {
+					result = null;
+				}
+			}
+			flight.Completion.TrySetResult( result );
+		} catch( OperationCanceledException oce ) {
+			lock( this._gate ) {
+				if( ReferenceEquals( slot.InFlight, flight ) ) {
+					slot.InFlight = null;
+				}
+			}
+			flight.Completion.TrySetCanceled( oce.CancellationToken );
+		} catch( Exception ex ) {
+			lock( this._gate ) {
+				if( ReferenceEquals( slot.InFlight, flight ) ) {
+					slot.InFlight = null;
+				}
+			}
+			flight.Completion.TrySetException( ex );
+		} finally {
+			flight.MarkCompletedAndDispose();
+		}
+	}
+
+	private void AppendJournalEntryLocked( WatcherDeltaEntry entry )
+	{
+		int writeIdx;
+		if( this._ringCount == DeltaRingCapacity ) {
+			writeIdx = this._ringHead;
+			this._evictedUpToEpoch = this._deltaRing[ this._ringHead ].Epoch;
+			this._ringHead = ( this._ringHead + 1 ) % DeltaRingCapacity;
+		} else {
+			writeIdx = ( this._ringHead + this._ringCount ) % DeltaRingCapacity;
+			this._ringCount++;
+		}
+		this._deltaRing[ writeIdx ] = entry;
+	}
+
+	private FolderTreeSnapshot ReplayJournalDeltasLocked( FolderTreeSnapshot snapshot, long afterEpoch )
+	{
+		FolderTreeSnapshot current = snapshot;
+		for( int i = 0; i < this._ringCount; i++ ) {
+			int idx = ( this._ringHead + i ) % DeltaRingCapacity;
+			WatcherDeltaEntry entry = this._deltaRing[ idx ];
+			if( entry.Epoch > afterEpoch ) {
+				current = current.ApplyLocalDelta( entry.SegmentsBelowRoot, entry.Created, out _, out _ );
+			}
+		}
+		return current;
+	}
+
+	private static bool ApplyDeltaToSlotLocked( SnapshotSlot slot, ReadOnlySpan<string> segments, bool created )
+	{
+		FolderTreeSnapshot? current = Volatile.Read( ref slot.Snapshot );
+		if( current is null ) {
+			return false;
+		}
+		FolderTreeSnapshot updated = current.ApplyLocalDelta( segments, created, out _, out bool changed );
+		if( changed ) {
+			Volatile.Write( ref slot.Snapshot, updated );
+		}
+		return changed;
+	}
+
+	private static void InvalidateSlotLocked( SnapshotSlot slot )
+	{
+		slot.Generation++;
+		slot.InFlight = null;
+		slot.NeedsOverlayResync = false;
+		Volatile.Write( ref slot.Snapshot, null );
+	}
+
+	private SnapshotSlot GetSlot( bool includeDeleted )
+	{
+		return includeDeleted ? this._withDeletedSlot : this._activeSlot;
 	}
 }

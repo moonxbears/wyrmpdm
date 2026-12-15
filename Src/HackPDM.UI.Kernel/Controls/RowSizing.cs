@@ -18,7 +18,6 @@ using Microsoft.UI.Xaml.Media;
 using WinUI.TableView;
 
 using BindableAttribute = Microsoft.UI.Xaml.Data.BindableAttribute;
-using TreeView = Microsoft.UI.Xaml.Controls.TreeView;
 
 namespace HackPDM.Controls;
 
@@ -145,7 +144,6 @@ public static class RowSizing
 {
 	private const double TableMinGap = 4;
 	private const double IconVerticalPadTotal = 4.0;
-	private const double FolderIconVerticalPadTotal = 10.0;
 	private const double GroupedEntryBaseHeight = DisplaySettings.DefaultRowHeight;
 	private const double IconBaseRatio = 29.0 / 24.0;
 	private const double GroupedIconHorizontalPad = 6.0;
@@ -211,7 +209,6 @@ public static class RowSizing
 
 	private static Func<ITypographyController?>? s_typographyResolver;
 	private static Func<IUiConfigStore?>? s_configStoreResolver;
-	private static Func<IReadOnlyList<IFolderTreeNodeAdorner>>? s_adornersResolver;
 	private static IReadOnlyList<GroupedColumnLayoutItem>? s_lastGroupedLayout;
 	private static int s_settingsRevision = 1;
 	private static int s_registrationsSincePrune;
@@ -241,15 +238,13 @@ public static class RowSizing
 
 	internal static int SettingsRevision => s_settingsRevision;
 
-	/// <summary>Configures typography, config store, and folder-tree adorner resolvers supplied by the host.</summary>
+	/// <summary>Configures typography and config store resolvers supplied by the host.</summary>
 	public static void Configure(
 		Func<ITypographyController?>? typographyResolver,
-		Func<IUiConfigStore?>? configStoreResolver,
-		Func<IReadOnlyList<IFolderTreeNodeAdorner>>? adornersResolver = null )
+		Func<IUiConfigStore?>? configStoreResolver )
 	{
 		s_typographyResolver = typographyResolver;
 		s_configStoreResolver = configStoreResolver;
-		s_adornersResolver = adornersResolver;
 	}
 
 	public static double GetBaseHeight( DependencyObject element )
@@ -413,17 +408,7 @@ public static class RowSizing
 		ForEachAlive( s_groupedColumnSets, widths => widths.UpdateScale( scale, groupedIconWidth ) );
 		GroupedColumnsChanged?.Invoke();
 
-		HashSet<TreeView> treesToRefresh = [];
-		ForEachAlive( s_rows, element => Apply( element, treesToRefresh ) );
-
-		IReadOnlyList<IFolderTreeNodeAdorner>? adorners = s_adornersResolver?.Invoke();
-		if( adorners is { Count: > 0 } ) {
-			foreach( TreeView tree in treesToRefresh ) {
-				for( int i = 0; i < adorners.Count; i++ ) {
-					adorners[ i ].OnThemeOrLayoutChanged( tree, tree.SelectedNode, refreshBrushes: false );
-				}
-			}
-		}
+		ForEachAlive( s_rows, element => Apply( element ) );
 	}
 
 	private static void ForEachAlive<T>( List<WeakReference<T>> list, Action<T> action ) where T : class
@@ -473,10 +458,8 @@ public static class RowSizing
 						ApplyTableRowIfStale( container, tv );
 					}
 				};
-			} else if( element is TreeViewItem item ) {
-				item.Loaded += static ( sender, _ ) => ApplyTreeItemVisualsIfStale( ( TreeViewItem )sender, Typography );
 			} else if( element is ListViewItem listItem ) {
-				listItem.Loaded += static ( sender, _ ) => Apply( ( FrameworkElement )sender, treesToRefresh: null );
+				listItem.Loaded += static ( sender, _ ) => Apply( ( FrameworkElement )sender );
 			} else if( element is Grid grid ) {
 				grid.Loaded += static ( sender, _ ) => {
 					if( GetScalesColumns( ( Grid )sender ) ) {
@@ -485,7 +468,7 @@ public static class RowSizing
 				};
 			}
 		}
-		Apply( element, treesToRefresh: null );
+		Apply( element );
 	}
 
 	private static void ScaleGridColumns( Grid grid )
@@ -504,7 +487,7 @@ public static class RowSizing
 		}
 	}
 
-	private static void Apply( FrameworkElement element, HashSet<TreeView>? treesToRefresh )
+	private static void Apply( FrameworkElement element )
 	{
 		ITypographyController typography = Typography;
 		if( GetScalesIcon( element ) ) {
@@ -559,17 +542,6 @@ public static class RowSizing
 			if( table.IsLoaded ) {
 				ScaleColumns( table );
 				ApplySubtreeVisuals( table, typography, includeHeaders: true, height );
-			}
-		} else if( element is TreeViewItem treeItem ) {
-			double treeH = typography.ComputeTreeRowHeight();
-			if( Math.Abs( treeItem.MinHeight - treeH ) > 0.05 ) {
-				treeItem.MinHeight = treeH;
-			}
-			if( treeItem.IsLoaded ) {
-				ApplyTreeItemVisualsIfStale( treeItem, typography );
-				if( treesToRefresh is not null && treeItem.FindAncestor<TreeView>() is { } tree ) {
-					treesToRefresh.Add( tree );
-				}
 			}
 		} else {
 			double height = Math.Max( DisplaySettings.MinRowHeight, typography.ComputeRowHeight( baseHeight ) );
@@ -725,61 +697,5 @@ public static class RowSizing
 				return true;
 			}
 		} );
-	}
-
-	private static void ApplyTreeItemVisualsIfStale( TreeViewItem item, ITypographyController typography )
-	{
-		double treeH = typography.ComputeTreeRowHeight();
-		AppliedStyleState state = s_styledContainers.GetOrCreateValue( item );
-		if( state.Revision == s_settingsRevision && Math.Abs( state.RowHeight - treeH ) < 0.05 ) {
-			return;
-		}
-
-		double listFont = typography.EffectiveListFontSize;
-		double badgeFont = Math.Max( 8.5, listFont - 2.5 );
-		double iconSize = Math.Clamp( Math.Round( treeH - FolderIconVerticalPadTotal ), 14, 28 );
-		FontFamily font = typography.CurrentFontFamily;
-		int spacing = typography.CharacterSpacing;
-
-		if( Math.Abs( item.MinHeight - treeH ) > 0.05 ) {
-			item.MinHeight = treeH;
-		}
-
-		VisualTreeWalker.Walk( item, node => {
-			if( !ReferenceEquals( node, item ) && node is TreeViewItem ) {
-				return false;
-			}
-			switch( node ) {
-				case FrameworkElement fe when fe is ListViewItemPresenter || fe.Name is "ContentPresenterGrid" or "ContentPresenter":
-				if( Math.Abs( fe.MinHeight - treeH ) > 0.05 ) {
-					fe.MinHeight = treeH;
-				}
-				return true;
-				case FolderIcon icon:
-				if( Math.Abs( icon.IconSize - iconSize ) > 0.05 ) {
-					icon.IconSize = iconSize;
-				}
-				return false;
-				case Canvas:
-				return false;
-				case TextBlock tb when !VisualTreeWalker.IsIconFont( tb.FontFamily ):
-				if( !ReferenceEquals( tb.FontFamily, font ) ) {
-					tb.FontFamily = font;
-				}
-				if( tb.CharacterSpacing != spacing ) {
-					tb.CharacterSpacing = spacing;
-				}
-				double targetFont = tb.Parent is Border ? badgeFont : listFont;
-				if( Math.Abs( tb.FontSize - targetFont ) > 0.05 ) {
-					tb.FontSize = targetFont;
-				}
-				return true;
-				default:
-				return true;
-			}
-		} );
-
-		state.Revision = s_settingsRevision;
-		state.RowHeight = treeH;
 	}
 }
