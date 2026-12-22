@@ -19,6 +19,11 @@ _IMMUTABLE_VERSION_FIELDS = frozenset((
     "entry_id",
     "file_contents",
     "attachment_id",
+    "attachment_ids",
+    "commit_id",
+    "file_modify_stamp",
+    "checksum",
+    "file_size",
     "node_id",
     "child_ids",
     "parent_ids",
@@ -28,6 +33,11 @@ _IMMUTABLE_VERSION_FIELDS = frozenset((
 ))
 _CREATE_FORBIDDEN_VERSION_FIELDS = frozenset((
     "attachment_id",
+    "attachment_ids",
+    "commit_id",
+    "file_modify_stamp",
+    "checksum",
+    "file_size",
     "child_ids",
     "parent_ids",
     "version_property_ids",
@@ -82,6 +92,7 @@ class hp_version(models.Model):
     # the checkout is kept on the version (the entry shows its latest version's); set by checkout_entry
     checkout_date = fields.Datetime(
         string='checkout date',
+        copy=False,
     )
     file_modify_stamp = fields.Datetime(
         string='modified date',
@@ -139,12 +150,14 @@ class hp_version(models.Model):
         comodel_name='res.users',
         index=True,
         ondelete='set null',
-        string='user that checked out entry'
+        string='user that checked out entry',
+        copy=False,
     )
     checkout_node = fields.Many2one(
         comodel_name='hp.node',
         ondelete='set null',
-        string='node that has checked out entry'
+        string='node that has checked out entry',
+        copy=False,
     )
     attachment_id = fields.Many2one(
         comodel_name='ir.attachment',
@@ -152,10 +165,12 @@ class hp_version(models.Model):
         ondelete='set null',
         store=True,
         string='attachment',
+        copy=False,
     )
     release_id = fields.Many2one(
         comodel_name='hp.release',
         ondelete='set null',
+        copy=False,
     )
 
     attachment_ids = fields.One2many(
@@ -163,6 +178,8 @@ class hp_version(models.Model):
         inverse_name='res_id',
         domain=[('res_model', '=', 'hp.version'), ('type', '=', 'binary')],
         auto_join=True,
+        readonly=True,
+        copy=False,
         string="Documents",
     )
     parent_ids = fields.Many2many(
@@ -183,10 +200,12 @@ class hp_version(models.Model):
         comodel_name='hp.version.property',
         inverse_name='version_id',
         string='version properties',
+        copy=False,
     )
 
     node_latest_ids = fields.Many2many(
         comodel_name='hp.node',
+        copy=False,
     )
 
     def init(self):
@@ -242,6 +261,9 @@ class hp_version(models.Model):
             ValidationError: ``preview_image`` is invalid.
         """
         is_admin = hp_guard.is_pdm_admin(self.env)
+        if not is_admin:
+            self._reject_default_context(_CREATE_FORBIDDEN_VERSION_FIELDS)
+            self._reject_default_context(_CHECKOUT_VERSION_FIELDS, truthy_only=True)
         seen_entries = set()
         for vals in vals_list:
             if not isinstance(vals, dict):
@@ -308,7 +330,31 @@ class hp_version(models.Model):
                     raise UserError(f"Node with ID {node_id} does not exist.")
             if vals.get("preview_image"):
                 self._validate_preview_image_payload(vals["preview_image"])
-        records = super().create(vals_list)
+        create_vals_list = (
+            [dict(vals, file_modify_stamp=fields.Datetime.now()) for vals in vals_list]
+            if not is_admin
+            else vals_list
+        )
+        records = super().create(create_vals_list)
+        if not is_admin:
+            for rec in records:
+                if (
+                    rec.release_id
+                    or rec.checkout_user
+                    or rec.checkout_date
+                    or rec.checkout_node
+                    or rec.commit_id
+                    or rec.node_latest_ids
+                    or rec.child_ids
+                    or rec.parent_ids
+                    or rec.version_property_ids
+                    or rec.sudo().attachment_ids.filtered(
+                        lambda a: not a.res_field or a.res_field not in ("file_contents", "preview_image")
+                    )
+                ):
+                    raise AccessError(
+                        "Non-administrators cannot set immutable, checkout, commit, or attachment fields when creating a version."
+                    )
         records._clear_prior_checkouts()
         return records
 

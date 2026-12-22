@@ -226,12 +226,18 @@ class hp_entry(models.Model):
     @api.model_create_multi
     def create(self, vals_list):
         is_admin = hp_guard.is_pdm_admin(self.env)
+        if not is_admin:
+            self._reject_default_context(("commit_id",))
+            self._reject_default_context(_CHECKOUT_FIELDS + ("deleted",), truthy_only=True)
         restrict_types = (not is_admin) and self.env["hp.settings"].get_bool("restrict_types")
         for vals in vals_list:
             if not isinstance(vals, dict):
                 raise UserError("Entry payload must be a dictionary.")
-            if not is_admin and any(vals.get(f) for f in _CHECKOUT_FIELDS):
-                raise AccessError("Entries cannot be created checked out.")
+            if not is_admin:
+                if "commit_id" in vals:
+                    raise AccessError("Non-administrators cannot set commit_id on an entry.")
+                if any(vals.get(f) for f in _CHECKOUT_FIELDS):
+                    raise AccessError("Entries cannot be created checked out.")
             if not isinstance(vals.get("name"), str):
                 raise UserError(f"Invalid file name {vals.get('name')!r}: expected a string.")
             self._validate_dir_id(vals.get("dir_id"))
@@ -241,7 +247,14 @@ class hp_entry(models.Model):
                 self._check_name_filters(vals["name"])
             if restrict_types:
                 self._check_restricted_type(vals.get("name"), vals.get("type_id"))
-        return super().create(vals_list)
+        records = super().create(vals_list)
+        if not is_admin:
+            for rec in records:
+                if rec.commit_id or rec.checkout_user or rec.checkout_date or rec.checkout_node:
+                    raise AccessError(
+                        "Non-administrators cannot create entries with commit_id or checkout fields set."
+                    )
+        return records
 
     def write(self, vals):
         """Writes entry fields, guarding checkouts for users who are not administrators.
@@ -266,6 +279,8 @@ class hp_entry(models.Model):
         """
         is_admin = hp_guard.is_pdm_admin(self.env)
         if not is_admin:
+            if "commit_id" in vals:
+                raise AccessError("Non-administrators cannot modify commit_id on an entry.")
             self._check_user_write(vals)
         if "dir_id" in vals:
             self._validate_dir_id(vals["dir_id"])

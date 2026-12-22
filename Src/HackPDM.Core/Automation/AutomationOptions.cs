@@ -17,6 +17,8 @@ namespace HackPDM.Core.Automation;
 /// <item><term>HACKPDM_AUTOMATION_READONLY / AutomationReadOnly</term><description>1/true allows only read-only commands.</description></item>
 /// <item><term>HACKPDM_AUTOMATION_NO_DESTRUCTIVE / AutomationNoDestructive</term><description>1/true refuses destructive commands.</description></item>
 /// <item><term>HACKPDM_AUTOMATION_DENY</term><description>Comma-separated command names or <c>category.*</c> patterns to refuse.</description></item>
+/// <item><term>HACKPDM_AUTOMATION_SCREENSHOT_DIR</term><description>Env-only allowed root for <c>ui.screenshot</c> <c>save_path</c> (default <c>&lt;data&gt;/screenshots</c>).</description></item>
+/// <item><term>HACKPDM_AUTOMATION_PROFILE_DIR</term><description>Env-only allowed root for <c>session.apply_profile</c> <c>path</c> (default <c>&lt;config&gt;/profiles</c>).</description></item>
 /// </list>
 /// </remarks>
 public sealed record AutomationOptions
@@ -27,6 +29,8 @@ public sealed record AutomationOptions
 	public const string ReadOnlyVariable = "HACKPDM_AUTOMATION_READONLY";
 	public const string NoDestructiveVariable = "HACKPDM_AUTOMATION_NO_DESTRUCTIVE";
 	public const string DenyVariable = "HACKPDM_AUTOMATION_DENY";
+	public const string ScreenshotDirVariable = "HACKPDM_AUTOMATION_SCREENSHOT_DIR";
+	public const string ProfileDirVariable = "HACKPDM_AUTOMATION_PROFILE_DIR";
 
 	public const string EnabledSetting = "AutomationBridgeEnabled";
 	public const string ReadOnlySetting = "AutomationReadOnly";
@@ -39,6 +43,18 @@ public sealed record AutomationOptions
 
 	/// <summary>Folder holding one <c>bridge-&lt;pid&gt;.json</c> discovery file per running client.</summary>
 	public static string DiscoveryDirectory => Path.Combine( AppDataPaths.Data, "automation" );
+
+	/// <summary>Env-only allowed directory for <c>ui.screenshot</c> <c>save_path</c>.</summary>
+	public static string ScreenshotDir
+		=> Environment.GetEnvironmentVariable( ScreenshotDirVariable ) is { Length: > 0 } dir && Path.IsPathFullyQualified( dir )
+			? dir
+			: Path.Combine( AppDataPaths.Data, "screenshots" );
+
+	/// <summary>Env-only allowed directory for <c>session.apply_profile</c> <c>path</c>.</summary>
+	public static string ProfileDir
+		=> Environment.GetEnvironmentVariable( ProfileDirVariable ) is { Length: > 0 } dir && Path.IsPathFullyQualified( dir )
+			? dir
+			: Path.Combine( AppDataPaths.Config, "profiles" );
 
 	public static string DefaultPipeName() => $"hackpdm-automation-{Environment.ProcessId}";
 

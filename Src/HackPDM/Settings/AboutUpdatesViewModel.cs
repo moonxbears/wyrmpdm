@@ -74,8 +74,9 @@ public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposabl
 
 					UpdateInfo update = result.Value;
 					AvailableUpdate = update;
-					if( !string.IsNullOrWhiteSpace( update.ReleaseNotesUrl ) )
-						ReleaseNotesUrl = update.ReleaseNotesUrl;
+					ReleaseNotesUrl = ClientUpdate.IsSafeHttpsUrl( update.ReleaseNotesUrl, out Uri? safeNotesUri, ClientUpdate.AllowedGitHubWebHosts )
+						? safeNotesUri!.AbsoluteUri
+						: UpdatePolicyLogic.DefaultReleaseNotesUrl;
 
 					string kind = update.IsMandatory ? "Required update" : "Update";
 					UpdateStatusText = $"{kind} available: HackPDM {update.Version} (from {update.Source}).";
@@ -248,7 +249,13 @@ public sealed partial class AboutUpdatesViewModel : ObservableObject, IDisposabl
 	private Task InstallUpdateAsync() => Coordinator.InstallUpdateAsync();
 
 	[RelayCommand]
-	private void OpenReleaseNotes() => ShellLauncher.OpenUrl( _releaseNotesUrl );
+	private void OpenReleaseNotes()
+	{
+		if( ClientUpdate.IsSafeHttpsUrl( _releaseNotesUrl, out Uri? safeUri, ClientUpdate.AllowedGitHubWebHosts ) )
+			ShellLauncher.OpenUrl( safeUri!.AbsoluteUri );
+		else
+			HackLogger.Warn( "Updater", $"Blocked opening unsafe release notes URL '{ClientUpdate.RedactUrlForLog( _releaseNotesUrl )}'." );
+	}
 
 	[RelayCommand]
 	private async Task OpenLogsAsync()

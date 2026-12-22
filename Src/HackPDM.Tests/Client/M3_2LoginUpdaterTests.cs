@@ -172,4 +172,46 @@ public sealed class M3_2LoginUpdaterTests
 		Assert.Null( UpdatePolicyLogic.ResolveServerUpdateInfo( current, ">=1.0.0", "1.1.0", null, ValidSha, false, out _ ) );
 		Assert.Null( UpdatePolicyLogic.ResolveServerUpdateInfo( current, ">=1.0.0", "1.1.0", "https://example.com/a.exe", "bad-sha", false, out _ ) );
 	}
+
+	[Theory]
+	[InlineData( "http://example.com/hackpdm-2.1.0.exe" )]
+	[InlineData( "file:///tmp/hackpdm-2.1.0.exe" )]
+	[InlineData( "ftp://example.com/hackpdm-2.1.0.exe" )]
+	[InlineData( @"C:\temp\hackpdm-2.1.0.exe" )]
+	[InlineData( "/tmp/hackpdm-2.1.0.tar.gz" )]
+	[InlineData( @"\\server\share\hackpdm-2.1.0.exe" )]
+	[InlineData( "https://user:pass@example.com/hackpdm-2.1.0.exe" )]
+	[InlineData( "https://example.com/hackpdm-2.1.0.bat" )]
+	[InlineData( "https://example.com/hackpdm-2.1.0.ps1" )]
+	[InlineData( "https://example.com/CON.exe" )]
+	[InlineData( "https://example.com/hackpdm%202.1.0.exe" )]
+	public void ResolveServerUpdateInfo_RejectsUnsafeDownloadUrls( string unsafeUrl )
+	{
+		UpdateInfo? info = UpdatePolicyLogic.ResolveServerUpdateInfo(
+			new Version( 1, 0, 0 ),
+			requiredRequirement: ">=2.0.0",
+			latestVersion: "2.1.0",
+			downloadUrl: unsafeUrl,
+			rawSha256: ValidSha,
+			isMandatory: true,
+			out string? rejectionReason );
+
+		Assert.Null( info );
+		Assert.NotNull( rejectionReason );
+	}
+
+	[Theory]
+	[InlineData( @"C:\temp\HackPDM-1.2.0.exe", true )]
+	[InlineData( @"C:\temp\HackPDM-1.2.0.msi", true )]
+	[InlineData( "/tmp/HackPDM-1.2.0.exe", true )]
+	[InlineData( @"C:\temp\HackPDM-1.2.0.tar.gz", false )]
+	[InlineData( @"C:\temp\HackPDM-1.2.0.bat", false )]
+	[InlineData( @"C:\temp\HackPDM-1.2.0.ps1", false )]
+	[InlineData( @"C:\temp\HackPDM-1.2.0.lnk", false )]
+	[InlineData( @"C:\temp\HackPDM-1.2.0.exe.bat", false )]
+	[InlineData( @"C:\temp\CON.exe", false )]
+	[InlineData( null, false )]
+	[InlineData( "", false )]
+	public void IsAllowedWindowsInstallerExtension_EnforcesStrictAllowlist( string? path, bool expected )
+		=> Assert.Equal( expected, UpdatePolicyLogic.IsAllowedWindowsInstallerExtension( path ) );
 }

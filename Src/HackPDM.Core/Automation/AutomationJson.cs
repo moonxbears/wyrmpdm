@@ -29,6 +29,21 @@ public static class AutomationJson
 		public static SnapshotLimits Shallow { get; } = new( MaxDepth: 2, MaxItems: 50, MaxStringLength: 4096 );
 	}
 
+	/// <summary>Placeholder emitted for sensitive properties instead of reading their getter.</summary>
+	public const string RedactedValue = "[redacted]";
+
+	private static readonly HashSet<string> SensitivePropertyNames = new( StringComparer.OrdinalIgnoreCase )
+	{
+		"OdooPass",
+		"Password",
+		"Pass",
+		"ApiKey",
+		"AccessToken",
+		"Secret",
+		"ClientSecret",
+		"AuthToken",
+	};
+
 	private static readonly ConcurrentDictionary<Type, PropertyInfo[]> PropertyCache = new();
 
 	private static JsonSerializerOptions CreateOptions()
@@ -210,6 +225,11 @@ public static class AutomationJson
 			{
 				if( IsOpaque( prop.PropertyType ) )
 					continue;
+				if( IsSensitive( prop ) )
+				{
+					result[ prop.Name ] = RedactedValue;
+					continue;
+				}
 				object? propValue;
 				try { propValue = prop.GetValue( value ); }
 				catch( Exception ex ) { result[ prop.Name ] = $"<error: {( ex.InnerException ?? ex ).Message}>"; continue; }
@@ -223,6 +243,12 @@ public static class AutomationJson
 				visiting.Remove( value );
 		}
 	}
+
+	/// <summary>Whether <paramref name="prop"/> is sensitive and must never have its value read or exposed by automation.</summary>
+	public static bool IsSensitive( PropertyInfo prop )
+		=> prop.IsDefined( typeof( AutomationSensitiveAttribute ), inherit: true )
+			|| prop.GetCustomAttribute<JsonIgnoreAttribute>( inherit: true ) is { Condition: JsonIgnoreCondition.Always }
+			|| SensitivePropertyNames.Contains( prop.Name );
 
 	/// <summary>Public, readable, non-indexer instance properties, honoring <see cref="JsonIgnoreAttribute"/>.</summary>
 	public static PropertyInfo[] PropertiesOf( Type type )

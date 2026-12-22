@@ -3,6 +3,10 @@ using System.Text.Json.Nodes;
 
 namespace HackPDM.Core.Automation;
 
+/// <summary>Marks a property as sensitive (credentials, tokens, keys) so automation snapshots redact it without invoking its getter.</summary>
+[AttributeUsage( AttributeTargets.Property )]
+public sealed class AutomationSensitiveAttribute : Attribute { }
+
 /// <summary>
 /// Behavior hints for an automation command. They mirror the MCP tool annotations
 /// (readOnlyHint / destructiveHint / idempotentHint / openWorldHint) so an MCP adapter can copy them 1:1.

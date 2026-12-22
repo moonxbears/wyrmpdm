@@ -5,8 +5,30 @@ from odoo.osv import expression
 from . import hp_guard
 
 
+_SAFE_RES_USERS_EXPORT_FIELDS = (hp_guard._SAFE_RES_USERS_TRAVERSAL_FIELDS - {"id"}) | {".id"}
+
+
 class ResUsersDomainGuard(models.Model):
     _inherit = "res.users"
+
+    def _check_export_fields(self, fields, *, pre_split=False):
+        if not self.env.su and not hp_guard.is_pdm_admin(self.env):
+            if any(uid != self.env.uid for uid in self.ids):
+                if not fields:
+                    raise AccessError("Access denied to unrestricted fields on 'res.users'.")
+                if not isinstance(fields, (list, tuple)):
+                    raise UserError(f"fields must be a list of field names, got {fields!r}.")
+                for item in fields:
+                    if pre_split and isinstance(item, (list, tuple)):
+                        if len(item) != 1 or not isinstance(item[0], str) or not item[0].strip():
+                            raise AccessError(f"Access denied to user field {item!r} on 'res.users'.")
+                        path = models.fix_import_export_id_paths(item[0])
+                    else:
+                        if not isinstance(item, str) or not item.strip():
+                            raise AccessError(f"Access denied to user field {item!r} on 'res.users'.")
+                        path = models.fix_import_export_id_paths(item)
+                    if len(path) != 1 or path[0] not in _SAFE_RES_USERS_EXPORT_FIELDS:
+                        raise AccessError(f"Access denied to user field {item!r} on 'res.users'.")
 
     def read(self, fields=None, load="_classic_read"):
         if not self.env.su and not hp_guard.is_pdm_admin(self.env):
@@ -19,6 +41,14 @@ class ResUsersDomainGuard(models.Model):
                     if not isinstance(f, str) or f not in hp_guard._SAFE_RES_USERS_TRAVERSAL_FIELDS:
                         raise AccessError(f"Access denied to user field '{f}' on 'res.users'.")
         return super().read(fields=fields, load=load)
+
+    def export_data(self, fields_to_export):
+        self._check_export_fields(fields_to_export, pre_split=False)
+        return super().export_data(fields_to_export)
+
+    def _export_rows(self, fields, *, _is_toplevel_call=True):
+        self._check_export_fields(fields, pre_split=True)
+        return super()._export_rows(fields, _is_toplevel_call=_is_toplevel_call)
 
     @api.model
     def _search(self, args, offset=0, limit=None, order=None, count=False, access_rights_uid=None):

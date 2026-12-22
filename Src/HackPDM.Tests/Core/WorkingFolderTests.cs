@@ -305,7 +305,7 @@ public class WorkingFolderTests
 				new FileInfo( stagedTempFile ),
 				new FileInfo( Path.Combine( escapeDirLink, "pwned_move.txt" ) ),
 				ToTemp: false );
-			await entryFiles.ExecuteMoveAsync( moveTarget, evilPlan );
+			Assert.False( ( await entryFiles.ExecuteMoveAsync( moveTarget, evilPlan ) ).Ok );
 			Assert.False( File.Exists( Path.Combine( outsideDir, "pwned_move.txt" ) ) );
 			Assert.True( File.Exists( stagedTempFile ) );
 
@@ -498,5 +498,174 @@ public class WorkingFolderTests
 		Assert.True( PwaPaths.ContainsTraversalSegment( @"root / sub/..\../outside" ) );
 		Assert.Equal( Path.Combine( "a", "b" ), PwaPaths.ToRelative( @"root / a\b" ) );
 		Assert.True( PwaPaths.SameTreePath( @"root / a\b", @"root\a\b" ) );
+	}
+
+	[Fact]
+	public void PwaPaths_ResolveInsideRoot_RejectsTraversalBeforeGetFullPath()
+	{
+		string testRoot = Path.Combine( Path.GetTempPath(), $"hackpdm-resolve-root-{Guid.NewGuid():N}" );
+		string vaultDir = Path.Combine( testRoot, "vault" );
+		string realSub = Path.Combine( vaultDir, "RealSub" );
+		string outsideSub = Path.Combine( testRoot, "outside", "sub" );
+		string escapeSubLink = Path.Combine( vaultDir, "EscapeSub" );
+		Directory.CreateDirectory( realSub );
+		Directory.CreateDirectory( outsideSub );
+		File.WriteAllText( Path.Combine( vaultDir, "normal.txt" ), "NORMAL" );
+
+		try
+		{
+			try
+			{
+				Directory.CreateSymbolicLink( escapeSubLink, outsideSub );
+			}
+			catch
+			{
+				return;
+			}
+
+			// CP-24 regression: traversal through a symlink that collapses back inside root must still be rejected.
+			Assert.Null( PwaPaths.ResolveInsideRoot( vaultDir, "EscapeSub/../normal.txt", allowRoot: false ) );
+			Assert.Null( PwaPaths.ResolveInsideRoot( vaultDir, @"EscapeSub\..\normal.txt", allowRoot: false ) );
+			Assert.Null( PwaPaths.ResolveInsideRoot( vaultDir, "RealSub/../normal.txt", allowRoot: false ) );
+			Assert.Equal( Path.Combine( vaultDir, "normal.txt" ), PwaPaths.ResolveInsideRoot( vaultDir, "normal.txt", allowRoot: false ) );
+		}
+		finally
+		{
+			try
+			{
+				if( Directory.Exists( testRoot ) )
+				{
+					FileOps.ClearReadOnlyRecursive( testRoot );
+					Directory.Delete( testRoot, recursive: true );
+				}
+			}
+			catch
+			{
+			}
+		}
+	}
+
+	[Fact]
+	public void PwaPaths_ResolveVaultFilePath_NormalizesAndBlocksEscapesAcrossPlatforms()
+	{
+		string testRoot = Path.Combine( Path.GetTempPath(), $"hackpdm-vault-file-{Guid.NewGuid():N}" );
+		string vaultDir = Path.Combine( testRoot, "vault" );
+		string subDir = Path.Combine( vaultDir, "Sub", "Dir" );
+		string outsideDir = Path.Combine( testRoot, "outside" );
+		string escapeLink = Path.Combine( vaultDir, "EscapeDir" );
+		string fileLink = Path.Combine( vaultDir, "link.txt" );
+		string existingPart = Path.Combine( subDir, "Part.txt" );
+		string outsideSecret = Path.Combine( outsideDir, "secret.txt" );
+		Directory.CreateDirectory( subDir );
+		Directory.CreateDirectory( outsideDir );
+		File.WriteAllText( existingPart, "PART" );
+		File.WriteAllText( outsideSecret, "SECRET" );
+
+		string previousVault = HackDefaults.Instance.PwaPathAbsolute;
+		try
+		{
+			HackDefaults.Instance.PwaPathAbsolute = "";
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "Sub", "Part.txt" ) );
+
+			HackDefaults.Instance.PwaPathAbsolute = vaultDir;
+
+			Assert.Equal( existingPart, PwaPaths.ResolveVaultFilePath( @"Sub\Dir", "Part.txt" ) );
+			Assert.Equal( existingPart, PwaPaths.ResolveVaultFilePath( "Sub/Dir", "Part.txt" ) );
+			Assert.Equal( existingPart, PwaPaths.ResolveVaultFilePath( "root / Sub / Dir", "Part.txt" ) );
+			Assert.Equal( existingPart, PwaPaths.ResolveVaultFilePath( @"root\sub\dir", "part.txt" ) );
+			Assert.Equal( Path.Combine( vaultDir, "top.txt" ), PwaPaths.ResolveVaultFilePath( null, "top.txt" ) );
+			Assert.Equal( Path.Combine( vaultDir, "top.txt" ), PwaPaths.ResolveVaultFilePath( "", "top.txt" ) );
+
+			// Reject rooted, drive-letter, colon, UNC, leading-slash, and traversal basePaths on all OSes.
+			Assert.Null( PwaPaths.ResolveVaultFilePath( @"C:\Windows", "win.ini" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "C:/Windows", "win.ini" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "C:Windows", "win.ini" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( @"\\srv\share", "file.txt" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "//srv/share", "file.txt" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( @" \\srv\share", "file.txt" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "../", "file.txt" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( @"Sub\..\Outside", "file.txt" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "root / .. / outside", "file.txt" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "/etc", "passwd" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( @"\Windows", "win.ini" ) );
+
+			// Reject unsafe file names.
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "Sub", null ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "Sub", "" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "Sub", "../x.txt" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "Sub", "/etc/passwd" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "Sub", @"a\b.txt" ) );
+
+			try
+			{
+				Directory.CreateSymbolicLink( escapeLink, outsideDir );
+				File.CreateSymbolicLink( fileLink, outsideSecret );
+			}
+			catch
+			{
+				return;
+			}
+
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "EscapeDir", "secret.txt" ) );
+			Assert.Null( PwaPaths.ResolveVaultFilePath( "", "link.txt" ) );
+		}
+		finally
+		{
+			HackDefaults.Instance.PwaPathAbsolute = previousVault;
+			try
+			{
+				if( Directory.Exists( testRoot ) )
+				{
+					FileOps.ClearReadOnlyRecursive( testRoot );
+					Directory.Delete( testRoot, recursive: true );
+				}
+			}
+			catch
+			{
+			}
+		}
+	}
+
+	[Fact]
+	public void ClearReadOnlyIfPresent_SkipsSymlinkTarget()
+	{
+		string testRoot = Path.Combine( Path.GetTempPath(), $"hackpdm-ro-symlink-{Guid.NewGuid():N}" );
+		string outsideDir = Path.Combine( testRoot, "outside" );
+		string vaultDir = Path.Combine( testRoot, "vault" );
+		string outsideRo = Path.Combine( outsideDir, "secret.txt" );
+		string linkPath = Path.Combine( vaultDir, "link.txt" );
+		Directory.CreateDirectory( outsideDir );
+		Directory.CreateDirectory( vaultDir );
+		File.WriteAllText( outsideRo, "KEEP_READONLY" );
+		File.SetAttributes( outsideRo, File.GetAttributes( outsideRo ) | FileAttributes.ReadOnly );
+
+		try
+		{
+			try
+			{
+				File.CreateSymbolicLink( linkPath, outsideRo );
+			}
+			catch
+			{
+				return;
+			}
+
+			FileOps.ClearReadOnlyIfPresent( linkPath );
+			Assert.True( ( File.GetAttributes( outsideRo ) & FileAttributes.ReadOnly ) != 0 );
+		}
+		finally
+		{
+			try
+			{
+				if( Directory.Exists( testRoot ) )
+				{
+					FileOps.ClearReadOnlyRecursive( testRoot );
+					Directory.Delete( testRoot, recursive: true );
+				}
+			}
+			catch
+			{
+			}
+		}
 	}
 }

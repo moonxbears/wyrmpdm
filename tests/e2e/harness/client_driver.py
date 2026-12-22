@@ -682,6 +682,8 @@ class DesktopClientProcess:
                 "HACKPDM_CREDENTIAL_STORE": "file",
                 "HACKPDM_AUTOMATION": "1",
                 "HACKPDM_AUTOMATION_PIPE": self.pipe_name,
+                "HACKPDM_AUTOMATION_SCREENSHOT_DIR": str(self.isolated_home),
+                "HACKPDM_AUTOMATION_PROFILE_DIR": str(self.isolated_home),
                 "HACKPDM_X11_RENDERER": "software",
                 "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
                 "DOTNET_NOLOGO": "1",

@@ -102,6 +102,26 @@ public static class CtsHelper
 	public static void CancelAndDispose( ref CancellationTokenSource? slot )
 		=> CancelAndDisposeInternal( Interlocked.Exchange( ref slot, null ) );
 
+	/// <summary>Gets <paramref name="cts"/>'s token when non-null and not disposed; otherwise returns <c>false</c> with a default token.</summary>
+	public static bool TryGetToken( CancellationTokenSource? cts, out CancellationToken token )
+	{
+		if( cts is null )
+		{
+			token = default;
+			return false;
+		}
+		try
+		{
+			token = cts.Token;
+			return true;
+		}
+		catch( ObjectDisposedException )
+		{
+			token = default;
+			return false;
+		}
+	}
+
 	private static void CancelAndDisposeInternal( CancellationTokenSource? cts )
 	{
 		if( cts is null )

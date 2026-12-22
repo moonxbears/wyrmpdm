@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 using HackPDM.Common;
+using HackPDM.Core.Odoo;
 using HackPDM.Core.Odoo.Models;
 using HackPDM.Core.Pdm;
 using HackPDM.Core.Services;
@@ -251,7 +252,16 @@ internal sealed class FileManagerPdmCommandHandler(
 	public Task OpenDirectoryAsync( string? localDirectory )
 		=> string.IsNullOrWhiteSpace( localDirectory )
 			? Task.CompletedTask
-			: guardAsync( "Open folder", () => Task.Run( () => files.OpenFolder( localDirectory ) ) );
+			: guardAsync( "Open folder", async () =>
+			{
+				bool opened = await Task.Run( () => files.OpenFolder( localDirectory ) );
+				if( !opened )
+				{
+					string err = $"Could not open folder '{localDirectory}'.";
+					reporter.Log( StatusMessage.ERROR, err );
+					await dialogs.ShowMessageAsync( err, "Open Folder Failed", MessageBoxButtons.OK, MessageBoxIcon.Error );
+				}
+			} );
 
 	public Task LocalDeleteDirectoryAsync( DirectoryRef? directory, string? localDirectory ) => guardAsync( "Delete local folder", async () =>
 	{
@@ -396,7 +406,16 @@ internal sealed class FileManagerPdmCommandHandler(
 	} );
 
 	public Task OpenSelectedFoldersAsync( IReadOnlyList<EntryRow> selected )
-		=> guardAsync( "Open containing folder", () => Task.Run( () => files.OpenContainingFolders( selected ) ) );
+		=> guardAsync( "Open containing folder", async () =>
+		{
+			IReadOnlyList<string> errors = await Task.Run( () => files.OpenContainingFolders( selected ) );
+			if( errors.Count > 0 )
+			{
+				string msg = string.Join( Environment.NewLine, errors );
+				reporter.Log( StatusMessage.ERROR, msg );
+				await dialogs.ShowMessageAsync( msg, "Open Folder Failed", MessageBoxButtons.OK, MessageBoxIcon.Error );
+			}
+		} );
 
 	public Task OpenSelectedAsync( IReadOnlyList<EntryRow> selected, EntryOpenMode mode ) => guardAsync( "Open", async () =>
 	{
@@ -407,7 +426,8 @@ internal sealed class FileManagerPdmCommandHandler(
 
 	public Task LocalDeleteSelectedAsync( string? localDirectory, IReadOnlyList<EntryRow> selected ) => guardAsync( "Delete local files", async () =>
 	{
-		if( string.IsNullOrWhiteSpace( localDirectory ) )
+		if( string.IsNullOrWhiteSpace( localDirectory )
+			|| !PwaPaths.IsInsideDirectory( localDirectory, PwaPaths.Vault, allowRoot: true ) )
 			return;
 		List<FileInfo> foundFiles = await Task.Run( () => files.FindLocalFiles( localDirectory, selected ) );
 		if( foundFiles.Count == 0 )
@@ -493,7 +513,13 @@ internal sealed class FileManagerPdmCommandHandler(
 		if( versionId <= 0 )
 			return;
 		if( await Task.Run( () => files.GetVersionAsync( versionId ), pageCancellation.Token ) is { } version )
+		{
 			await act( version );
+			return;
+		}
+		string err = $"Could not load version {versionId}. It may be missing or resolve outside the vault.";
+		reporter.Log( StatusMessage.ERROR, err );
+		await dialogs.ShowMessageAsync( err, "Version Unavailable", MessageBoxButtons.OK, MessageBoxIcon.Error );
 	} );
 
 	public async Task DownloadHistoryAsync( HpVersion version )
@@ -501,7 +527,7 @@ internal sealed class FileManagerPdmCommandHandler(
 		bool hasConflict = await files.HasConflictingLocalCopyAsync( version, pageCancellation.Token );
 		if( !hasConflict )
 		{
-			await RunHistoryOperationAsync( () => Task.Run( () => files.DownloadVersionAsync( version, toTemp: false ), pageCancellation.Token ), refreshEntries: true );
+			await RunHistoryOperationAsync( token => DownloadVersionAsBoolAsync( version, toTemp: false, token ), refreshEntries: true, failureCaption: "Download Failed" );
 			return;
 		}
 		DialogResult answer = await dialogs.ShowMessageAsync(
@@ -510,12 +536,12 @@ internal sealed class FileManagerPdmCommandHandler(
 		if( answer is DialogResult.Retry or DialogResult.Ignore )
 		{
 			bool toTemp = answer is DialogResult.Retry;
-			await RunHistoryOperationAsync( () => Task.Run( () => files.DownloadVersionAsync( version, toTemp ), pageCancellation.Token ), refreshEntries: !toTemp );
+			await RunHistoryOperationAsync( token => DownloadVersionAsBoolAsync( version, toTemp, token ), refreshEntries: !toTemp, failureCaption: "Download Failed" );
 		}
 	}
 
 	public Task DownloadHistoryToTempAsync( HpVersion version )
-		=> RunHistoryOperationAsync( () => Task.Run( () => files.DownloadVersionAsync( version, toTemp: true ), pageCancellation.Token ), refreshEntries: false );
+		=> RunHistoryOperationAsync( token => DownloadVersionAsBoolAsync( version, toTemp: true, token ), refreshEntries: false, failureCaption: "Download Failed" );
 
 	public async Task DownloadHistoryOverwriteAsync( HpVersion version )
 	{
@@ -528,7 +554,7 @@ internal sealed class FileManagerPdmCommandHandler(
 				MessageBoxIcon.Warning ) )
 				return;
 		}
-		await RunHistoryOperationAsync( () => Task.Run( () => files.DownloadVersionAsync( version, toTemp: false ), pageCancellation.Token ), refreshEntries: true );
+		await RunHistoryOperationAsync( token => DownloadVersionAsBoolAsync( version, toTemp: false, token ), refreshEntries: true, failureCaption: "Download Failed" );
 	}
 
 	public Task OpenHistoryFromTempAsync( HpVersion version )
@@ -549,20 +575,38 @@ internal sealed class FileManagerPdmCommandHandler(
 	}
 
 	private Task OpenHistoryAsync( HpVersion version, bool toTemp )
-		=> RunHistoryOperationAsync( async () =>
+		=> RunHistoryOperationAsync( async token =>
 		{
-			string folder = await Task.Run( () => files.DownloadVersionAsync( version, toTemp ), pageCancellation.Token );
-			string filePath = Path.Combine( folder, version.name ?? string.Empty );
-			await Task.Run( () => files.OpenFile( filePath ), pageCancellation.Token );
-		}, refreshEntries: !toTemp );
+			Result<string> download = await Task.Run( () => files.DownloadVersionAsync( version, toTemp, token ), token );
+			if( !download.Ok || string.IsNullOrWhiteSpace( download.Value ) )
+				return Result<bool>.Fail( download.Error ?? $"Could not download '{version.name}'." );
+			string allowedRoot = toTemp ? PdmConstants.TemporaryPath : PwaPaths.Vault;
+			string? filePath = FileManagerActionPolicy.ResolveHistoryOpenPath( download.Value, version.name, allowedRoot );
+			if( filePath is null )
+				return Result<bool>.Fail( $"Refused opening '{version.name}': resolved path is outside the allowed folder." );
+			bool opened = await Task.Run( () => files.OpenFile( filePath ), token );
+			return opened
+				? Result<bool>.Success( true )
+				: Result<bool>.Fail( $"Could not open '{version.name}'." );
+		}, refreshEntries: !toTemp, failureCaption: "Open Failed" );
 
 	public async Task MoveHistoryAsync( HpVersion version, bool toTemp )
 	{
-		var (plan, fromExists, toExists) = await Task.Run( () =>
+		var (planResult, fromExists, toExists) = await Task.Run( () =>
 		{
-			VersionMovePlan movePlan = files.PlanMove( version, toTemp );
-			return (movePlan, movePlan.From.Exists, movePlan.To.Exists);
+			Result<VersionMovePlan> movePlan = files.PlanMove( version, toTemp );
+			if( !movePlan.Ok || movePlan.Value is null )
+				return (movePlan, false, false);
+			return (movePlan, movePlan.Value.From.Exists, movePlan.Value.To.Exists);
 		}, pageCancellation.Token );
+		if( !planResult.Ok || planResult.Value is null )
+		{
+			string err = planResult.Error ?? $"Could not prepare move for '{version.name}'.";
+			reporter.Log( StatusMessage.ERROR, err );
+			await dialogs.ShowMessageAsync( err, "Move Failed", MessageBoxButtons.OK, MessageBoxIcon.Error );
+			return;
+		}
+		VersionMovePlan plan = planResult.Value;
 
 		string target = toTemp ? "temporary" : "current";
 		string prefix = fromExists ? string.Empty : $"File doesn't exist in {plan.From.DirectoryName}.\n";
@@ -574,17 +618,37 @@ internal sealed class FileManagerPdmCommandHandler(
 
 		if( !await dialogs.ConfirmAsync( message, caption, toExists ? MessageBoxIcon.Warning : MessageBoxIcon.Question ) )
 			return;
-		await RunHistoryOperationAsync( () => Task.Run( () => files.ExecuteMoveAsync( version, plan ), pageCancellation.Token ), refreshEntries: true );
+		await RunHistoryOperationAsync( token => Task.Run( () => files.ExecuteMoveAsync( version, plan, token ), token ), refreshEntries: true, failureCaption: "Move Failed" );
 	}
 
-	private Task RunHistoryOperationAsync( Func<Task> work, bool refreshEntries )
-		=> RunTrackedSerializedAsync( async _ =>
+	private async Task<Result<bool>> DownloadVersionAsBoolAsync( HpVersion version, bool toTemp, CancellationToken token )
+	{
+		Result<string> download = await Task.Run( () => files.DownloadVersionAsync( version, toTemp, token ), token );
+		return download.Ok && !string.IsNullOrWhiteSpace( download.Value )
+			? Result<bool>.Success( true )
+			: Result<bool>.Fail( download.Error ?? $"Could not download '{version.name}'." );
+	}
+
+	private async Task RunHistoryOperationAsync( Func<CancellationToken, Task<Result<bool>>> work, bool refreshEntries, string failureCaption = "History Operation Failed" )
+	{
+		string? error = null;
+		await RunTrackedSerializedAsync( async token =>
 		{
+			Result<bool> result;
 			using( localFiles.Suspend() )
-				await work();
+				result = await work( token );
+			if( !result.Ok || !result.Value )
+			{
+				error = result.Error ?? "Operation failed.";
+				reporter.Log( StatusMessage.ERROR, error );
+				return;
+			}
 			if( refreshEntries && !isDisposed() )
 				refresh( FileManagerRefresh.Entries );
 		} );
+		if( error is not null && !isDisposed() )
+			await dialogs.ShowMessageAsync( error, failureCaption, MessageBoxButtons.OK, MessageBoxIcon.Error );
+	}
 
 	public Task DownloadHistoryWithDependenciesAsync( HistoryRow? selectedHistory ) => guardAsync( "Download version with dependencies", async () =>
 	{

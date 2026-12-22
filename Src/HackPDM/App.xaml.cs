@@ -239,75 +239,91 @@ public sealed partial class HackApp : Application
 			return;
 
 		_closeSaveInProgress = true;
-		if( AppComposition.TryGetWorkflow( out IPdmWorkflowService? workflow ) && workflow is not null )
+		try
 		{
-			if( workflow.HasActiveCommit )
+			if( AppComposition.TryGetWorkflow( out IPdmWorkflowService? workflow ) && workflow is not null )
 			{
-				bool confirm = await AppComposition.Dialogs.ConfirmAsync(
-					"A commit operation is currently running or paused. Closing now will cancel the commit and roll back uncommitted server staging.\n\nClose anyway?",
-					"Commit In Progress",
-					MessageBoxIcon.Warning );
-				if( !confirm )
+				if( workflow.HasActiveCommit )
 				{
-					_closeSaveInProgress = false;
-					return;
+					bool confirm;
+					try
+					{
+						confirm = await AppComposition.Dialogs.ConfirmAsync(
+							"A commit operation is currently running or paused. Closing now will cancel the commit and roll back uncommitted server staging.\n\nClose anyway?",
+							"Commit In Progress",
+							MessageBoxIcon.Warning );
+					}
+					catch( Exception ex )
+					{
+						HackLogger.Error( "App", $"Could not confirm closing during active commit: {ex.Message}", ex );
+						return;
+					}
+					if( !confirm )
+						return;
+				}
+
+				try
+				{
+					bool waitCommitCleanup = await Task.Run( workflow.PrepareForShutdown );
+					AppComposition.Reporter.CancelSilent();
+					if( waitCommitCleanup )
+						await workflow.WaitActiveCommitCleanupAsync( TimeSpan.FromSeconds( 3 ) );
+				}
+				catch( Exception ex )
+				{
+					HackLogger.Warn( "App", $"Could not flush active workflow state on close: {ex.Message}", ex );
 				}
 			}
 
 			try
 			{
-				bool waitCommitCleanup = await Task.Run( workflow.PrepareForShutdown );
-				AppComposition.Reporter.CancelSilent();
-				if( waitCommitCleanup )
-					await workflow.WaitActiveCommitCleanupAsync( TimeSpan.FromSeconds( 3 ) );
+				HomePage?.CaptureLayoutState();
+				WindowHelper.CaptureAllTrackedWindows();
 			}
 			catch( Exception ex )
 			{
-				HackLogger.Warn( "App", $"Could not flush active workflow state on close: {ex.Message}", ex );
+				HackLogger.Warn( "App", $"Could not capture window/layout state on close: {ex.Message}", ex );
 			}
-		}
 
-		try
-		{
-			HomePage?.CaptureLayoutState();
-			WindowHelper.CaptureAllTrackedWindows();
+			try
+			{
+				await UIStorage.FlushAsync();
+			}
+			catch( Exception ex )
+			{
+				HackLogger.Warn( "App", $"Could not save UI config on close: {ex.Message}", ex );
+			}
+
+			try
+			{
+				await Automation.AutomationHost.StopAsync().WaitAsync( TimeSpan.FromSeconds( 3 ) );
+			}
+			catch( Exception ex )
+			{
+				HackLogger.Warn( "App", $"Could not stop automation host cleanly on close: {ex.Message}", ex );
+			}
+
+			try
+			{
+				await HackLogger.FlushAsync();
+			}
+			catch
+			{
+			}
+
+			_closeSaveCompleted = true;
+			_closeSaveInProgress = false;
+			Window?.Close();
 		}
 		catch( Exception ex )
 		{
-			HackLogger.Warn( "App", $"Could not capture window/layout state on close: {ex.Message}", ex );
-		}
-
-		try
-		{
-			await UIStorage.FlushAsync();
-		}
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "App", $"Could not save UI config on close: {ex.Message}", ex );
-		}
-
-		try
-		{
-			await Automation.AutomationHost.StopAsync().WaitAsync( TimeSpan.FromSeconds( 3 ) );
-		}
-		catch( Exception ex )
-		{
-			HackLogger.Warn( "App", $"Could not stop automation host cleanly on close: {ex.Message}", ex );
-		}
-
-		try
-		{
-			await HackLogger.FlushAsync();
-		}
-		catch
-		{
+			try { HackLogger.Error( "App", $"Error while closing main window: {ex.Message}", ex ); }
+			catch { }
 		}
 		finally
 		{
-			_closeSaveCompleted = true;
 			_closeSaveInProgress = false;
 		}
-		Window?.Close();
 	}
 
 	private void Window_Closed( object sender, WindowEventArgs args )

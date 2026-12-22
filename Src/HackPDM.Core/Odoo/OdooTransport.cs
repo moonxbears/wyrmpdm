@@ -18,6 +18,7 @@ public static class OdooTransport
 	{
 		SocketsHttpHandler handler = new()
 		{
+			AllowAutoRedirect = false,
 			AutomaticDecompression = DecompressionMethods.All,
 			PooledConnectionLifetime = pooled ? TimeSpan.FromMinutes( 5 ) : TimeSpan.Zero,
 			ConnectTimeout = TimeSpan.FromSeconds( 15 ),
@@ -73,6 +74,16 @@ public static class OdooTransport
 			HttpCompletionOption.ResponseHeadersRead,
 			cts.Token ).ConfigureAwait( false );
 		NoteConnectionReuse( url, response );
+		if( (int)response.StatusCode is >= 300 and < 400 )
+		{
+			string dest = response.Headers.Location is { } loc
+				? ( loc.IsAbsoluteUri ? $"{loc.Scheme}://{loc.Authority}" : "a relative location" )
+				: "an unknown location";
+			throw new HttpRequestException(
+				$"Server responded with redirect HTTP {(int)response.StatusCode} to {dest}; redirects are disabled to protect credentials. Update the server URL and HTTPS setting.",
+				inner: null,
+				response.StatusCode );
+		}
 		response.EnsureSuccessStatusCode();
 		Stream stream = await response.Content.ReadAsStreamAsync( cts.Token ).ConfigureAwait( false );
 		await using( stream.ConfigureAwait( false ) )
@@ -155,7 +166,7 @@ public static class OdooTransport
 		public void Dispose()
 		{
 			if( Interlocked.Exchange( ref _buffer, null ) is { } buf )
-				ArrayPool<byte>.Shared.Return( buf );
+				ArrayPool<byte>.Shared.Return( buf, clearArray: true );
 		}
 
 		private void EnsureCapacity( int sizeHint )
@@ -169,7 +180,7 @@ public static class OdooTransport
 			byte[] next = ArrayPool<byte>.Shared.Rent( nextSize );
 			current.AsSpan( 0, _written ).CopyTo( next );
 			_buffer = next;
-			ArrayPool<byte>.Shared.Return( current );
+			ArrayPool<byte>.Shared.Return( current, clearArray: true );
 		}
 	}
 
@@ -202,7 +213,7 @@ public static class OdooTransport
 		protected override void Dispose( bool disposing )
 		{
 			if( disposing && Interlocked.Exchange( ref _buffer, null ) is { } buf )
-				ArrayPool<byte>.Shared.Return( buf );
+				ArrayPool<byte>.Shared.Return( buf, clearArray: true );
 			base.Dispose( disposing );
 		}
 	}

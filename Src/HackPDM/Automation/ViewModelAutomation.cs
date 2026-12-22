@@ -36,6 +36,52 @@ internal static class ViewModelAutomation
 		"Dispose", "GetHashCode", "Equals", "ToString", "GetType", "OnPropertyChanged", "OnPropertyChanging", "SetProperty",
 	};
 
+	private static readonly Dictionary<string, HashSet<string>> AllowedCallMethodsByType = new( StringComparer.Ordinal )
+	{
+		[ nameof( Graph.DependencyGraphViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			"SetRoots",
+			"ShowDetailsAsync",
+			"SetSelectedDetailTab",
+			"ShowPathsTo",
+			"CloseDetails",
+			"LoadDetailTabAsync",
+			"LoadDirectoryTreeAsync",
+			"LoadEntriesAsync",
+			"LoadGraphAsync",
+			"UpdateStatus",
+		},
+		[ nameof( Settings.AboutUpdatesViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			"RefreshServerPolicy",
+		},
+		[ nameof( FileManager.HackFileManagerViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			"SortEntriesAsync",
+			"LoadDirectoryTreeAsync",
+			"LoadEntriesAsync",
+			"ShowEntryDetailsAsync",
+			"LoadSelectedDetailTabAsync",
+			"PreviewVersionAsync",
+			"WaitForTreeLoadedAsync",
+			"WaitForListLoadedAsync",
+		},
+		[ nameof( Status.StatusDialogViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			"BuildDiagnosticSummary",
+			"RefreshResumableDownloadState",
+		},
+		[ nameof( Login.ProfileManagerViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			"RefreshConnectionSummary",
+			"RefreshConnectionSummaryAsync",
+		},
+	};
+
+	public static bool IsMethodAllowed( Type vmType, string methodName )
+		=> AllowedCallMethodsByType.TryGetValue( vmType.Name, out HashSet<string>? allowed )
+			&& allowed.Contains( methodName );
+
 	/// <summary>The view models of the pages currently shown in any window, plus the app-wide ones (status log, search).</summary>
 	public static List<LiveViewModel> Discover()
 	{
@@ -154,13 +200,20 @@ internal static class ViewModelAutomation
 		{
 			if( typeof( ICommand ).IsAssignableFrom( p.PropertyType ) || AutomationJson.IsOpaque( p.PropertyType ) )
 				continue;
+			bool sensitive = AutomationJson.IsSensitive( p );
 			JsonObject json = new()
 			{
 				[ "name" ] = p.Name,
 				[ "type" ] = FriendlyName( p.PropertyType ),
 				[ "writable" ] = p.SetMethod is { IsPublic: true },
 			};
-			if( includeValues )
+			if( sensitive )
+			{
+				json[ "sensitive" ] = true;
+				if( includeValues )
+					json[ "value" ] = AutomationJson.RedactedValue;
+			}
+			else if( includeValues )
 			{
 				object? value = TryGet( () => p.GetValue( vm.Instance ) );
 				if( value is ICollection col && value is not string )
@@ -172,7 +225,7 @@ internal static class ViewModelAutomation
 		}
 
 		JsonArray methods = [];
-		foreach( MethodInfo m in PublicMethods( type ) )
+		foreach( MethodInfo m in PublicMethods( type ).Where( m => IsMethodAllowed( type, m.Name ) ) )
 		{
 			methods.Add( new JsonObject
 			{
@@ -202,6 +255,8 @@ internal static class ViewModelAutomation
 	public static JsonNode? ReadProperty( LiveViewModel vm, string name, int maxItems, int offset )
 	{
 		PropertyInfo p = FindProperty( vm, name );
+		if( AutomationJson.IsSensitive( p ) )
+			return JsonValue.Create( AutomationJson.RedactedValue );
 		object? value = p.GetValue( vm.Instance );
 		if( value is IEnumerable items and not string and not IDictionary )
 		{
@@ -255,14 +310,20 @@ internal static class ViewModelAutomation
 			throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"'{vm.Key}.{p.Name}' is read-only" );
 		object? converted = ConvertArgument( vm, value, p.PropertyType, p.Name );
 		p.SetValue( vm.Instance, converted );
-		return new { property = p.Name, value = AutomationJson.ToNode( TryGet( () => p.GetValue( vm.Instance ) ), AutomationJson.SnapshotLimits.Shallow ) };
+		JsonNode? echoed = AutomationJson.IsSensitive( p )
+			? JsonValue.Create( AutomationJson.RedactedValue )
+			: AutomationJson.ToNode( TryGet( () => p.GetValue( vm.Instance ) ), AutomationJson.SnapshotLimits.Shallow );
+		return new { property = p.Name, value = echoed };
 	}
 
 	public static async Task<object?> CallMethodAsync( LiveViewModel vm, string name, JsonElement args )
 	{
-		List<MethodInfo> candidates = PublicMethods( vm.Instance.GetType() ).Where( m => string.Equals( m.Name, name, StringComparison.OrdinalIgnoreCase ) ).ToList();
+		Type vmType = vm.Instance.GetType();
+		List<MethodInfo> candidates = PublicMethods( vmType ).Where( m => string.Equals( m.Name, name, StringComparison.OrdinalIgnoreCase ) ).ToList();
 		if( candidates.Count == 0 )
 			throw new AutomationException( AutomationErrorCodes.NotFound, $"'{vm.Key}' has no public method '{name}'" );
+		if( !IsMethodAllowed( vmType, candidates[ 0 ].Name ) )
+			throw new AutomationException( AutomationErrorCodes.Disabled, $"'{vm.Key}.{candidates[ 0 ].Name}' is not allowed via vm.call" );
 
 		int supplied = args.ValueKind switch
 		{
@@ -382,6 +443,8 @@ internal static class ViewModelAutomation
 
 		foreach( PropertyInfo p in AutomationJson.PropertiesOf( vm.Instance.GetType() ) )
 		{
+			if( AutomationJson.IsSensitive( p ) )
+				continue;
 			if( !typeof( IEnumerable ).IsAssignableFrom( p.PropertyType ) || p.PropertyType == typeof( string ) )
 				continue;
 			if( TryGet( () => p.GetValue( vm.Instance ) ) is not IEnumerable items )

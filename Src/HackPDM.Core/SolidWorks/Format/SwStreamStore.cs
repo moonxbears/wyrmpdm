@@ -187,18 +187,27 @@ public sealed class SwStreamStore
 		return new string( chars );
 	}
 
+	private const int MaxInflatedBytes = 512 * 1024 * 1024;
+	private const int RatioGraceBytes = 1024 * 1024;
+	private const ulong MaxDeflateExpansionRatio = 1032;
+	private const int MaxOleDepth = 64;
+
+	private static bool ExceedsDeflateRatio( ulong decoded, int compressedLength )
+		=> decoded > RatioGraceBytes
+			&& decoded > (ulong)Math.Max( compressedLength, 1 ) * MaxDeflateExpansionRatio + 1024;
+
 	/// <summary>Inflates a payload, accepting it only if its size and CRC-32 match the chunk header.</summary>
 	private byte[]? InflateChecked( int start, int length, uint expectedSize, uint expectedCrc )
 	{
-		if( expectedSize > 512 * 1024 * 1024 )
+		if( expectedSize > MaxInflatedBytes )
 			return null;
 		// DEFLATE max theoretical expansion ratio is ~1032:1
-		if( expectedSize > 1024 * 1024 && (ulong)expectedSize > (ulong)Math.Max( length, 1 ) * 1032 + 1024 )
+		if( ExceedsDeflateRatio( expectedSize, length ) )
 			return null;
 		using var input = new MemoryStream( _data, start, length, writable: false );
 		using var inflater = new DeflateStream( input, CompressionMode.Decompress );
 		int expected = (int)expectedSize;
-		if( expected <= 1024 * 1024 )
+		if( expected <= RatioGraceBytes )
 		{
 			var output = new byte[ expected ];
 			int read = 0;
@@ -213,7 +222,7 @@ public sealed class SwStreamStore
 				return null; // longer than the header says
 			return Crc32.HashToUInt32( output ) == expectedCrc ? output : null;
 		}
-		using var ms = new MemoryStream( Math.Min( expected, Math.Max( length * 4, 65536 ) ) );
+		using var ms = new MemoryStream( (int)Math.Min( expected, Math.Max( (long)length * 4, 65536 ) ) );
 		byte[] buf = new byte[ 65536 ];
 		long total = 0;
 		int chunk;
@@ -324,22 +333,36 @@ public sealed class SwStreamStore
 			_miniStream = Chain( root.Start, root.Size ) ?? [];
 		}
 
-		// walk the red-black tree of each storage to build "Storage/Stream" paths
+		// walk the red-black tree of each storage iteratively (in-order) to build "Storage/Stream" paths
 		var visited = new HashSet<uint>();
-		void Walk( uint index, string prefix )
+		var stack = new Stack<WalkFrame>();
+		if( root.Child < entries.Count )
+			stack.Push( new WalkFrame( root.Child, "", 0, false ) );
+		while( stack.TryPop( out WalkFrame frame ) )
 		{
-			if( index >= entries.Count || !visited.Add( index ) )
-				return;
-			var entry = entries[ (int)index ];
-			Walk( entry.Left, prefix );
-			string path = prefix + entry.Name;
-			if( entry.Type == 1 )
-				Walk( entry.Child, path + "/" );
-			else if( entry.Type == 2 )
-				AddOleStream( path, entry );
-			Walk( entry.Right, prefix );
+			if( frame.Depth > MaxOleDepth )
+				throw new InvalidDataException( $"OLE directory nesting exceeds maximum depth ({MaxOleDepth})" );
+			if( !frame.Expanded )
+			{
+				if( frame.Index >= entries.Count || !visited.Add( frame.Index ) )
+					continue;
+				DirEntry entry = entries[ (int)frame.Index ];
+				if( entry.Right < entries.Count && !visited.Contains( entry.Right ) )
+					stack.Push( new WalkFrame( entry.Right, frame.Prefix, frame.Depth, false ) );
+				stack.Push( new WalkFrame( frame.Index, frame.Prefix, frame.Depth, true ) );
+				if( entry.Left < entries.Count && !visited.Contains( entry.Left ) )
+					stack.Push( new WalkFrame( entry.Left, frame.Prefix, frame.Depth, false ) );
+			}
+			else
+			{
+				DirEntry entry = entries[ (int)frame.Index ];
+				string path = frame.Prefix + entry.Name;
+				if( entry.Type == 1 && entry.Child < entries.Count && !visited.Contains( entry.Child ) )
+					stack.Push( new WalkFrame( entry.Child, path + "/", frame.Depth + 1, false ) );
+				else if( entry.Type == 2 )
+					AddOleStream( path, entry );
+			}
 		}
-		Walk( root.Child, "" );
 	}
 
 	private void AddOleStream( string path, DirEntry entry )
@@ -378,15 +401,28 @@ public sealed class SwStreamStore
 		return ChainExact( start, size );
 	}
 
-	private static byte[] InflateZlb( byte[] raw )
+	private static byte[]? InflateZlb( byte[] raw ) => InflateZlb( raw, MaxInflatedBytes );
+
+	internal static byte[]? InflateZlb( byte[] raw, int maxInflatedBytes )
 	{
-		// 24-byte header (uncompressed size at 16, compressed size at 20), then a zlib stream
-		uint hinted = BinaryPrimitives.ReadUInt32LittleEndian( raw.AsSpan( 16 ) );
-		int capacity = hinted is > 0 and <= 64 * 1024 * 1024 ? (int)hinted : Math.Min( raw.Length * 2, 64 * 1024 );
-		using var input = new MemoryStream( raw, 24, raw.Length - 24, writable: false );
+		// 24-byte header (uncompressed size at 16 is untrusted, compressed size at 20), then a zlib stream
+		int compressedLength = raw.Length - 24;
+		if( compressedLength <= 0 )
+			return null;
+		int capacity = (int)Math.Min( Math.Max( (long)compressedLength * 2, 0 ), 64 * 1024 );
+		using var input = new MemoryStream( raw, 24, compressedLength, writable: false );
 		using var inflater = new ZLibStream( input, CompressionMode.Decompress );
 		using var output = new MemoryStream( capacity );
-		inflater.CopyTo( output );
+		byte[] buf = new byte[ 65536 ];
+		long total = 0;
+		int chunk;
+		while( ( chunk = inflater.Read( buf, 0, buf.Length ) ) > 0 )
+		{
+			total += chunk;
+			if( total > maxInflatedBytes || ExceedsDeflateRatio( (ulong)total, compressedLength ) )
+				return null;
+			output.Write( buf, 0, chunk );
+		}
 		return output.ToByteArrayZeroCopy();
 	}
 
@@ -444,6 +480,7 @@ public sealed class SwStreamStore
 	}
 
 	private readonly record struct DirEntry( string Name, byte Type, uint Left, uint Right, uint Child, uint Start, uint Size );
+	private readonly record struct WalkFrame( uint Index, string Prefix, int Depth, bool Expanded );
 
 	#endregion
 }

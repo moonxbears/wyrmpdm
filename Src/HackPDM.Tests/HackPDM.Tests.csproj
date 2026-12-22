@@ -54,6 +54,7 @@
     <Compile Include="..\HackPDM\FileManager\WatcherBatchPolicy.cs" Link="LinkedClient\WatcherBatchPolicy.cs" />
     <Compile Include="..\HackPDM\FileManager\EntryListPresentationLogic.cs" Link="LinkedClient\EntryListPresentationLogic.cs" />
     <Compile Include="..\HackPDM\FileManager\FileManagerActionPolicy.cs" Link="LinkedClient\FileManagerActionPolicy.cs" />
+    <Compile Include="..\HackPDM\FileManager\CollectionBatchCoordinator.cs" Link="LinkedClient\CollectionBatchCoordinator.cs" />
     <Compile Include="..\HackPDM\Status\LogDrainBuffer.cs" Link="LinkedClient\LogDrainBuffer.cs" />
     <Compile Include="..\HackPDM\Status\TransferProgressModel.cs" Link="LinkedClient\TransferProgressModel.cs" />
     <Compile Include="..\HackPDM\Search\SearchQueryLogic.cs" Link="LinkedClient\SearchQueryLogic.cs" />

@@ -27,7 +27,7 @@
         </record>
         <record id="hp_settings_client_download_url" model="hp.settings">
             <field name="name">client_download_url</field>
-            <field name="description">where clients download the installer (https URL, or a file or network-share path)</field>
+            <field name="description">where clients download the installer (https URL by default; UNC network-share paths are refused unless local workstation opt-in HACKPDM_ALLOW_UNC_UPDATES=1 is enabled)</field>
             <field name="type">char</field>
         </record>
         <record id="hp_settings_client_download_sha256" model="hp.settings">

@@ -2136,3 +2136,165 @@ class TestServerRpcsAndInvariants(unittest.TestCase):
             self.ctx.engineer.execute_kw("hp.entry", "write", [[held_eid], {"is_checked_out": False}])
         )
         self.assertFalse(self.ctx.admin.execute_kw("hp.entry", "read", [[held_eid], ["checkout_user"]])[0]["checkout_user"])
+
+    @tier(2)
+    @feature("F2")
+    def test_t2_commit_server_fields_clear_empty_and_committed_staged_guards(self) -> None:
+        scratch_dir = make_scratch_dir(self.ctx.engineer, self.ctx.vault.sub_dir_id, prefix="oo04_e2e")
+        self.addCleanup(safe_unlink, self.ctx.admin, "hp.directory", [scratch_dir])
+
+        # Non-admin cannot forge server-managed commit fields on create (direct or default_*)
+        for bad_vals in (
+            {"committed": True},
+            {"committed_at": "2026-01-01 00:00:00"},
+            {"commit_finished_at": "2026-01-01 00:00:00"},
+            {"errored": True},
+            {"message_exception": "forged"},
+            {"commit_summary": "forged"},
+            {"staged_ids": [(0, 0, {"target_model": "hp.entry", "payload": {"name": "x"}})]},
+            {"commit_id": 1},
+        ):
+            assert_rpc_fault(
+                self,
+                lambda v=bad_vals: self.ctx.engineer.execute_kw("hp.pdm.commit", "create", [{"name": unique_name("fg"), **v}]),
+                expected_names="AccessError",
+            )
+            ctx = {f"default_{k}": v for k, v in bad_vals.items()}
+            assert_rpc_fault(
+                self,
+                lambda c=ctx: self.ctx.engineer.execute_kw(
+                    "hp.pdm.commit", "create", [{"name": unique_name("fgd")}], {"context": c}
+                ),
+                expected_names="AccessError",
+            )
+
+        assert_rpc_fault(
+            self,
+            lambda: self.ctx.engineer.execute_kw(
+                "hp.pdm.commit", "create", [{"name": unique_name("bad_nb"), "node_by": 999999999}]
+            ),
+            expected_names="UserError",
+        )
+
+        # clear_commit resets metadata even when staged_ids is empty
+        cid = int(
+            self.ctx.engineer.execute_kw(
+                "hp.pdm.commit", "create", [{"name": unique_name("oo04_c"), "node_by": self.ctx.vault.sample_node_id}]
+            )
+        )
+        self.addCleanup(safe_unlink, self.ctx.admin, "hp.pdm.commit", [cid])
+        assert_rpc_fault(
+            self,
+            lambda: self.ctx.engineer.execute_kw("hp.pdm.commit", "write", [[cid], {"committed": True}]),
+            expected_names="AccessError",
+        )
+        self.ctx.admin.execute_kw(
+            "hp.pdm.commit",
+            "write",
+            [
+                [cid],
+                {
+                    "errored": True,
+                    "message_exception": "old error",
+                    "commit_summary": "old summary",
+                    "committed_at": "2026-01-01 00:00:00",
+                    "commit_finished_at": "2026-01-01 00:00:01",
+                },
+            ],
+        )
+        self.assertIs(self.ctx.engineer.execute_kw("hp.pdm.commit", "clear_commit", [cid]), True)
+        cleared = self.ctx.admin.execute_kw(
+            "hp.pdm.commit",
+            "read",
+            [[cid], ["committed", "errored", "message_exception", "commit_summary", "committed_at", "commit_finished_at"]],
+        )[0]
+        for fname in ("committed", "errored", "message_exception", "commit_summary", "committed_at", "commit_finished_at"):
+            self.assertFalse(cleared[fname], f"clear_commit did not reset {fname}")
+
+        # hp.record.staged forbids target_id, default_target_id, default_commit_id, commit_id=False
+        fname = unique_name("oo04_part", ".txt")
+        sid = int(
+            self.ctx.engineer.execute_kw(
+                "hp.record.staged",
+                "create",
+                [
+                    {
+                        "committing_id": cid,
+                        "commit_id": cid,
+                        "target_model": "hp.entry",
+                        "payload": {"name": fname, "dir_id": scratch_dir, "type_id": self.ctx.vault.sample_types["txt"]},
+                    }
+                ],
+            )
+        )
+        self.addCleanup(safe_unlink, self.ctx.admin, "hp.record.staged", [sid])
+        assert_rpc_fault(
+            self,
+            lambda: self.ctx.engineer.execute_kw(
+                "hp.record.staged", "create", [{"committing_id": cid, "target_model": "hp.entry", "payload": {}, "target_id": 1}]
+            ),
+            expected_names="AccessError",
+        )
+        assert_rpc_fault(
+            self,
+            lambda: self.ctx.engineer.execute_kw(
+                "hp.record.staged",
+                "create",
+                [{"committing_id": cid, "target_model": "hp.entry", "payload": {}}],
+                {"context": {"default_target_id": 1}},
+            ),
+            expected_names="AccessError",
+        )
+        assert_rpc_fault(
+            self,
+            lambda: self.ctx.engineer.execute_kw(
+                "hp.record.staged",
+                "create",
+                [{"committing_id": cid, "target_model": "hp.entry", "payload": {}}],
+                {"context": {"default_commit_id": cid}},
+            ),
+            expected_names="AccessError",
+        )
+        assert_rpc_fault(
+            self,
+            lambda: self.ctx.engineer.execute_kw(
+                "hp.record.staged", "write", [[sid], {"target_id": 123}]
+            ),
+            expected_names="AccessError",
+        )
+        assert_rpc_fault(
+            self,
+            lambda: self.ctx.engineer.execute_kw(
+                "hp.record.staged", "write", [[sid], {"commit_id": False}]
+            ),
+            expected_names="AccessError",
+        )
+
+        # Commit batch, then verify committed batch and its staged rows are immutable
+        res = self.ctx.engineer.execute_kw("hp.pdm.commit", "start_commit", [[cid]])[0]
+        self.assertTrue(res["committed"], res.get("message_exception"))
+        created_eids = self.ctx.admin.execute_kw("hp.entry", "search", [[("dir_id", "=", scratch_dir), ("name", "=", fname)]])
+        self.addCleanup(safe_permanent_delete, self.ctx.admin, created_eids)
+
+        assert_rpc_fault(
+            self,
+            lambda: self.ctx.engineer.execute_kw("hp.pdm.commit", "write", [[cid], {"committed": False}]),
+            expected_names="AccessError",
+        )
+        assert_rpc_fault(
+            self,
+            lambda: self.ctx.engineer.execute_kw("hp.pdm.commit", "write", [[cid], {"name": "after_commit"}]),
+            expected_names="UserError",
+        )
+        assert_rpc_fault(
+            self,
+            lambda: self.ctx.engineer.execute_kw(
+                "hp.record.staged", "create", [{"committing_id": cid, "target_model": "hp.entry", "payload": {}}]
+            ),
+            expected_names="UserError",
+        )
+        assert_rpc_fault(
+            self,
+            lambda: self.ctx.engineer.execute_kw("hp.record.staged", "write", [[sid], {"payload": {"name": "tampered"}}]),
+            expected_names="UserError",
+        )

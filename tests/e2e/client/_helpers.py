@@ -7,6 +7,7 @@ import base64
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -166,6 +167,102 @@ def wait_until(
     raise TimeoutError(f"Timed out after {timeout:.1f}s waiting for {desc}.")
 
 
+_CREDENTIAL_TARGET = "HackPDM-OdooUser"
+_CREDENTIAL_ENTROPY = b"HackPDM-Secure-Key-Entropy-v1"
+
+
+def _encrypt_fallback_credentials(payload_json: str) -> bytes:
+    """Encrypt JSON matching CrossPlatformCredentialManager's Unix file fallback format."""
+    key_hex = hashlib.sha256(_CREDENTIAL_ENTROPY).hexdigest()
+    iv = os.urandom(16)
+    proc = subprocess.run(
+        ["openssl", "enc", "-aes-256-cbc", "-K", key_hex, "-iv", iv.hex()],
+        input=payload_json.encode("utf-8"),
+        capture_output=True,
+        check=True,
+    )
+    return iv + proc.stdout
+
+
+def seed_client_credentials(
+    client_proc: DesktopClientProcess,
+    ctx: E2EContext,
+    user: SeededUser,
+    vault_dir: Path | None = None,
+) -> None:
+    """Pre-seed settings.json and fallback credentials.dat before client startup."""
+    target_vault = (vault_dir or client_proc.vault_dir).resolve()
+    target_vault.mkdir(parents=True, exist_ok=True)
+    client_proc.config_dir.mkdir(parents=True, exist_ok=True)
+
+    parsed = urlparse(ctx.config.odoo_url)
+    use_https = parsed.scheme == "https"
+    scheme = "https" if use_https else "http"
+    host = ctx.odoo_host
+    host_for_url = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    url = f"{scheme}://{host_for_url}:{ctx.odoo_port}"
+    scope = f"{url.rstrip('/').lower()}|{ctx.config.db_name.strip()}"
+
+    settings_path = client_proc.config_dir / "settings.json"
+    settings: dict[str, Any] = {}
+    if settings_path.is_file():
+        try:
+            loaded = json.loads(settings_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                settings = loaded
+        except (OSError, json.JSONDecodeError):
+            settings = {}
+
+    settings.update(
+        {
+            "OdooAddress": host,
+            "OdooPort": str(ctx.odoo_port),
+            "OdooUseHttps": use_https,
+            "OdooDb": ctx.config.db_name,
+            "OdooCredentialTarget": _CREDENTIAL_TARGET,
+            "OdooCredentialScope": scope,
+            "PWAPathAbsolute": str(target_vault),
+        }
+    )
+    tmp_settings = settings_path.with_name(f"{settings_path.name}.{uuid4().hex}.tmp")
+    tmp_settings.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    os.replace(tmp_settings, settings_path)
+
+    cred_path = client_proc.config_dir / "credentials.dat"
+    cred_payload = json.dumps(
+        {_CREDENTIAL_TARGET: {"UserName": user.login, "Password": user.password}},
+        separators=(",", ":"),
+    )
+    tmp_cred = cred_path.with_name(f"{cred_path.name}.{uuid4().hex}.tmp")
+    fd = os.open(tmp_cred, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(_encrypt_fallback_credentials(cred_payload))
+        os.chmod(tmp_cred, 0o600)
+        os.replace(tmp_cred, cred_path)
+    finally:
+        if tmp_cred.exists():
+            tmp_cred.unlink(missing_ok=True)
+
+
+def login_bridge_preseeded(
+    bridge: AutomationBridgeClient,
+    timeout: float = 90.0,
+) -> dict[str, Any]:
+    """Invoke session.login without connection/vault overrides (compatible with NO_DESTRUCTIVE)."""
+    res = bridge.call(
+        "session.login",
+        {
+            "timeout_ms": int(timeout * 1000),
+            "dialogs": "auto_ok",
+        },
+        timeout=timeout + 10.0,
+    )
+    if not isinstance(res, dict) or res.get("loggedIn") is not True:
+        raise AssertionError(f"pre-seeded session.login failed: {res!r}")
+    return res
+
+
 def login_bridge(
     bridge: AutomationBridgeClient,
     ctx: E2EContext,
@@ -218,7 +315,10 @@ def spawn_client(
         deny=deny,
         extra_env=extra_env,
     )
+    preseed = no_destructive and auto_login_user is not None
     try:
+        if preseed and auto_login_user is not None:
+            seed_client_credentials(proc, ctx, auto_login_user)
         try:
             bridge = proc.start(timeout=timeout, auto_initialize=auto_initialize)
         except ConnectionRefusedError:
@@ -234,9 +334,14 @@ def spawn_client(
                 deny=deny,
                 extra_env=extra_env,
             )
+            if preseed and auto_login_user is not None:
+                seed_client_credentials(proc, ctx, auto_login_user)
             bridge = proc.start(timeout=timeout, auto_initialize=auto_initialize)
         if auto_initialize and auto_login_user is not None:
-            login_bridge(bridge, ctx, proc, auto_login_user)
+            if preseed:
+                login_bridge_preseeded(bridge)
+            else:
+                login_bridge(bridge, ctx, proc, auto_login_user)
         yield proc, bridge
     finally:
         proc.stop(timeout=stop_timeout)
@@ -266,10 +371,19 @@ class SharedClientTestCase(unittest.TestCase):
             deny=cls.DENY,
         )
         try:
+            if cls.NO_DESTRUCTIVE and cls.LOGIN_ROLE is not None:
+                seed_client_credentials(
+                    cls.client_proc,
+                    cls.ctx,
+                    cls.ctx.user_for(cls.LOGIN_ROLE),
+                )
             cls.bridge = cls.client_proc.start(timeout=45.0, auto_initialize=True)
             if cls.LOGIN_ROLE is not None:
-                user = cls.ctx.user_for(cls.LOGIN_ROLE)
-                login_bridge(cls.bridge, cls.ctx, cls.client_proc, user)
+                if cls.NO_DESTRUCTIVE:
+                    login_bridge_preseeded(cls.bridge)
+                else:
+                    user = cls.ctx.user_for(cls.LOGIN_ROLE)
+                    login_bridge(cls.bridge, cls.ctx, cls.client_proc, user)
         except Exception:
             cls.client_proc.stop(timeout=10.0)
             raise

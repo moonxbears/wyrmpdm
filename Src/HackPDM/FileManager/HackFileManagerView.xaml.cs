@@ -50,6 +50,7 @@ public sealed partial class HackFileManagerView : Page
 	private bool _loaded;
 	private bool _left;
 	private bool _restorePending = true;
+	private bool _manageTypesOpening;
 	private int _copyFeedbackVersion;
 	private bool _changesTabWired;
 	private bool _parentsTableWired;
@@ -152,95 +153,104 @@ public sealed partial class HackFileManagerView : Page
 
 	private async Task LoadHackManAsync()
 	{
-		if( _loaded || _left )
+		if( _loaded || _left || !CtsHelper.TryGetToken( _leaveCts, out CancellationToken ct ) || ct.IsCancellationRequested )
 			return;
 		_loaded = true;
 
-		OdooDirectoryTree.ItemsSource = _treeItems;
-
-		await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
-		if( _left )
-			return;
-
-		ViewModel.IsFlatTableLoaded = true;
-		if( OdooEntryList is null )
-			_ = FindName( nameof( OdooEntryList ) );
-
-		await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
-		if( _left )
-			return;
-
-		ViewModel.IsGroupedListLoaded = true;
-		if( GroupedEntryContainer is null )
-			_ = FindName( nameof( GroupedEntryContainer ) );
-
-		await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
-		if( _left )
-			return;
-
-		ViewModel.IsInspectorLoaded = true;
-		if( VersionTabs is null )
-			_ = FindName( nameof( VersionTabs ) );
-		if( PreviewWell is null )
-			_ = FindName( nameof( PreviewWell ) );
-
-		await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
-		if( _left )
-			return;
-
-		ViewModel.IsHistoryTabLoaded = true;
-		if( OdooHistory is null )
-			_ = FindName( nameof( OdooHistory ) );
-
-		EnsureControllers();
-
-		// F9: apply column settings after construction and yield before heavy layout/tree steps
-		_columnManager!.Attach( OdooEntryList!, EntryGroupBy, GroupByToolbarFlyout, ViewModel.GroupByCommand );
-
-		// S3-19: restore detail tab BEFORE attaching VersionTabs.SelectionChanged
-		if( VersionTabs is { } versionTabs )
+		try
 		{
-			if( versionTabs.TabItems.OfType<TabViewItem>().FirstOrDefault( t => t.Name == ViewModel.SelectedDetailTab ) is { } keptTab )
+			OdooDirectoryTree.ItemsSource = _treeItems;
+
+			await UiDispatcher.YieldSliceAsync( ct );
+			if( _left || ct.IsCancellationRequested )
+				return;
+
+			ViewModel.IsFlatTableLoaded = true;
+			if( OdooEntryList is null )
+				_ = FindName( nameof( OdooEntryList ) );
+
+			await UiDispatcher.YieldSliceAsync( ct );
+			if( _left || ct.IsCancellationRequested )
+				return;
+
+			ViewModel.IsGroupedListLoaded = true;
+			if( GroupedEntryContainer is null )
+				_ = FindName( nameof( GroupedEntryContainer ) );
+
+			await UiDispatcher.YieldSliceAsync( ct );
+			if( _left || ct.IsCancellationRequested )
+				return;
+
+			ViewModel.IsInspectorLoaded = true;
+			if( VersionTabs is null )
+				_ = FindName( nameof( VersionTabs ) );
+			if( PreviewWell is null )
+				_ = FindName( nameof( PreviewWell ) );
+
+			await UiDispatcher.YieldSliceAsync( ct );
+			if( _left || ct.IsCancellationRequested )
+				return;
+
+			ViewModel.IsHistoryTabLoaded = true;
+			if( OdooHistory is null )
+				_ = FindName( nameof( OdooHistory ) );
+
+			EnsureControllers();
+
+			// F9: apply column settings after construction and yield before heavy layout/tree steps
+			_columnManager!.Attach( OdooEntryList!, EntryGroupBy, GroupByToolbarFlyout, ViewModel.GroupByCommand );
+
+			// S3-19: restore detail tab BEFORE attaching VersionTabs.SelectionChanged
+			if( VersionTabs is { } versionTabs )
 			{
-				EnsureDetailTabLoaded( keptTab );
-				versionTabs.SelectedItem = keptTab;
+				if( versionTabs.TabItems.OfType<TabViewItem>().FirstOrDefault( t => t.Name == ViewModel.SelectedDetailTab ) is { } keptTab )
+				{
+					EnsureDetailTabLoaded( keptTab );
+					versionTabs.SelectedItem = keptTab;
+				}
+				else
+				{
+					TabViewItem? initialTab = versionTabs.SelectedItem as TabViewItem;
+					ViewModel.SelectedDetailTab = initialTab?.Name;
+					EnsureDetailTabLoaded( initialTab );
+				}
+				versionTabs.SelectionChanged += VersionTabs_SelectionChanged;
 			}
-			else
-			{
-				TabViewItem? initialTab = versionTabs.SelectedItem as TabViewItem;
-				ViewModel.SelectedDetailTab = initialTab?.Name;
-				EnsureDetailTabLoaded( initialTab );
-			}
-			versionTabs.SelectionChanged += VersionTabs_SelectionChanged;
+
+			await UiDispatcher.YieldSliceAsync( ct );
+			if( _left || ct.IsCancellationRequested )
+				return;
+
+			_groupedController!.Initialize();
+			_groupedController.OnGroupingChanged();
+
+			await UiDispatcher.YieldSliceAsync( ct );
+			if( _left || ct.IsCancellationRequested )
+				return;
+
+			_layoutManager!.ApplyWorkspaceLayout();
+
+			await UiDispatcher.YieldSliceAsync( ct );
+			if( _left || ct.IsCancellationRequested )
+				return;
+
+			WireEvents();
+
+			BranchLinesToggleButton.IsChecked = AppComposition.Theme.ShowTreeBranchLines;
+			if( HackApp.Window?.AppWindow.Presenter is OverlappedPresenter presenter )
+				Anchor.IsChecked = presenter.IsAlwaysOnTop;
+			TreeBranchGuides.RefreshTree( OdooDirectoryTree, showLines: AppComposition.Theme.ShowTreeBranchLines );
+
+			ViewModel.IsTreeLoading = true;
+			var pendingLocate = ViewModel.Activate();
+			await LoadTreeAfterLayoutAsync( pendingLocate );
 		}
-
-		await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
-		if( _left )
-			return;
-
-		_groupedController!.Initialize();
-		_groupedController.OnGroupingChanged();
-
-		await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
-		if( _left )
-			return;
-
-		_layoutManager!.ApplyWorkspaceLayout();
-
-		await UiDispatcher.YieldSliceAsync( _leaveCts.Token );
-		if( _left )
-			return;
-
-		WireEvents();
-
-		BranchLinesToggleButton.IsChecked = AppComposition.Theme.ShowTreeBranchLines;
-		if( HackApp.Window?.AppWindow.Presenter is OverlappedPresenter presenter )
-			Anchor.IsChecked = presenter.IsAlwaysOnTop;
-		TreeBranchGuides.RefreshTree( OdooDirectoryTree, showLines: AppComposition.Theme.ShowTreeBranchLines );
-
-		ViewModel.IsTreeLoading = true;
-		var pendingLocate = ViewModel.Activate();
-		await LoadTreeAfterLayoutAsync( pendingLocate );
+		catch( OperationCanceledException ) { }
+		catch( ObjectDisposedException ) { }
+		catch( Exception ex )
+		{
+			HackLogger.Error( "FileManager", $"File manager initialization failed: {ex.Message}", ex );
+		}
 	}
 
 	private void EnsureLayoutAndPreviewControllers()
@@ -709,13 +719,32 @@ public sealed partial class HackFileManagerView : Page
 
 	private async void ManageTypes_Click( object sender, RoutedEventArgs e )
 	{
+		if( _left || _manageTypesOpening || !CtsHelper.TryGetToken( _leaveCts, out CancellationToken ct ) || ct.IsCancellationRequested )
+			return;
+
+		_manageTypesOpening = true;
 		try
 		{
-			var (page, window) = await WindowHelper.CreateWindowAndPageAsync<OdooFileTypeManagerView>( presetName: WindowHelper.Presets.OdooFileTypeManagerView, ct: _leaveCts.Token );
+			var (page, window) = await WindowHelper.CreateWindowAndPageAsync<OdooFileTypeManagerView>( presetName: WindowHelper.Presets.OdooFileTypeManagerView, ct: ct );
+			if( _left || ct.IsCancellationRequested )
+			{
+				WindowHelper.UnregisterPageWindow( page );
+				try { window.Close(); } catch { }
+				return;
+			}
 			window.Title = "File Types & Filters";
 			page.StoreWindowInstance( window );
 		}
 		catch( OperationCanceledException ) { }
+		catch( ObjectDisposedException ) { }
+		catch( Exception ex )
+		{
+			HackLogger.Error( "FileManager", $"Opening File Types & Filters failed: {ex.Message}", ex );
+		}
+		finally
+		{
+			_manageTypesOpening = false;
+		}
 	}
 
 	private void StatusWindow_Click( object sender, RoutedEventArgs e ) => AppComposition.Dialogs.ShowStatusWindow();

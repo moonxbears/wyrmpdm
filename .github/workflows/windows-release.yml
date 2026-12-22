@@ -81,16 +81,18 @@ jobs:
 
       # no Odoo here: the live-server tests skip themselves; they run in odoo-integration.yml
       - name: Unit tests (Windows)
+        shell: pwsh
         run: >-
           dotnet test Src/HackPDM.Tests/HackPDM.Tests.csproj -c Release
-          -p:HackPdmVersion=${{ env.HACKPDM_VERSION }}
+          "-p:HackPdmVersion=$env:HACKPDM_VERSION"
           --logger "trx;LogFileName=windows-tests.trx" --results-directory TestResults
 
       - name: Publish (Release, self-contained win-x64)
+        shell: pwsh
         run: >-
-          dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f ${{ env.WINDOWS_TFM }}
+          dotnet publish Src/HackPDM/HackPDM.csproj -c Release -f "$env:WINDOWS_TFM"
           -p:Platform=x64 -p:RuntimeIdentifier=win-x64 -p:SelfContained=true
-          -p:WindowsPackageType=None -p:HackPdmVersion=${{ env.HACKPDM_VERSION }}
+          -p:WindowsPackageType=None "-p:HackPdmVersion=$env:HACKPDM_VERSION"
           -o publish/HackPDM
 
       - name: Check the built version
@@ -192,6 +194,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-')
     needs: release
     runs-on: ubuntu-latest
+    environment: production
     permissions:
       contents: read
     env:
@@ -205,6 +208,7 @@ jobs:
         id: check
         shell: bash
         run: |
+          set -euo pipefail
           if [ -n "$ODOO_URL" ] && [ -n "$ODOO_DB" ] && [ -n "$ODOO_USER" ] && [ -n "$ODOO_PASSWORD" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
@@ -214,6 +218,8 @@ jobs:
 
       - uses: actions/checkout@v4
         if: steps.check.outputs.enabled == 'true'
+        with:
+          persist-credentials: false
 
       - uses: actions/download-artifact@v4
         if: steps.check.outputs.enabled == 'true'
@@ -226,10 +232,38 @@ jobs:
         if: steps.check.outputs.enabled == 'true'
         shell: bash
         run: |
+          set -euo pipefail
           TAG="${GITHUB_REF#refs/tags/}"
-          VERSION="${TAG#v}"
-          SETUP_FILE="$(basename "$(ls artifacts/HackPDM-*-win-x64-setup.exe | head -n1)")"
-          SHA256="$(awk '{print $1}' "artifacts/${SETUP_FILE}.sha256" | tr -d '[:space:]')"
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::Tag must match vX.Y.Z."
+            exit 1
+          fi
+          VERSION="${BASH_REMATCH[1]}"
+
+          shopt -s nullglob
+          matches=(artifacts/HackPDM-*-win-x64-setup.exe)
+          shopt -u nullglob
+          if [ "${#matches[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly 1 installer matching artifacts/HackPDM-*-win-x64-setup.exe (found ${#matches[@]})."
+            exit 1
+          fi
+          SETUP_FILE="$(basename "${matches[0]}")"
+          if [[ ! "$SETUP_FILE" =~ ^HackPDM-[0-9]+\.[0-9]+\.[0-9]+-win-x64-setup\.exe$ ]]; then
+            echo "::error::Unexpected installer filename."
+            exit 1
+          fi
+
+          SHA_PATH="artifacts/${SETUP_FILE}.sha256"
+          if [ ! -s "$SHA_PATH" ]; then
+            echo "::error::Checksum file '${SHA_PATH}' is missing or empty."
+            exit 1
+          fi
+          SHA256="$(awk '{print $1}' "$SHA_PATH" | tr -d '[:space:]')"
+          if [[ ! "$SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::Invalid SHA-256 digest in '${SHA_PATH}' (expected 64 hex characters)."
+            exit 1
+          fi
+
           DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${SETUP_FILE}"
           MAJOR="${VERSION%%.*}"
           NEXT_MAJOR=$((MAJOR + 1))
@@ -246,11 +280,17 @@ jobs:
               ;;
             *)
               VERSION_RULE="${CLIENT_VERSION_RULE}"
+              VERSION_RULE_RE='^[0-9<>=][0-9.<>=,; -]*$'
+              if [[ ! "$VERSION_RULE" =~ $VERSION_RULE_RE ]]; then
+                echo "::error::Invalid CLIENT_VERSION_RULE format (expected e.g. '>=1.2.0, <2.0.0')."
+                exit 1
+              fi
               ;;
           esac
 
           python3 Odoo/deploy/publish_client_release.py \
+            --latest-version "${VERSION}" \
+            -- \
             "${VERSION_RULE}" \
             "${DOWNLOAD_URL}" \
-            "${SHA256}" \
-            --latest-version "${VERSION}"
+            "${SHA256}"

@@ -340,22 +340,54 @@ public sealed partial class SearchOdooViewModel(
 		SearchRow[] selected = [ .. SelectedResults ];
 		try
 		{
+			List<string> errors = [];
 			await Task.Run( async () =>
 			{
 				foreach( SearchRow row in selected )
 				{
 					token.ThrowIfCancellationRequested();
 					if( row.Id is int id and not 0 )
-						await files.OpenLatestRemoteAsync( id, token );
+					{
+						Result<bool> res = await files.OpenLatestRemoteAsync( id, token );
+						if( !res.Ok || !res.Value )
+							errors.Add( res.Error ?? $"Could not open '{row.Name ?? id.ToString()}'." );
+					}
 					else if( row.Directory is { Length: > 0 } directory )
 					{
+						if( !Path.IsPathFullyQualified( directory ) || !PwaPaths.IsInsideDirectory( directory, PwaPaths.Vault, allowRoot: true ) )
+						{
+							errors.Add( $"Refused opening '{row.Name ?? directory}': path is outside the vault or contains a symlink." );
+							continue;
+						}
 						if( row.Name is { Length: > 0 } name )
-							files.OpenFile( Path.Combine( directory, name ) );
-						else
-							files.OpenFolder( directory );
+						{
+							if( !LocalFileWriter.IsSingleSafeFileName( name ) || name.Contains( '\\' ) || name.Contains( '/' ) )
+							{
+								errors.Add( $"Refused opening unsafe file name '{name}'." );
+								continue;
+							}
+							string? filePath = PwaPaths.ResolveInsideRoot( directory, name, allowRoot: false );
+							if( filePath is null || PwaPaths.IsReparsePointOrSymlink( filePath ) )
+							{
+								errors.Add( $"Refused opening '{name}': resolved path is outside the vault or contains a symlink." );
+								continue;
+							}
+							if( !files.OpenFile( filePath ) )
+								errors.Add( $"Could not open '{name}'." );
+						}
+						else if( !files.OpenFolder( directory ) )
+						{
+							errors.Add( $"Could not open folder '{directory}'." );
+						}
 					}
 				}
 			}, token );
+			if( errors.Count > 0 && !token.IsCancellationRequested )
+			{
+				string msg = string.Join( Environment.NewLine, errors );
+				HackLogger.Error( "Search", $"Opening selected files failed: {msg}" );
+				await Dialogs.ShowMessageAsync( msg, "Open Failed", MessageBoxButtons.OK, MessageBoxIcon.Error );
+			}
 		}
 		catch( OperationCanceledException ) when( token.IsCancellationRequested )
 		{

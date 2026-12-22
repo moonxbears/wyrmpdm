@@ -138,9 +138,11 @@ class TestAuthUpdaterThemesF7(SharedClientTestCase):
             desc="Configuration ViewModels loaded",
         )
         odoo_desc = self.bridge.call("vm.describe", {"vm": "OdooSettingsViewModel", "values": False})
-        prop_names = {p["name"] for p in odoo_desc.get("properties", [])}
-        self.assertIn("OdooAddress", prop_names)
-        self.assertIn("OdooDb", prop_names)
+        props = {p["name"]: p for p in odoo_desc.get("properties", [])}
+        self.assertIn("OdooAddress", props)
+        self.assertIn("OdooDb", props)
+        self.assertIn("OdooPass", props)
+        self.assertIs(props["OdooPass"].get("sensitive"), True)
 
         self.bridge.call("nav.go", {"page": "Settings"})
         for tab_name in ("StatusSection", "AccessibilitySection", "AboutSection", "ThemeSection"):
@@ -339,6 +341,13 @@ class TestAuthUpdaterThemesF7(SharedClientTestCase):
         assert_command_error(
             self,
             lambda: self.bridge.call("session.apply_profile", {"path": str(bad_json)}),
+            "invalid_arguments",
+        )
+
+        outside = Path("/tmp") / f"hackpdm_outside_profile_{self.client_proc.run_tag}.json"
+        assert_command_error(
+            self,
+            lambda: self.bridge.call("session.apply_profile", {"path": str(outside)}),
             "invalid_arguments",
         )
 

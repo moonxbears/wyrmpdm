@@ -65,7 +65,7 @@ public static partial class CoreAutomationCommands
 				s.Boolean( "include_dependencies", "Also release referenced dependency entries", @default: false );
 				s.Boolean( "revert_local_changes", "Overwrite uncommitted local changes with the server version", @default: false );
 			},
-			Op,
+			Op | AutomationHints.Destructive,
 			async ( a, ctx, token ) =>
 			{
 				IReadOnlyList<int> ids = await ResolveEntryIdsAsync( a, services, includeDeleted: false, token ).ConfigureAwait( false );
@@ -81,7 +81,7 @@ public static partial class CoreAutomationCommands
 				+ "SolidWorks dependencies are scanned and included. Use pdm.commit_preview first to see what would be committed.",
 			s => s.StringArray( "paths", "Absolute local file or folder paths inside the vault", required: true, minItems: 1 )
 				.String( "dialogs", DialogsArgDescription, @default: "auto_ok", @enum: [ "auto_ok", "auto_accept", "auto_decline", "show" ] ),
-			Op,
+			Op | AutomationHints.Destructive,
 			async ( a, ctx, token ) =>
 			{
 				List<HackFile> files = await CollectCommitFilesAsync( a, services, token ).ConfigureAwait( false );
@@ -204,7 +204,7 @@ public static partial class CoreAutomationCommands
 			"Forget interrupted download",
 			"Discards the saved interrupted-download state.",
 			null,
-			AutomationHints.Idempotent,
+			AutomationHints.Idempotent | AutomationHints.Destructive,
 			( _, _ ) =>
 			{
 				services.Workflow().ClearResumableDownload();
@@ -240,9 +240,9 @@ public static partial class CoreAutomationCommands
 		foreach( string raw in a.StringList( "paths", required: true ) )
 		{
 			token.ThrowIfCancellationRequested();
-			string path = Path.GetFullPath( raw );
-			if( !PwaPaths.IsInside( path ) )
+			if( !Path.IsPathFullyQualified( raw ) || !PwaPaths.IsInsideDirectory( raw, PwaPaths.Vault, allowRoot: true ) )
 				throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"'{raw}' is not inside the vault '{PwaPaths.Vault}'" );
+			string path = Path.GetFullPath( raw );
 			if( Directory.Exists( path ) )
 			{
 				foreach( HackFile f in await wf.CollectFolderCommitFilesAsync( path, token ).ConfigureAwait( false ) )

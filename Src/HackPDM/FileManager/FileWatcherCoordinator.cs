@@ -41,7 +41,7 @@ internal sealed class FileWatcherCoordinator : IDisposable
 	private readonly Func<DirectoryRef?> _getSelectedDirectory;
 	private readonly Func<bool> _getShowInactive;
 	private readonly Func<int> _getEntriesLoadGeneration;
-	private readonly Func<IReadOnlyList<EntryRow>> _getEntriesSnapshot;
+	private readonly Func<IReadOnlyList<EntryRow>> _getCanonicalEntriesSnapshot;
 	private readonly Action<IReadOnlyList<EntryRow>> _replaceEntries;
 	private readonly Action<EntryListResult, List<EntryRow>, List<EntryRow>, int> _applyEntryLabels;
 	private readonly Action<bool> _setIsEmptyDirectory;
@@ -72,7 +72,7 @@ internal sealed class FileWatcherCoordinator : IDisposable
 		Func<DirectoryRef?> getSelectedDirectory,
 		Func<bool> getShowInactive,
 		Func<int> getEntriesLoadGeneration,
-		Func<IReadOnlyList<EntryRow>> getEntriesSnapshot,
+		Func<IReadOnlyList<EntryRow>> getCanonicalEntriesSnapshot,
 		Action<IReadOnlyList<EntryRow>> replaceEntries,
 		Action<EntryListResult, List<EntryRow>, List<EntryRow>, int> applyEntryLabels,
 		Action<bool> setIsEmptyDirectory,
@@ -95,7 +95,7 @@ internal sealed class FileWatcherCoordinator : IDisposable
 		_getSelectedDirectory = getSelectedDirectory;
 		_getShowInactive = getShowInactive;
 		_getEntriesLoadGeneration = getEntriesLoadGeneration;
-		_getEntriesSnapshot = getEntriesSnapshot;
+		_getCanonicalEntriesSnapshot = getCanonicalEntriesSnapshot;
 		_replaceEntries = replaceEntries;
 		_applyEntryLabels = applyEntryLabels;
 		_setIsEmptyDirectory = setIsEmptyDirectory;
@@ -339,7 +339,7 @@ internal sealed class FileWatcherCoordinator : IDisposable
 				uniquePathsByName[ Path.GetFileName( change.FullPath ) ] = change.FullPath;
 
 			int generation = _getEntriesLoadGeneration();
-			List<EntryRow> currentEntries = [ .. _getEntriesSnapshot() ];
+			List<EntryRow> currentEntries = [ .. _getCanonicalEntriesSnapshot() ];
 			var sort = _state.Sort;
 
 			var batchUpdate = await Task.Run(
@@ -350,6 +350,18 @@ internal sealed class FileWatcherCoordinator : IDisposable
 				return;
 			if( !batchUpdate.Changed || batchUpdate.Result is null )
 				return;
+
+			var latestSort = _state.Sort;
+			if( latestSort != sort && latestSort is var (latestField, latestDesc) && EntryRowKeys.TryGetSortKey( latestField, out var latestKey ) )
+			{
+				List<EntryRow> rowsToSort = batchUpdate.Result.Rows;
+				List<EntryRow> reSorted = await Task.Run(
+					() => EntryListPresentationLogic.SortRows( rowsToSort, latestKey, latestDesc ),
+					_pageCancellation.Token );
+				if( _isDisposed() || !_isListLoaded() || !PwaPaths.SameTreePath( _getLastSelectedNodePath(), listed ) || generation != _getEntriesLoadGeneration() )
+					return;
+				batchUpdate.Result = batchUpdate.Result with { Rows = reSorted };
+			}
 
 			_onLiveBatchApplying?.Invoke( true );
 			try

@@ -545,6 +545,8 @@ class TestRbacAndAcls(unittest.TestCase):
             (self.ctx.sys_admin, "hp.upload", "_committable", [1]),
             (self.ctx.sys_admin, "hp.pdm.commit", "_rollback_records_staged", [[]]),
             (self.ctx.sys_admin, "hp.pdm.commit", "_create_all_records_atomically", []),
+            (self.ctx.sys_admin, "hp.pdm.commit", "_run_commit_job", []),
+            (self.ctx.sys_admin, "hp.pdm.commit", "_handle_commit_failure", ["x"]),
             (self.ctx.sys_admin, "hp.entry", "_check_field_path", ["name"]),
             (self.ctx.sys_admin, "hp.directory", "_recurse_directories_finding", [1, ["root"], 0, []]),
         )
@@ -553,6 +555,20 @@ class TestRbacAndAcls(unittest.TestCase):
                 self,
                 lambda s=sess, m=model, fn=method, a=args: s.execute_kw(m, fn, a),
                 expected_names=("AccessError", "Exception"),
+            )
+
+        removed_calls = (
+            (self.ctx.engineer, "hp.pdm.commit", "run_commit_job", []),
+            (self.ctx.sys_admin, "hp.pdm.commit", "run_commit_job", []),
+            (self.ctx.engineer, "hp.pdm.commit", "handle_commit_failure", ["x"]),
+            (self.ctx.sys_admin, "hp.pdm.commit", "handle_commit_failure", ["x"]),
+        )
+        for sess, model, method, args in removed_calls:
+            assert_rpc_fault(
+                self,
+                lambda s=sess, m=model, fn=method, a=args: s.execute_kw(m, fn, a),
+                expected_names=("AttributeError", "AccessError", "Exception"),
+                msg_substr="does not exist",
             )
 
         # hp.test (test-only module) and hp.version.relationship (M2M join table) must not exist.

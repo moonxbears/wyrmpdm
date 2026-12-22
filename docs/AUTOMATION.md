@@ -29,6 +29,8 @@ Nothing listens unless the bridge is enabled. The in-process registry always exi
 | `HACKPDM_AUTOMATION_READONLY=1` | `AutomationReadOnly` | Only `readOnly` commands are allowed |
 | `HACKPDM_AUTOMATION_NO_DESTRUCTIVE=1` | `AutomationNoDestructive` | `destructive` commands are refused |
 | `HACKPDM_AUTOMATION_DENY` | | Comma list of command names or `category.*` patterns to refuse |
+| `HACKPDM_AUTOMATION_SCREENSHOT_DIR` | *(env-only)* | Allowed root directory for `ui.screenshot` `save_path` (default `<data dir>/screenshots`; never read from `settings.json`) |
+| `HACKPDM_AUTOMATION_PROFILE_DIR` | *(env-only)* | Allowed root directory for `session.apply_profile` `path` (default `<config dir>/profiles`; never read from `settings.json`) |
 | `HACKPDM_AUTOMATION_PLUGINS` | | In-process plugin assemblies or folders (see [Plugins](#in-process-plugins)) |
 
 ## Discovery
@@ -59,7 +61,12 @@ The pipe is created with `CurrentUserOnly`, so only the same OS user can connect
 
 ## Wire protocol
 
-JSON-RPC 2.0. Each message is one UTF-8 JSON object per line (`\n`-terminated). Requests on a connection run concurrently, responses may arrive out of order (match them by `id`), and writes are serialized. A client may hold at most 8 connections.
+JSON-RPC 2.0. Each message is one UTF-8 JSON object per line (`\n`-terminated, optional trailing `\r` stripped). Framing and concurrency limits:
+- Maximum line length: `64 KiB` UTF-8 bytes before authentication (`MaxPreAuthLineBytes`), `16 MiB` UTF-8 bytes after authentication (`MaxLineBytes`).
+- Maximum JSON nesting depth: `64`.
+- Handshake timeout: `10 s`.
+- Connections: at most `8` concurrent connections.
+- Concurrency: requests on a connection run concurrently up to `16` in-flight requests per connection and `64` globally (excess requests receive `-32003`; `$/cancelRequest` runs inline and `events.unsubscribe` uses a dedicated single slot). Responses may arrive out of order (match them by `id`), and writes are serialized.
 
 | Method | Params | Result |
 |---|---|---|
@@ -75,9 +82,11 @@ Protocol-level errors use JSON-RPC `error`:
 
 | Code | Meaning |
 |---|---|
+| -32700 | Parse error (invalid JSON; closes the connection before authentication) |
 | -32002 | Not initialized |
 | -32001 | Bad token (the connection is then closed) |
-| -32600 | Already initialized |
+| -32003 | Too many concurrent requests (per-connection/global cap reached, or unsubscribe already in progress) |
+| -32600 | Invalid request (message too large, non-object request, non-string `method`, already initialized, or duplicate request `id`; oversized lines close the connection) |
 | -32601 | Unknown method |
 | -32602 | Bad params |
 | -32603 | Internal error |
@@ -161,7 +170,7 @@ The hub keeps a bounded backlog, so a reconnecting client can catch up with `eve
 
 Many client operations finish with a modal box such as "Completed!" or "Overwrite local changes?". Left alone, those boxes would block an automated call.
 
-- Commands that run operations (`pdm.*`, `file_manager.action`, `vm.invoke`, `vm.call`, …) take a `dialogs` argument:
+- Commands that run operations (`session.login`, `session.logout`, `pdm.*`, `file_manager.action`, `vm.invoke`, `vm.call`, …) take a `dialogs` argument:
 
   | Value | Behavior |
   |---|---|
@@ -180,7 +189,14 @@ Many client operations finish with a modal box such as "Completed!" or "Overwrit
 - **Local only.** The pipe is current-user-only and the discovery file is `0600`, so there is no network listener.
 - **Token handshake.** A random per-run token is required before any other method.
 - **Policy.** It is enforced in the client, not in the MCP server: read-only mode, no-destructive mode, and a deny list. Refused calls return `disabled` with the reason.
-- **Your own credentials.** Commands run as the signed-in user, with that user's Odoo rights. `odoo.*` uses the session's credentials and never returns the password. `config.get` omits it too.
+- **Your own credentials & secret redaction.** Commands run as the signed-in user, with that user's Odoo rights. `odoo.*` uses the session's credentials and never returns the password. `config.get` omits it too. Properties marked `[AutomationSensitive]` (including `OdooSettingsViewModel.OdooPass`) are flagged `sensitive: true` and returned as `"[redacted]"` without invoking the property getter in `vm.describe`, `vm.get`, and `vm.set` echoes.
+- **Filesystem & dispatcher containment.**
+  - `ui.screenshot` with `save_path` is refused under `READONLY` or `NO_DESTRUCTIVE`, restricted to `.png` files inside `HACKPDM_AUTOMATION_SCREENSHOT_DIR` (default `<data dir>/screenshots`), symlink-checked before and after creating parent directories, and written atomically (`0600` on Unix).
+  - `session.apply_profile` is `destructive`, restricted to `.json` files inside `HACKPDM_AUTOMATION_PROFILE_DIR` (default `<config dir>/profiles`), symlink-checked before reading, and capped at `64 KiB`.
+  - `session.login` refuses `address`/`port`/`https`/`database`/`vault_path` overrides under `NO_DESTRUCTIVE`, requires explicit `password` when endpoint/database/user changes, validates `vault_path` non-overlap, and persists overrides only after successful login (restoring in-memory state on failure).
+  - `settings.set` refuses `Automation*`, `OdooAddress`, `OdooPort`, `OdooDb`, `OdooUseHttps`, `OdooCredentialTarget`, `OdooCredentialScope`, `PWAPathAbsolute`, and `TemporaryPath`.
+  - `entries.preview`, `entries.upload_preview`, `files.list_local`, `files.open`, and `files.open_folder` validate vault/temp containment before existence checks (`entries.upload_preview` caps files at `4 MiB` and base64 at `6 MiB` chars; `files.open` blocks executable extensions and non-CAD POSIX `+x` files).
+  - `file_manager.action` and `vm.invoke` map actions/commands semantically onto canonical `pdm.*`/`files.*`/`settings.set`/`session.*` policy checks (`ProfileManagerViewModel.SaveProfile` and `AboutUpdatesViewModel.InstallUpdate` are unconditionally disabled), and `vm.call` enforces an explicit per-VM method allowlist.
 - **Audit trail.** Every invocation is logged to the client log (`Automation` category) with the caller name. Non-read-only calls also emit `automation.invoked`.
 - Recommendation for the MCP server: surface `destructiveHint` tools behind user confirmation in the host, and offer a read-only launch mode that sets `HACKPDM_AUTOMATION_READONLY=1`.
 
@@ -190,7 +206,7 @@ Many client operations finish with a modal box such as "Completed!" or "Overwrit
   1. `session.status` → if not signed in → `session.apply_profile {path}` (optional) → `session.login {password?}`.
   2. `session.lookups` for types, categories and properties.
 - **Query Odoo:** `odoo.models`, `odoo.fields_get {model}`, then `odoo.search_read {model, domain, fields, limit, order}`. Any other method is available through `odoo.execute` / `odoo.call`.
-- **Browse the vault:** `dirs.tree {path?, depth}` → `entries.list {directory_id | path}` → `entries.history` / `entries.parents` / `entries.children` / `entries.properties`, or `graph.load`.
+- **Browse the vault:** `dirs.tree {path?, max_depth}` → `entries.list {directory_id | path}` → `entries.history` / `entries.parents` / `entries.children` / `entries.properties`, or `graph.load`.
 - **PDM work without the UI:** `pdm.get_latest {entry_ids | directory_id, recursive}`, `pdm.checkout`, `pdm.commit_preview` → `pdm.commit {paths}`, `pdm.undo_checkout`.
 - **Drive the UI like a user:**
   1. `nav.go {page:"HackFileManager"}` → `file_manager.open_folder {path:"Projects/Parts"}` → `file_manager.select_entries {names:["bracket.txt"]}` → `file_manager.action {action:"GetLatestSelected"}` → `ui.screenshot`.
@@ -242,7 +258,7 @@ Generated from `commands.list` against a running client. Call `automation.list` 
 | Command | Hints | Description |
 |---|---|---|
 | `dialogs.list` | readOnly, requiresUi | Message boxes currently waiting for an answer: id, caption, message, the buttons offered and the results they give. An operation that raised one is paused until it is answered with dialogs.respond. |
-| `dialogs.respond` | requiresUi | Answers an open message box as if its button were clicked. 'result' is the button: OK, Cancel, Yes, No, Retry, Abort, Ignore, TryAgain, Continue. Without 'id' the most recently opened dialog is answered. |
+| `dialogs.respond` | destructive, requiresUi | Answers an open message box as if its button were clicked. 'result' is the button: OK, Cancel, Yes, No, Retry, Abort, Ignore, TryAgain, Continue. Without 'id' the most recently opened dialog is answered. |
 
 ### dirs
 
@@ -260,9 +276,9 @@ Generated from `commands.list` against a running client. Call `automation.list` 
 | `entries.history` | readOnly, idempotent, openWorld, requiresLogin | All committed versions of an entry: version id, author, modified date, size. |
 | `entries.list` | readOnly, idempotent, openWorld, requiresLogin | Lists the files of one vault folder merged with the local working folder: id, name, status (e.g. Ok, Lo=local only, Ro=remote only, Lm=locally modified, Nv=newer version on server, Co checked out …), checkout user, size, type, category, local/remote dates, latest version id and local full path. Give directory_id, or 'path' relative to the vault root. |
 | `entries.parents` | readOnly, idempotent, openWorld, requiresLogin | Versions that reference (use) the entry's latest version — the assemblies/drawings it is used in. |
-| `entries.preview` | readOnly, idempotent, openWorld | The preview image stored for a version (or extracted from a local file), base64-encoded, or null when there is none. |
+| `entries.preview` | readOnly, idempotent, openWorld | The preview image stored for a version (checks login dynamically when `version_id` is passed) or extracted from a local file inside the vault or temporary directory, base64-encoded, or null when there is none. |
 | `entries.properties` | readOnly, idempotent, openWorld, requiresLogin | Custom property values of the entry's versions (configuration, property name, value). |
-| `entries.upload_preview` | destructive, openWorld, requiresLogin | Replaces the preview image of a version with the given PNG/JPEG/BMP/GIF/WebP (base64 or a local file path). |
+| `entries.upload_preview` | destructive, openWorld, requiresLogin | Replaces the preview image of a version with the given PNG/JPEG/BMP/GIF/WebP (base64 up to `6 MiB` chars, or a local file inside the vault or temporary directory up to `4 MiB`). |
 | `entries.versions` | readOnly, idempotent, openWorld, requiresLogin | Detailed fields of the entry's versions. |
 
 ### events
@@ -276,7 +292,7 @@ Generated from `commands.list` against a running client. Call `automation.list` 
 
 | Command | Hints | Description |
 |---|---|---|
-| `file_manager.action` | openWorld, requiresLogin, requiresUi | Runs one of the file manager's commands (toolbar, folder and file context menus) on the current folder/selection, through the same code path as the UI. Actions ending in 'Selected' act on the selected rows (see file_manager.select_entries); 'Directory' ones on the selected folder; 'History' ones on the selected history row. Returns the outcome with status log lines and dialogs. |
+| `file_manager.action` | destructive, openWorld, requiresLogin, requiresUi | Runs one of the file manager's commands (toolbar, folder and file context menus) on the current folder/selection, through the same code path as the UI. Enforces semantic deny-list checks mapped to canonical `pdm.*`/`files.*`/`settings.set`/`session.*` commands. Actions ending in 'Selected' act on the selected rows (see file_manager.select_entries); 'Directory' ones on the selected folder; 'History' ones on the selected history row. Returns the outcome with status log lines and dialogs. |
 | `file_manager.open_folder` | requiresLogin, requiresUi, changesUi | Navigates to the file manager and selects a folder (and optionally a file in it), like Locate in File Manager. Give 'path' relative to the vault root ('/'-separated, without the root folder name), or 'directory_id'. Waits until the list has loaded. |
 | `file_manager.refresh` | openWorld, requiresUi, changesUi | Reloads the folder tree and the current folder's list from the server (the Refresh button). |
 | `file_manager.select_entries` | requiresUi, changesUi | Selects rows of the current folder's entry list by entry id and/or file name (replacing the selection), as if clicked, so file_manager.action and the selection-based commands act on them. Pass empty lists to clear the selection. |
@@ -286,9 +302,9 @@ Generated from `commands.list` against a running client. Call `automation.list` 
 
 | Command | Hints | Description |
 |---|---|---|
-| `files.list_local` | readOnly, idempotent | Files and subfolders physically present in a local folder (no server call). |
-| `files.open` | openWorld | Opens a local file with the desktop's default application (e.g. SolidWorks for .sldprt), or the latest remote version of an entry. |
-| `files.open_folder` | openWorld | Opens a local folder in the desktop's file manager. |
+| `files.list_local` | readOnly, idempotent | Files and subfolders physically present in a local folder inside the vault or temporary directory (no server call; skips reparse points/symlinks; `limit` clamped `1..10000`). |
+| `files.open` | destructive, openWorld | Opens a local file inside the vault or temporary directory with the desktop's default application (e.g. SolidWorks for .sldprt; blocks executable extensions and non-CAD POSIX `+x` files), or the latest remote version of an entry. |
+| `files.open_folder` | destructive, openWorld | Opens a local folder inside the vault or temporary directory in the desktop's file manager. |
 
 ### graph
 
@@ -354,8 +370,8 @@ Generated from `commands.list` against a running client. Call `automation.list` 
 | Command | Hints | Description |
 |---|---|---|
 | `pdm.checkout` | openWorld, requiresLogin | Checks out the given entries to this user and workstation (locks them for editing). With latest=true (default) the latest version is downloaded first. |
-| `pdm.clear_resumable_download` | idempotent | Discards the saved interrupted-download state. |
-| `pdm.commit` | openWorld, requiresLogin | Commits local files to the server as new versions. 'paths' are absolute local paths inside the vault; a folder commits every changed file in it. SolidWorks dependencies are scanned and included. Use pdm.commit_preview first to see what would be committed. |
+| `pdm.clear_resumable_download` | destructive, idempotent | Discards the saved interrupted-download state. |
+| `pdm.commit` | destructive, openWorld, requiresLogin | Commits local files to the server as new versions. 'paths' are absolute local paths inside the vault; a folder commits every changed file in it. SolidWorks dependencies are scanned and included. Use pdm.commit_preview first to see what would be committed. |
 | `pdm.commit_preview` | readOnly, openWorld, requiresLogin | Lists the files pdm.commit would send for 'paths' (including scanned dependencies) without committing anything. |
 | `pdm.delete` | destructive, openWorld, requiresLogin | Marks the given entries deleted on the server (restorable with pdm.restore). Local copies are left alone. |
 | `pdm.download_versions` | destructive, openWorld, requiresLogin | Downloads the given hp.version ids into the vault (overwriting the local copies). Returns the versions actually downloaded. |
@@ -367,7 +383,7 @@ Generated from `commands.list` against a running client. Call `automation.list` 
 | `pdm.restore` | openWorld, requiresLogin | Restores logically deleted entries in a directory (optionally including subfolders). |
 | `pdm.resumable_download` | readOnly, idempotent | The saved state of an interrupted Get Latest that can be resumed, or null. |
 | `pdm.resume_download` | openWorld, requiresLogin | Resumes the interrupted Get Latest saved in pdm.resumable_download. |
-| `pdm.undo_checkout` | openWorld, requiresLogin | Releases this user's checkout of the given entries without committing. |
+| `pdm.undo_checkout` | destructive, openWorld, requiresLogin | Releases this user's checkout of the given entries without committing. |
 
 ### search
 
@@ -380,9 +396,9 @@ Generated from `commands.list` against a running client. Call `automation.list` 
 
 | Command | Hints | Description |
 |---|---|---|
-| `session.apply_profile` | requiresUi | Applies a saved HackPDM profile JSON file (server, database, user, vault path, optionally password) like Profile Manager's Load. Call session.login afterwards. |
-| `session.login` | openWorld, requiresUi | Signs in like the Profile Manager's 'Odoo Login' button (server check, metadata sync, client compatibility check). Connection fields that are passed replace the current ones for this run; omitted ones keep the saved profile values. Returns whether it succeeded and the login status messages. |
-| `session.logout` | requiresUi, changesUi | Signs out of the Odoo session (Profile Manager's Sign out). |
+| `session.apply_profile` | destructive, requiresUi | Applies a saved HackPDM profile `.json` file (`<= 64 KiB`, no symlinks) inside `HACKPDM_AUTOMATION_PROFILE_DIR` (default `<config dir>/profiles`) like Profile Manager's Load. Call session.login afterwards. |
+| `session.login` | openWorld, requiresUi | Signs in like the Profile Manager's 'Odoo Login' button (server check, metadata sync, client compatibility check). Overriding `address`, `port`, `https`, `database`, or `vault_path` is refused when destructive commands are disabled; changing endpoint/database/user requires explicit `password`. Overrides are persisted only if login succeeds. Accepts `dialogs` (`auto_ok`, `auto_accept`, `auto_decline`, `show`). Returns whether it succeeded and the login status messages. |
+| `session.logout` | requiresUi, changesUi | Signs out of the Odoo session (Profile Manager's Sign out). Accepts `dialogs` (`auto_ok`, `auto_accept`, `auto_decline`, `show`). |
 | `session.lookups` | readOnly, idempotent, requiresLogin | The lookup tables loaded at sign-in: file types (hp.type), categories (hp.category), properties (hp.property), users, nodes (workstations), entry name filters and server settings. Use them to interpret ids in other results. |
 | `session.status` | readOnly, idempotent | Whether the client is signed in to Odoo, as whom, against which server/database, the workstation node, the vault (local working folder) root, any client/server version mismatch, and the most recent profile/connection status messages. Never returns the password. |
 
@@ -391,17 +407,17 @@ Generated from `commands.list` against a running client. Call `automation.list` 
 | Command | Hints | Description |
 |---|---|---|
 | `settings.get` | readOnly, idempotent | Reads one key from the app settings store (settings.json). |
-| `settings.set` | idempotent | Writes one key to the app settings store. Some settings only take effect after a restart or re-login. |
+| `settings.set` | destructive, idempotent | Writes one key to the app settings store. Protected `Automation*`, `Odoo*`, `PWAPathAbsolute`, and `TemporaryPath` keys are refused. Some settings only take effect after a restart or re-login. |
 
 ### ui
 
 | Command | Hints | Description |
 |---|---|---|
-| `ui.act` | requiresUi | Performs a user action on an element given by 'id' (from ui.snapshot/ui.find) or by selector (first match): invoke (click a button/menu/list item), toggle (check box/switch; value true/false or omit to flip), set_text (text/password/search boxes), set_value (number box/slider), select (combo box/list: value = index, item text, or array for multi-select; tree view: node text), expand/collapse (expanders, combo drop-downs, tree items), focus, scroll_into_view. If the action opens a dialog, the call returns at once; see dialogs.list. Prefer vm.invoke when a view-model command exists for the same action. |
+| `ui.act` | destructive, requiresUi | Performs a user action on an element given by 'id' (from ui.snapshot/ui.find) or by selector (first match): invoke (click a button/menu/list item), toggle (check box/switch; value true/false or omit to flip), set_text (text/password/search boxes), set_value (number box/slider), select (combo box/list: value = index, item text, or array for multi-select; tree view: node text), expand/collapse (expanders, combo drop-downs, tree items), focus, scroll_into_view. If the action opens a dialog, the call returns at once; see dialogs.list. Prefer vm.invoke when a view-model command exists for the same action. |
 | `ui.close_window` | requiresUi, changesUi | Closes a secondary window (detached panel, preview window, message box). The main window cannot be closed this way. |
 | `ui.element` | readOnly, requiresUi | Full description of one element (by id from ui.snapshot/ui.find), its data context type and its parent chain. |
 | `ui.find` | readOnly, requiresUi | Finds elements by x:Name, type, label/text or automation id (all optional, combined with AND). Returns their ids, labels, values and actions. |
-| `ui.screenshot` | readOnly, requiresUi | Captures a window (default: the main window) or one element as a PNG. Returns base64 PNG data (when include_data is true) and/or saves it to 'save_path'. |
+| `ui.screenshot` | readOnly, requiresUi | Captures a window (default: the main window) or one element as a PNG. Returns base64 PNG data (when include_data is true). Passing a non-empty `save_path` is refused under `READONLY` or `NO_DESTRUCTIVE`, restricted to `.png` files inside `HACKPDM_AUTOMATION_SCREENSHOT_DIR` (default `<data dir>/screenshots`), symlink-checked, and written atomically (`0600` on Unix). |
 | `ui.snapshot` | readOnly, requiresUi | Describes what is on screen. Default: a flat list per window of interactive elements (buttons, text boxes, combo boxes, lists, toggles, tree items) plus visible text, each with an 'id' to pass to ui.act, its type, x:Name, label, value, available actions, enabled state, bounds and a landmark 'path'. Use mode='tree' for the nested structure, interactive_only=false for every element, root_id/window_id to narrow it down. Ids stay valid while the element lives. |
 | `ui.wait_for` | readOnly, requiresUi | Waits until an element matching the selector appears (or disappears with gone=true), e.g. a page finishing loading or a dialog opening. |
 
@@ -409,9 +425,9 @@ Generated from `commands.list` against a running client. Call `automation.list` 
 
 | Command | Hints | Description |
 |---|---|---|
-| `vm.call` | requiresUi | Calls a public method of a live view model (see vm.describe 'methods'), e.g. HackFileManagerViewModel.SortEntriesAsync(fieldName, descending). 'args' is an array (positional) or an object (by parameter name). Row-typed arguments can be ids or names. |
-| `vm.describe` | readOnly, requiresUi | A view model's commands (with canExecute/isRunning and parameter type), properties (type, writable, current value or item count) and public methods. |
-| `vm.get` | readOnly, requiresUi | Reads one property of a live view model. Collections (Entries, OHistories, OStatus …) are paged with offset/max_items. |
-| `vm.invoke` | requiresUi | Executes a command of a live view model — the same code path as the button or menu item — e.g. HackFileManagerViewModel.GetLatestSelectedCommand, ProfileManagerViewModel.LoginCommand, SearchOdooViewModel.SearchCommand. Waits for async commands unless wait=false. Returns the command outcome plus any status log lines and dialogs it produced. |
+| `vm.call` | destructive, requiresUi | Calls an allowlisted public method of a live view model (see vm.describe 'methods'), e.g. HackFileManagerViewModel.SortEntriesAsync(fieldName, descending). Unallowlisted methods return `disabled`. 'args' is an array (positional) or an object (by parameter name). Row-typed arguments can be ids or names. |
+| `vm.describe` | readOnly, requiresUi | A view model's commands (with canExecute/isRunning and parameter type), properties (type, writable, current value or item count; `[AutomationSensitive]` properties marked `sensitive: true` and redacted without invoking the getter) and allowlisted public methods. |
+| `vm.get` | readOnly, requiresUi | Reads one property of a live view model (`[AutomationSensitive]` properties return `"[redacted]"` without invoking the getter). Collections (Entries, OHistories, OStatus …) are paged with offset/max_items. |
+| `vm.invoke` | destructive, requiresUi | Executes a command of a live view model — the same code path as the button or menu item — e.g. HackFileManagerViewModel.GetLatestSelectedCommand, ProfileManagerViewModel.LoginCommand, SearchOdooViewModel.SearchCommand. Enforces semantic deny-list checks (`SaveProfile` and `InstallUpdate` are unconditionally disabled). Waits for async commands unless wait=false. Returns the command outcome plus any status log lines and dialogs it produced. |
 | `vm.list` | readOnly, requiresUi | The view models behind the pages and panels that are open (plus the always-present StatusDialogViewModel and SearchOdooViewModel), with the commands each exposes. Commands are the same actions as the buttons and context menus. Open a page with nav.go to make its view model live. |
-| `vm.set` | requiresUi, changesUi | Sets a writable property of a live view model (e.g. a search text, a filter flag, ShowInactive, IsGroupingEnabled, SelectedEntries). Row-typed values can be given as an id, a name or {id}/{name}; they are looked up in the view model's lists. |
+| `vm.set` | destructive, requiresUi, changesUi | Sets a writable property of a live view model (e.g. a search text, a filter flag, ShowInactive, IsGroupingEnabled, SelectedEntries). Echoes `"[redacted]"` for `[AutomationSensitive]` properties. Row-typed values can be given as an id, a name or {id}/{name}; they are looked up in the view model's lists. |

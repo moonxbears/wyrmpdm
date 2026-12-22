@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
@@ -28,6 +29,81 @@ internal static partial class UiAutomationCommands
 		.Select( p => p.Name.EndsWith( "Command", StringComparison.Ordinal ) ? p.Name[ ..^"Command".Length ] : p.Name )
 		.OrderBy( n => n, StringComparer.Ordinal )
 		.ToArray();
+
+	private static readonly Dictionary<string, string[]> FileManagerActionPolicyMap = new( StringComparer.OrdinalIgnoreCase )
+	{
+		[ "RetryLoad" ] = [],
+		[ "GroupBy" ] = [],
+		[ "ShowSelectedInGraph" ] = [],
+		[ "GetLatestDirectory" ] = [ "pdm.get_latest" ],
+		[ "GetLatestDirectoryTop" ] = [ "pdm.get_latest" ],
+		[ "GetLatestSelected" ] = [ "pdm.get_latest" ],
+		[ "CheckoutDirectory" ] = [ "pdm.checkout" ],
+		[ "CheckoutSelected" ] = [ "pdm.checkout" ],
+		[ "UndoCheckoutDirectory" ] = [ "pdm.undo_checkout" ],
+		[ "UndoCheckoutSelected" ] = [ "pdm.undo_checkout" ],
+		[ "LogicalDeleteDirectory" ] = [ "pdm.delete" ],
+		[ "LogicalDeleteSelected" ] = [ "pdm.delete" ],
+		[ "LocalDeleteDirectory" ] = [ "pdm.delete", "files.delete" ],
+		[ "LocalDeleteSelected" ] = [ "pdm.delete", "files.delete" ],
+		[ "PermanentDeleteSelected" ] = [ "pdm.permanent_delete" ],
+		[ "RestoreDirectory" ] = [ "pdm.restore" ],
+		[ "RestoreDirectoryRecursive" ] = [ "pdm.restore" ],
+		[ "CommitDirectory" ] = [ "pdm.commit" ],
+		[ "CommitSelected" ] = [ "pdm.commit" ],
+		[ "OpenDirectory" ] = [ "files.open_folder" ],
+		[ "OpenSelectedFolders" ] = [ "files.open_folder" ],
+		[ "OpenSelected" ] = [ "files.open" ],
+		[ "OpenSelectedLatestRemote" ] = [ "files.open" ],
+		[ "OpenSelectedLatestLocal" ] = [ "files.open" ],
+		[ "ResumeSavedDownload" ] = [ "pdm.resume_download" ],
+		[ "ClearSavedDownload" ] = [ "pdm.clear_resumable_download" ],
+		[ "UploadPreviewImage" ] = [ "entries.upload_preview" ],
+		[ "DownloadHistory" ] = [ "pdm.download_versions" ],
+		[ "DownloadHistoryToTemp" ] = [ "pdm.download_versions" ],
+		[ "DownloadHistoryOverwrite" ] = [ "pdm.download_versions" ],
+		[ "DownloadHistoryWithDependencies" ] = [ "pdm.download_versions" ],
+		[ "OpenHistoryFromTemp" ] = [ "pdm.download_versions", "files.open" ],
+		[ "OpenHistoryOverwrite" ] = [ "pdm.download_versions", "files.open" ],
+		[ "MoveHistoryToTemp" ] = [ "pdm.download_versions" ],
+		[ "MoveHistoryToWorking" ] = [ "pdm.download_versions" ],
+	};
+
+	private static string NormalizeCommandName( string raw )
+	{
+		string trimmed = raw.Trim();
+		if( trimmed.EndsWith( "Command", StringComparison.OrdinalIgnoreCase ) )
+			trimmed = trimmed[ ..^"Command".Length ];
+		if( trimmed.EndsWith( "Async", StringComparison.OrdinalIgnoreCase ) )
+			trimmed = trimmed[ ..^"Async".Length ];
+		return trimmed;
+	}
+
+	private static void CheckSemanticPolicy( AutomationContext ctx, IReadOnlyList<string> canonicalCommands )
+	{
+		foreach( string canonical in canonicalCommands )
+		{
+			AutomationCommandInfo info = ctx.Registry.TryGet( canonical, out IAutomationCommand cmd )
+				? cmd.Info
+				: new AutomationCommandInfo(
+					canonical,
+					canonical,
+					"",
+					canonical.Contains( '.' ) ? canonical[ ..canonical.IndexOf( '.' ) ] : "general",
+					new JsonObject(),
+					AutomationHints.Destructive );
+			if( ctx.Registry.Policy.Refusal( info ) is { } refusal )
+				throw new AutomationException( AutomationErrorCodes.Disabled, refusal );
+		}
+	}
+
+	private static void CheckFileManagerActionPolicy( AutomationContext ctx, string action )
+	{
+		string normalized = NormalizeCommandName( action );
+		if( !FileManagerActionPolicyMap.TryGetValue( normalized, out string[]? canonicalCommands ) )
+			throw new AutomationException( AutomationErrorCodes.Disabled, $"file manager action '{action}' is not in the automation policy map" );
+		CheckSemanticPolicy( ctx, canonicalCommands );
+	}
 
 	private static void RegisterFileManager( AutomationRegistry r )
 	{
@@ -201,12 +277,14 @@ internal static partial class UiAutomationCommands
 			s => s.String( "action", "Command name", required: true, @enum: FileManagerActions )
 				.Any( "parameter", "Command parameter, if it takes one" )
 				.String( "dialogs", DialogsArgDescription, @default: "auto_ok", @enum: [ "auto_ok", "auto_accept", "auto_decline", "show" ] ),
-			UiAct | AutomationHints.RequiresLogin | AutomationHints.OpenWorld,
+			UiAct | AutomationHints.RequiresLogin | AutomationHints.OpenWorld | AutomationHints.Destructive,
 			( a, ctx, token ) => RunInUiScopeAsync( a, ctx, token, () =>
 			{
 				RequireFileManager();
+				string action = a.RequiredString( "action" );
+				CheckFileManagerActionPolicy( ctx, action );
 				JsonElement parameter = a.TryGet( "parameter", out JsonElement p ) ? p : default;
-				return ViewModelAutomation.InvokeCommandAsync( ViewModelAutomation.Get( nameof( HackFileManagerViewModel ) ), a.RequiredString( "action" ), parameter, wait: true );
+				return ViewModelAutomation.InvokeCommandAsync( ViewModelAutomation.Get( nameof( HackFileManagerViewModel ) ), action, parameter, wait: true );
 			} ) );
 
 		r.Register(

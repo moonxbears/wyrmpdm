@@ -191,12 +191,18 @@ public sealed class EntryDetailsService : IEntryDetailsService
 	{
 		if( token.IsCancellationRequested )
 			return ValueTask.FromCanceled<byte[]?>( token );
-		if( filePath is null || !SwDocumentTypes.IsSolidWorks( filePath ) || SolidWorksUtil.DocMgr is not { } reader )
+		if( string.IsNullOrWhiteSpace( filePath )
+			|| !Path.IsPathFullyQualified( filePath )
+			|| !( PwaPaths.IsInsideDirectory( filePath, PwaPaths.Vault, allowRoot: false )
+				|| PwaPaths.IsInsideDirectory( filePath, PdmConstants.TemporaryPath, allowRoot: false ) )
+			|| !SwDocumentTypes.IsSolidWorks( filePath )
+			|| SolidWorksUtil.DocMgr is not { } reader )
 			return ValueTask.FromResult<byte[]?>( null );
+		string safePath = Path.GetFullPath( filePath );
 		return new ValueTask<byte[]?>( Task.Run( () =>
 		{
 			token.ThrowIfCancellationRequested();
-			return reader.GetPreviewPng( filePath );
+			return reader.GetPreviewPng( safePath );
 		}, token ) );
 	}
 

@@ -1088,3 +1088,365 @@ class TestAttacks(HackpdmCase):
             self.assertIn(target.id, Users.search([("name", "=", target.name)]).ids)
             self.assertTrue(Users.read_group([], ["id"], ["active"]))
             self.assertTrue(any(uid == target.id for uid, _ in Users.name_search(target.name)))
+
+    def test_default_user_lacks_partner_manager_and_allow_export(self):
+        default_user = self.env.ref("base.default_user")
+        self.assertTrue(default_user.has_group("hackpdm.group_pdm_user"))
+        self.assertFalse(default_user.has_group("hackpdm.group_pdm_admin"))
+        self.assertFalse(default_user.has_group("base.group_partner_manager"))
+        self.assertFalse(default_user.has_group("base.group_allow_export"))
+
+        fresh = self.env["res.users"].with_context(no_reset_password=True).create(
+            {"name": "Fresh OO-S2", "login": "hp_atk_fresh_oos2"}
+        )
+        self.assertTrue(fresh.has_group("hackpdm.group_pdm_user"))
+        self.assertFalse(fresh.has_group("base.group_partner_manager"))
+        self.assertFalse(fresh.has_group("base.group_allow_export"))
+
+    def test_res_users_export_data_and_export_rows_other_user_blocked(self):
+        viewer = self._create_viewer("hp_atk_viewer_exp")
+        pdm_admin = self._create_pdm_admin("hp_atk_adm_exp_target")
+        allow_export = self.env.ref("base.group_allow_export")
+        for actor in (viewer, self.bob):
+            actor.sudo().write({"groups_id": [(4, allow_export.id)]})
+            self.assertTrue(actor.has_group("base.group_allow_export"))
+        self._next_rpc()
+
+        for actor in (viewer, self.bob):
+            Users = self.env["res.users"].with_user(actor)
+            target = Users.browse(pdm_admin.id)
+
+            for bad_fields in (
+                ["login"],
+                ["email"],
+                ["partner_id/email"],
+                ["groups_id/name"],
+                ["id"],
+                ["partner_id.id"],
+                ["partner_id:id"],
+                [],
+                None,
+                [""],
+                ["   "],
+            ):
+                with self.assertRaises(AccessError, msg=f"export_data({bad_fields!r})"):
+                    target.export_data(bad_fields)
+
+            with self.assertRaises(UserError):
+                target.export_data("login")
+
+            with self.assertRaises(AccessError):
+                Users.browse([actor.id, pdm_admin.id]).export_data(["login"])
+
+            for bad_rows_fields in (
+                [["login"]],
+                [["id"]],
+                [["partner_id", "email"]],
+                [["partner_id/email"]],
+                ["login"],
+                [[]],
+            ):
+                with self.assertRaises(AccessError, msg=f"_export_rows({bad_rows_fields!r})"):
+                    target._export_rows(bad_rows_fields, _is_toplevel_call=False)
+
+            safe_res = target.export_data(["name", "active"])
+            self.assertEqual(len(safe_res["datas"]), 1)
+            self.assertEqual(safe_res["datas"][0][0], pdm_admin.name)
+            self.assertTrue(safe_res["datas"][0][1])
+
+            id_res = target.export_data([".id", "name"])
+            self.assertEqual(len(id_res["datas"]), 1)
+            self.assertEqual(str(id_res["datas"][0][0]), str(pdm_admin.id))
+            self.assertEqual(id_res["datas"][0][1], pdm_admin.name)
+
+            own_res = Users.browse(actor.id).export_data(["login"])
+            self.assertEqual(own_res["datas"], [[actor.login]])
+
+        # Admin (with export permission) and superuser exports remain allowed
+        pdm_admin.sudo().write({"groups_id": [(4, allow_export.id)]})
+        self._next_rpc()
+        admin_res = self.env["res.users"].with_user(pdm_admin).browse(self.bob.id).export_data(["login"])
+        self.assertEqual(admin_res["datas"], [[self.bob.login]])
+        su_res = self.env["res.users"].sudo().browse(pdm_admin.id).export_data(["login", "id"])
+        self.assertEqual(len(su_res["datas"]), 1)
+        self.assertEqual(su_res["datas"][0][0], pdm_admin.login)
+
+    # ------------------------------------------------------------ OO-01 / OO-04 / OO-S1 regressions
+
+    def test_oo01_version_immutable_fields_and_default_context_blocked(self):
+        VersionBob = self.env["hp.version"].with_user(self.bob)
+        EntryBob = self.env["hp.entry"].with_user(self.bob)
+        DirBob = self.env["hp.directory"].with_user(self.bob)
+        NodeBob = self.env["hp.node"].with_user(self.bob)
+        bob_commit = self._commit(self.bob)
+        rel = self.env["hp.release"].create({"release_version_id": self.part_v1.id})
+        new_entry = EntryBob.create({"name": "oo01_ver.txt", "dir_id": self.folder.id})
+        self._next_rpc()
+
+        # Direct create & write of newly protected version fields blocked
+        for extra in (
+            {"attachment_ids": [(0, 0, {"name": "evil.bin", "datas": b64(b"evil")})]},
+            {"commit_id": bob_commit.id},
+            {"file_modify_stamp": "2000-01-01 00:00:00"},
+            {"checksum": "0" * 40},
+            {"file_size": 999999},
+        ):
+            with self.assertRaises(AccessError, msg=f"version.create {extra!r}"):
+                with self.env.cr.savepoint():
+                    VersionBob.create({"entry_id": new_entry.id, "file_contents": b64(b"ok"), **extra})
+            with self.assertRaises(AccessError, msg=f"version.write {extra!r}"):
+                with self.env.cr.savepoint():
+                    self.part_v1.with_user(self.bob).write(extra)
+
+        # default_* context injection on hp.version.create blocked
+        for ctx in (
+            {"default_release_id": rel.id},
+            {"default_commit_id": bob_commit.id},
+            {"default_attachment_id": self.part_v1.attachment_id.id},
+            {"default_attachment_ids": [(0, 0, {"name": "evil.bin", "datas": b64(b"evil")})]},
+            {"default_file_modify_stamp": "2000-01-01 00:00:00"},
+            {"default_checksum": "0" * 40},
+            {"default_file_size": 123},
+            {"default_checkout_user": self.alice.id},
+            {"default_child_ids": [(4, self.part_v1.id)]},
+            {"default_parent_ids": [(4, self.asm_v1.id)]},
+            {"default_version_property_ids": [(0, 0, {"prop_id": self.prop.id, "text_value": "bad"})]},
+            {"default_node_latest_ids": [(4, self.node.id)]},
+        ):
+            with self.assertRaises(AccessError, msg=f"version.create ctx={ctx!r}"):
+                with self.env.cr.savepoint():
+                    VersionBob.with_context(**ctx).create({"entry_id": new_entry.id, "file_contents": b64(b"ok")})
+
+        # ir.default injection on hp.version rolls back on post-create assertion
+        IrDefault = self.env["ir.default"].sudo()
+        before_rel_def = IrDefault.search([("field_id.model", "=", "hp.version"), ("field_id.name", "=", "release_id")])
+        try:
+            IrDefault.set("hp.version", "release_id", rel.id)
+            with self.assertRaises(AccessError):
+                with self.env.cr.savepoint():
+                    VersionBob.create({"entry_id": new_entry.id, "file_contents": b64(b"ok")})
+        finally:
+            (IrDefault.search([("field_id.model", "=", "hp.version"), ("field_id.name", "=", "release_id")]) - before_rel_def).unlink()
+            IrDefault.clear_caches()
+
+        # ir.default cannot backdate file_modify_stamp
+        before_stamp_def = IrDefault.search([("field_id.model", "=", "hp.version"), ("field_id.name", "=", "file_modify_stamp")])
+        try:
+            IrDefault.set("hp.version", "file_modify_stamp", "2000-01-01 00:00:00")
+            v_ok = VersionBob.create({"entry_id": new_entry.id, "file_contents": b64(b"ok")})
+            self.assertNotEqual(str(v_ok.file_modify_stamp)[:4], "2000")
+        finally:
+            (IrDefault.search([("field_id.model", "=", "hp.version"), ("field_id.name", "=", "file_modify_stamp")]) - before_stamp_def).unlink()
+            IrDefault.clear_caches()
+
+        # commit_id unconditionally blocked on hp.entry (even for checkout holder!), hp.directory, hp.node
+        self._checkout(self.alice, self.part_v1)
+        with self.assertRaises(AccessError):
+            self.part.with_user(self.alice).write({"commit_id": bob_commit.id})
+        with self.assertRaises(AccessError):
+            self.part.with_user(self.bob).write({"commit_id": False})
+        with self.assertRaises(AccessError):
+            EntryBob.create({"name": "oo01_e.txt", "dir_id": self.folder.id, "commit_id": bob_commit.id})
+        for ctx in (
+            {"default_commit_id": bob_commit.id},
+            {"default_checkout_user": self.alice.id},
+            {"default_deleted": True},
+        ):
+            with self.assertRaises(AccessError, msg=f"entry.create ctx={ctx!r}"):
+                EntryBob.with_context(**ctx).create({"name": "oo01_ectx.txt", "dir_id": self.folder.id})
+
+        with self.assertRaises(AccessError):
+            DirBob.create({"name": "oo01_d", "parent_id": self.folder.id, "commit_id": bob_commit.id})
+        for ctx in ({"default_commit_id": bob_commit.id}, {"default_deleted": True}):
+            with self.assertRaises(AccessError, msg=f"dir.create ctx={ctx!r}"):
+                DirBob.with_context(**ctx).create({"name": "oo01_dctx", "parent_id": self.folder.id})
+
+        with self.assertRaises(AccessError):
+            NodeBob.create({"name": "oo01_n", "commit_id": bob_commit.id})
+        for ctx in ({"default_commit_id": bob_commit.id}, {"default_node_latest_ids": [(6, 0, [self.part_v1.id])]}):
+            with self.assertRaises(AccessError, msg=f"node.create ctx={ctx!r}"):
+                NodeBob.with_context(**ctx).create({"name": "oo01_nctx"})
+
+    def test_oo01_ir_attachment_guard_and_legitimate_binary_fields(self):
+        import base64 as _b64
+
+        tiny_png = _b64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2f8AAAAASUVORK5CYII="
+        )
+        AttBob = self.env["ir.attachment"].with_user(self.bob)
+        unfielded = self.env["ir.attachment"].sudo().create({
+            "name": "unfielded.bin",
+            "res_model": "hp.version",
+            "res_id": self.part_v1.id,
+            "datas": b64(b"orig"),
+        })
+        fielded = self.part_v1.sudo().attachment_id
+        self.assertTrue(fielded)
+        self._next_rpc()
+
+        # Non-admin create targeting hp.* directly or via default_res_model blocked
+        for vals, ctx in (
+            ({"name": "bad1", "res_model": "hp.version", "res_id": self.part_v1.id, "datas": b64(b"x")}, {}),
+            ({"name": "bad2", "res_model": "hp.version", "res_id": 0, "res_field": "file_contents", "datas": b64(b"x")}, {}),
+            ({"name": "bad3", "res_model": "hp.type", "res_id": 0, "datas": b64(b"x")}, {}),
+            ({"name": "bad4", "res_id": self.part_v1.id, "datas": b64(b"x")}, {"default_res_model": "hp.version"}),
+        ):
+            with self.assertRaises(AccessError, msg=f"att.create {vals!r} ctx={ctx!r}"):
+                with self.env.cr.savepoint():
+                    AttBob.with_context(**ctx).create(vals)
+
+        # ir.default injection of res_model='hp.version' rolls back post-create
+        IrDefault = self.env["ir.default"].sudo()
+        before_res_def = IrDefault.search([("field_id.model", "=", "ir.attachment"), ("field_id.name", "=", "res_model")])
+        try:
+            IrDefault.set("ir.attachment", "res_model", "hp.version")
+            with self.assertRaises(AccessError):
+                with self.env.cr.savepoint():
+                    AttBob.create({"name": "irdef", "datas": b64(b"x")})
+        finally:
+            (IrDefault.search([("field_id.model", "=", "ir.attachment"), ("field_id.name", "=", "res_model")]) - before_res_def).unlink()
+            IrDefault.clear_caches()
+
+        # Non-admin unattached attachment CRUD remains allowed, but retargeting/copying onto hp.* is blocked
+        loose = AttBob.create({"name": "loose.bin", "datas": b64(b"loose")})
+        loose.write({"name": "loose2.bin"})
+        with self.assertRaises(AccessError):
+            loose.write({"res_model": "hp.version", "res_id": self.part_v1.id})
+        with self.assertRaises(AccessError):
+            loose.copy({"res_model": "hp.version", "res_id": self.part_v1.id})
+        loose_copy = loose.copy()
+        loose_copy.unlink()
+        loose.unlink()
+
+        # Non-admin write/unlink/copy on existing hp.version attachments blocked (both res_field=False and file_contents)
+        for att in (unfielded, fielded):
+            with self.assertRaises(AccessError):
+                AttBob.browse(att.id).write({"datas": b64(b"tampered")})
+            with self.assertRaises(AccessError):
+                AttBob.browse(att.id).write({"res_model": False})
+            with self.assertRaises(AccessError):
+                AttBob.browse(att.id).unlink()
+            with self.assertRaises(AccessError):
+                AttBob.browse(att.id).copy()
+            with self.assertRaises(AccessError):
+                AttBob.browse(att.id).copy({"res_model": False})
+
+        # Legitimate Binary/Image flows (env.su=True inside Odoo fields.py) continue working
+        entry = self.env["hp.entry"].with_user(self.bob).create({"name": "oo01_bin.txt", "dir_id": self.folder.id})
+        ver = self.env["hp.version"].with_user(self.bob).create({"entry_id": entry.id, "file_contents": b64(b"body")})
+        self.assertTrue(ver.sudo().attachment_id)
+        ver.with_user(self.bob).write({"preview_image": b64(tiny_png)})
+        self.assertTrue(ver.preview_image)
+        ver.with_user(self.bob).write({"preview_image": b64(tiny_png)})
+        self.assertTrue(ver.preview_image)
+        ver.with_user(self.bob).write({"preview_image": False})
+        self.assertFalse(ver.preview_image)
+
+        # PDM admin (without base.group_system) remains allowed
+        pdm_admin = self._create_pdm_admin("hp_atk_pdm_adm_att")
+        adm_att = self.env["ir.attachment"].with_user(pdm_admin).create({
+            "name": "adm_ok.bin", "res_model": "hp.version", "res_id": ver.id, "datas": b64(b"adm"),
+        })
+        adm_att.with_user(pdm_admin).write({"name": "adm_ok2.bin"})
+        adm_att.with_user(pdm_admin).unlink()
+
+    def test_oo04_commit_server_fields_private_jobs_and_staged_guards(self):
+        CommitAlice = self.env["hp.pdm.commit"].with_user(self.alice)
+        StagedAlice = self.env["hp.record.staged"].with_user(self.alice)
+
+        # Private methods must not be publicly exposed
+        self.assertFalse(hasattr(CommitAlice, "run_commit_job"))
+        self.assertFalse(hasattr(CommitAlice, "handle_commit_failure"))
+
+        # Server-only fields blocked on create, default_* context, and ir.default
+        for bad_vals in (
+            {"committed": True},
+            {"committed_at": "2026-01-01 00:00:00"},
+            {"commit_finished_at": "2026-01-01 00:00:00"},
+            {"errored": True},
+            {"message_exception": "forged"},
+            {"commit_summary": "forged"},
+            {"staged_ids": [(0, 0, {"target_model": "hp.entry", "payload": {"name": "x"}})]},
+            {"commit_id": 1},
+        ):
+            with self.assertRaises(AccessError, msg=f"commit.create {bad_vals!r}"):
+                CommitAlice.create({"name": "forge", **bad_vals})
+            ctx = {f"default_{k}": v for k, v in bad_vals.items()}
+            with self.assertRaises(AccessError, msg=f"commit.create ctx={ctx!r}"):
+                CommitAlice.with_context(**ctx).create({"name": "forge_ctx"})
+
+        IrDefault = self.env["ir.default"].sudo()
+        before_com_def = IrDefault.search([("field_id.model", "=", "hp.pdm.commit"), ("field_id.name", "=", "committed")])
+        try:
+            IrDefault.set("hp.pdm.commit", "committed", True)
+            with self.assertRaises(AccessError):
+                with self.env.cr.savepoint():
+                    CommitAlice.create({"name": "forge_irdef"})
+        finally:
+            (IrDefault.search([("field_id.model", "=", "hp.pdm.commit"), ("field_id.name", "=", "committed")]) - before_com_def).unlink()
+            IrDefault.clear_caches()
+
+        # Nonexistent / invalid node_by rejected on create & write
+        for bad_node in (999999999, True, -1, "bad"):
+            with self.assertRaises(UserError, msg=f"node_by={bad_node!r}"):
+                CommitAlice.create({"name": "bad_node", "node_by": bad_node})
+        with self.assertRaises(UserError):
+            CommitAlice.with_context(default_node_by=999999999).create({"name": "bad_def_node"})
+
+        # Uncommitted batch rejects server-only writes; clear_commit resets empty batch metadata
+        empty_c = self._commit(self.alice)
+        with self.assertRaises(AccessError):
+            empty_c.with_user(self.alice).write({"committed": True})
+        with self.assertRaises(AccessError):
+            empty_c.with_user(self.alice).write({"errored": True, "message_exception": "fake"})
+        with self.assertRaises(UserError):
+            empty_c.with_user(self.alice).write({"node_by": 999999999})
+        empty_c.sudo().write({
+            "errored": True,
+            "message_exception": "stale err",
+            "commit_summary": "stale sum",
+            "committed_at": "2026-01-01 00:00:00",
+            "commit_finished_at": "2026-01-01 00:00:01",
+        })
+        self._next_rpc()
+        self.assertTrue(CommitAlice.clear_commit(empty_c.id))
+        self._next_rpc()
+        for fname in ("committed", "errored", "message_exception", "commit_summary", "committed_at", "commit_finished_at"):
+            self.assertFalse(empty_c[fname], f"clear_commit did not reset {fname}")
+
+        # hp.record.staged target_id, default_*, and commit_id=False guards
+        row = self._stage(self.alice, empty_c, "hp.entry", {"name": "s_ok.txt", "dir_id": self.folder.id})
+        with self.assertRaises(AccessError):
+            StagedAlice.create({"committing_id": empty_c.id, "target_model": "hp.entry", "payload": {}, "target_id": 1})
+        with self.assertRaises(AccessError):
+            StagedAlice.with_context(default_target_id=1).create(
+                {"committing_id": empty_c.id, "target_model": "hp.entry", "payload": {}}
+            )
+        with self.assertRaises(AccessError):
+            StagedAlice.with_context(default_commit_id=empty_c.id).create(
+                {"committing_id": empty_c.id, "target_model": "hp.entry", "payload": {}}
+            )
+        with self.assertRaises(AccessError):
+            StagedAlice.create({"committing_id": empty_c.id, "commit_id": False, "target_model": "hp.entry", "payload": {}})
+        with self.assertRaises(AccessError):
+            row.with_user(self.alice).write({"target_id": 99})
+        with self.assertRaises(AccessError):
+            row.with_user(self.alice).write({"commit_id": False})
+
+        # Committed batch blocks write (incl. flipping committed=False) and staging/editing/moving rows
+        res = self._run(self.alice, empty_c)
+        self.assertTrue(res["committed"], res.get("message_exception"))
+        with self.assertRaises(AccessError):
+            empty_c.with_user(self.alice).write({"committed": False})
+        with self.assertRaises(UserError):
+            empty_c.with_user(self.alice).write({"name": "renamed after commit"})
+        with self.assertRaises(UserError):
+            StagedAlice.create({"committing_id": empty_c.id, "target_model": "hp.entry", "payload": {}})
+        with self.assertRaises(UserError):
+            row.with_user(self.alice).write({"payload": {"name": "tampered.txt"}})
+        other_c = self._commit(self.alice)
+        other_row = self._stage(self.alice, other_c, "hp.entry", {"name": "m.txt", "dir_id": self.folder.id})
+        with self.assertRaises(UserError):
+            other_row.with_user(self.alice).write({"committing_id": empty_c.id})
+        with self.assertRaises(UserError):
+            row.with_user(self.alice).write({"committing_id": other_c.id})

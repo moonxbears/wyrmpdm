@@ -289,6 +289,202 @@ public sealed class RpcAndWorkflowProductionTests
 	}
 
 	[Fact]
+	public async Task CommitOperations_SegmentCommitFiles_RejectsDistinctCaseCollidingLocalFiles()
+	{
+		if( OperatingSystem.IsWindows() )
+			return;
+
+		await using MockOdooServer server = new( call =>
+		{
+			if( call.Model == HpEntry.ModelName && call.ModelMethod == "search_read" )
+			{
+				return new object[]
+				{
+					new Dictionary<string, object?>
+					{
+						[ "id" ] = 21,
+						[ "name" ] = "Existing.txt",
+						[ "dir_id" ] = new object[] { 5, "root" },
+						[ "deleted" ] = false,
+						[ "checkout_user" ] = new object[] { 10, "Alice" },
+						[ "latest_version_id" ] = new object[] { 201, "v1" },
+						[ "windows_complete_name" ] = @"root\Existing.txt",
+					},
+				};
+			}
+			if( call.Model == HpVersion.ModelName && call.ModelMethod == "read" )
+			{
+				return new object[]
+				{
+					new Dictionary<string, object?>
+					{
+						[ "id" ] = 201,
+						[ "checksum" ] = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+						[ "file_size" ] = 5,
+					},
+				};
+			}
+			return Array.Empty<object>();
+		} );
+		using ScopedOdooEnvironment env = new( server.BaseUrl );
+		string upperNew = Path.Combine( env.Vault, "Part.txt" );
+		string lowerNew = Path.Combine( env.Vault, "part.txt" );
+		string upperRemote = Path.Combine( env.Vault, "Existing.txt" );
+		string lowerRemote = Path.Combine( env.Vault, "existing.txt" );
+		File.WriteAllText( upperNew, "upper" );
+		File.WriteAllText( lowerNew, "lower" );
+		File.WriteAllText( upperRemote, "upper-rem" );
+		File.WriteAllText( lowerRemote, "lower-rem" );
+		if( string.Equals( new FileInfo( upperNew ).Name, new FileInfo( lowerNew ).Name, StringComparison.Ordinal ) )
+			return;
+
+		MockStatusLogger logger = new();
+		var (localOnly, remoteExisting, unchanged, _) = await CommitOperations.SegmentCommitFilesAsync(
+			[
+				HackFile.GetFromPath( upperNew )!,
+				HackFile.GetFromPath( lowerNew )!,
+				HackFile.GetFromPath( upperRemote )!,
+				HackFile.GetFromPath( lowerRemote )!,
+			],
+			logger );
+
+		Assert.Empty( localOnly );
+		Assert.Empty( remoteExisting );
+		Assert.Empty( unchanged );
+		Assert.True( logger.HasMessageContaining( "Part.txt" ) );
+		Assert.True( logger.HasMessageContaining( "part.txt" ) );
+		Assert.True( logger.HasMessageContaining( "Existing.txt" ) );
+		Assert.True( logger.HasMessageContaining( "existing.txt" ) );
+		Assert.True( logger.HasMessageContaining( "case collision" ) );
+	}
+
+	[Fact]
+	public async Task CommitOperations_SegmentCommitFiles_DeduplicatesExactDuplicateHackFile()
+	{
+		await using MockOdooServer server = new( _ => Array.Empty<object>() );
+		using ScopedOdooEnvironment env = new( server.BaseUrl );
+		string path = Path.Combine( env.Vault, "single.txt" );
+		File.WriteAllText( path, "content" );
+		HackFile hack = HackFile.GetFromPath( path )!;
+		HackFile samePathCopy = HackFile.GetFromPath( path )!;
+
+		MockStatusLogger logger = new();
+		var (localOnly, remoteExisting, unchanged, _) = await CommitOperations.SegmentCommitFilesAsync( [ hack, hack, samePathCopy ], logger );
+
+		Assert.Single( localOnly );
+		Assert.Empty( remoteExisting );
+		Assert.Empty( unchanged );
+		Assert.False( logger.HasMessageContaining( "case collision" ) );
+	}
+
+	[Fact]
+	public async Task CommitOperations_SegmentCommitFiles_SkipsAmbiguousCaseCollidingRemoteEntries()
+	{
+		await using MockOdooServer server = new( call =>
+		{
+			if( call.Model == HpEntry.ModelName && call.ModelMethod == "search_read" )
+			{
+				return new object[]
+				{
+					new Dictionary<string, object?>
+					{
+						[ "id" ] = 31,
+						[ "name" ] = "Bolt.txt",
+						[ "dir_id" ] = new object[] { 5, "root" },
+						[ "deleted" ] = false,
+						[ "checkout_user" ] = new object[] { 10, "Alice" },
+						[ "latest_version_id" ] = new object[] { 301, "v1" },
+						[ "windows_complete_name" ] = @"root\Bolt.txt",
+					},
+					new Dictionary<string, object?>
+					{
+						[ "id" ] = 32,
+						[ "name" ] = "bolt.txt",
+						[ "dir_id" ] = new object[] { 5, "root" },
+						[ "deleted" ] = false,
+						[ "checkout_user" ] = new object[] { 10, "Alice" },
+						[ "latest_version_id" ] = new object[] { 302, "v1" },
+						[ "windows_complete_name" ] = @"root\bolt.txt",
+					},
+				};
+			}
+			return Array.Empty<object>();
+		} );
+		using ScopedOdooEnvironment env = new( server.BaseUrl );
+		string path = Path.Combine( env.Vault, "Bolt.txt" );
+		File.WriteAllText( path, "data" );
+
+		MockStatusLogger logger = new();
+		var (localOnly, remoteExisting, unchanged, remoteByServerName) = await CommitOperations.SegmentCommitFilesAsync( [ HackFile.GetFromPath( path )! ], logger );
+
+		Assert.Empty( localOnly );
+		Assert.Empty( remoteExisting );
+		Assert.Empty( unchanged );
+		Assert.False( remoteByServerName.ContainsKey( @"root\Bolt.txt" ) );
+		Assert.True( logger.HasMessageContaining( "ambiguous remote entries" ) );
+	}
+
+	[Fact]
+	public async Task CommitOperations_CommitRecordInternalAsync_DoesNotMutateSharedCachedEntryInParallel()
+	{
+		int nextVersionId = 1000;
+		await using MockOdooServer server = new( call =>
+		{
+			if( call.Model == HpRecordStaged.ModelName && call.ModelMethod == "create" )
+				return Interlocked.Increment( ref nextVersionId );
+			if( call.Model == HpVersion.ModelName && call.ModelMethod == "create" )
+				return Interlocked.Increment( ref nextVersionId );
+			if( call.Model == HpVersion.ModelName && call.ModelMethod == "search_read" )
+				return Array.Empty<object>();
+			return true;
+		} );
+		using ScopedOdooEnvironment env = new( server.BaseUrl );
+		string path = Path.Combine( env.Vault, "shared.txt" );
+		File.WriteAllText( path, "parallel-content" );
+		HackFile hack = HackFile.GetFromPath( path )!;
+		HackFile sentinelLocal = new() { Name = "sentinel.txt" };
+		HpEntry cached = new()
+		{
+			id = 50,
+			name = "shared.txt",
+			dir_id = 1,
+			deleted = false,
+			windows_complete_name = @"root\shared.txt",
+			LocalFile = sentinelLocal,
+		};
+		EntryReturnType initialReturnType = cached.returnType;
+		Dictionary<string, HpEntry> remoteCache = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ @"root\shared.txt" ] = cached,
+		};
+		HpPDMCommit commit = new() { id = 777 };
+
+		ConcurrentQueue<string> errors = new();
+		bool[] results = await Task.WhenAll(
+			Enumerable.Range( 0, 8 ).Select( _ => CommitOperations.CommitRecordInternalAsync(
+				hack,
+				commit,
+				inOdoo: true,
+				log: ( status, msg ) =>
+				{
+					if( status == StatusMessage.ERROR )
+						errors.Enqueue( msg );
+				},
+				onRecordStaged: null,
+				onBytesUploaded: null,
+				directoryCache: null,
+				remoteEntryCache: remoteCache,
+				clearOnFailure: false,
+				token: CancellationToken.None ) ) );
+
+		Assert.All( results, ok => Assert.True( ok, string.Join( "; ", errors ) ) );
+		Assert.Empty( errors );
+		Assert.Equal( initialReturnType, cached.returnType );
+		Assert.Null( cached.commit_id );
+		Assert.Same( sentinelLocal, cached.LocalFile );
+	}
+
+	[Fact]
 	public async Task CommitStaging_FindRemoteEntry_ThrowsOnDeletedCollision_AndMatchesCaseInsensitively()
 	{
 		await using MockOdooServer server = new( call => new object[]
@@ -421,9 +617,13 @@ public sealed class RpcAndWorkflowProductionTests
 			file_contents = "abc"u8.ToArray(),
 		};
 		EntryFileService files = new();
-		string writtenTempDir = await files.DownloadVersionAsync( toTemp, toTemp: true );
+		var writtenTempResult = await files.DownloadVersionAsync( toTemp, toTemp: true );
+		Assert.True( writtenTempResult.Ok, writtenTempResult.Error );
+		string writtenTempDir = writtenTempResult.Value!;
 		Assert.Equal( Path.Combine( "Projects", "Parts" ), toTemp.WinPathway );
-		VersionMovePlan moveToWorking = files.PlanMove( toTemp, toTemp: true );
+		var moveToWorkingResult = files.PlanMove( toTemp, toTemp: true );
+		Assert.True( moveToWorkingResult.Ok, moveToWorkingResult.Error );
+		VersionMovePlan moveToWorking = moveToWorkingResult.Value!;
 		Assert.Equal( Path.Combine( writtenTempDir, "part.txt" ), moveToWorking.To.FullName );
 		Assert.True( moveToWorking.To.Exists );
 	}
@@ -1147,10 +1347,17 @@ public sealed class RpcAndWorkflowProductionTests
 		Assert.DoesNotContain( "is null", Operators.Unset.ToOdoo() );
 		Assert.Equal( "=", Operators.Unset.ToOdoo() );
 
-		// Non-existent file download without explicit targetDirectory should not leave a new hackpdm-update-* folder behind
+		// Local path is rejected and failing copy/hash without explicit targetDirectory must not leave a new hackpdm-update-* folder behind
 		HashSet<string> existingDirs = [ .. Directory.GetDirectories( Path.GetTempPath(), "hackpdm-update-*" ) ];
-		Result<string> failed = await ClientUpdate.DownloadInstallerAsync( Path.Combine( before, "setup.exe" ), new string( 'a', 64 ) );
+		Result<string> localRejected = await ClientUpdate.DownloadInstallerAsync( Path.Combine( before, "setup.exe" ), new string( 'a', 64 ) );
+		Assert.False( localRejected.Ok );
+
+		await using MemoryStream mismatchStream = new( [ 1, 2, 3, 4 ] );
+		Result<string> failed = await ClientUpdate.CopyVerifyAndCommitAsync(
+			mismatchStream, "setup" + ClientUpdate.GetPlatformAssetSuffix(), new string( 'a', 64 ),
+			targetDirectory: null, ClientUpdate.MaxInstallerBytes, "https://example.com/setup", CancellationToken.None );
 		Assert.False( failed.Ok );
+
 		string[] afterDirs = Directory.GetDirectories( Path.GetTempPath(), "hackpdm-update-*" );
 		Assert.All( afterDirs, d => Assert.Contains( d, existingDirs ) );
 	}

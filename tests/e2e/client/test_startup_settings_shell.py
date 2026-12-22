@@ -201,11 +201,24 @@ class TestStartupSettingsF5(unittest.TestCase):
     @tier(2)
     @feature("F5")
     def test_shutdown_with_populated_temp_path_does_not_hang(self) -> None:
-        with spawn_client(self.ctx) as (proc, bridge):
-            custom_tmp = proc.isolated_home / "custom_temp"
-            custom_tmp.mkdir(parents=True, exist_ok=True)
-            (custom_tmp / "leftover.bin").write_bytes(b"temporary-data" * 100)
-            bridge.call("settings.set", {"key": "TemporaryPath", "value": str(custom_tmp)})
+        isolated = (self.ctx.config.artifacts_dir / unique_name("f5_temp_home")).resolve()
+        custom_tmp = isolated / "custom_temp"
+        custom_tmp.mkdir(parents=True, exist_ok=True)
+        (custom_tmp / "leftover.bin").write_bytes(b"temporary-data" * 100)
+        cfg_dir = isolated / "config"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "settings.json").write_text(
+            json.dumps({"TemporaryPath": str(custom_tmp)}, indent=2),
+            encoding="utf-8",
+        )
+        with spawn_client(self.ctx, isolated_home=isolated) as (proc, bridge):
+            got = bridge.call("settings.get", {"key": "TemporaryPath"})
+            self.assertEqual(got.get("value"), str(custom_tmp))
+            assert_command_error(
+                self,
+                lambda: bridge.call("settings.set", {"key": "TemporaryPath", "value": str(custom_tmp)}),
+                "disabled",
+            )
             metrics = proc.stop(timeout=10.0, prefer_wm_close=True)
             self.assertFalse(metrics.timed_out)
             self.assertTrue(metrics.clean_exit)

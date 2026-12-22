@@ -31,6 +31,8 @@ class hp_record_staged(models.TransientModel):
     )
     target_id = fields.Integer(
         string="Id of the record",
+        readonly=True,
+        copy=False,
     )
     payload = fields.Json(
         required=True,
@@ -56,14 +58,29 @@ class hp_record_staged(models.TransientModel):
             UserError: The commit does not exist, or target_model is not a vault model.
             AccessError: The commit belongs to another user.
         """
-        if not hp_guard.is_pdm_admin(self.env):
+        is_admin = hp_guard.is_pdm_admin(self.env)
+        if not is_admin:
+            self._reject_default_context(("target_id", "commit_id"))
+            raw_commit_ids = {
+                cid
+                for vals in vals_list
+                if isinstance(vals, dict)
+                for cid in (vals.get("committing_id"), vals.get("commit_id"))
+                if isinstance(cid, int) and not isinstance(cid, bool) and cid > 0
+            }
+            if raw_commit_ids:
+                self._lock_commits_share(sorted(raw_commit_ids))
             for vals in vals_list:
                 if not isinstance(vals, dict):
                     raise UserError("Staged record payload must be a dictionary.")
+                if "target_id" in vals:
+                    raise AccessError("Non-administrators cannot set target_id on staged records.")
                 committing_id = vals.get("committing_id")
-                self._check_own_commit(committing_id)
-                if "commit_id" in vals and vals["commit_id"] not in (False, None):
-                    self._check_own_commit(vals["commit_id"])
+                self._check_own_commit(committing_id, lock=False)
+                if "commit_id" in vals:
+                    if vals["commit_id"] in (False, None):
+                        raise AccessError("Staged record commit_id must match committing_id.")
+                    self._check_own_commit(vals["commit_id"], lock=False)
                     if vals["commit_id"] != committing_id:
                         raise AccessError("Staged record commit_id must match committing_id.")
                 target_model = vals.get("target_model")
@@ -71,33 +88,56 @@ class hp_record_staged(models.TransientModel):
                     raise UserError(f"A commit cannot create {target_model!r} records.")
                 if not isinstance(vals.get("payload"), dict):
                     raise UserError("Staged record payload must be a dictionary.")
-        return super().create(vals_list)
+        records = super().create(vals_list)
+        if not is_admin:
+            for rec in records:
+                if rec.target_id:
+                    raise AccessError("Non-administrators cannot set target_id on staged records.")
+                if rec.commit_id and rec.commit_id.id != rec.committing_id.id:
+                    raise AccessError("Staged record commit_id must match committing_id.")
+        return records
 
     def write(self, vals):
-        """Changes staged rows; a regular user may change only rows of their own commit.
+        """Changes staged rows; a regular user may change only rows of their own uncommitted commit.
 
         Args:
-            vals (dict): Field values to write (payload, target_id, ...). Moving rows to another
-                commit (committing_id) is allowed only into one of the caller's own commits.
+            vals (dict): Field values to write (payload, ...). Moving rows to another
+                commit (committing_id) is allowed only into one of the caller's own uncommitted commits.
 
         Returns:
             bool: True.
 
         Raises:
-            UserError: A commit does not exist, or target_model is not a vault model.
-            AccessError: A row's commit, or the new commit, belongs to another user.
+            UserError: A commit does not exist or is already committed, or target_model is not a vault model.
+            AccessError: A row's commit, or the new commit, belongs to another user, or target_id/commit_id is invalid.
         """
         if not hp_guard.is_pdm_admin(self.env):
+            if not isinstance(vals, dict):
+                raise UserError("Staged record payload must be a dictionary.")
+            if "target_id" in vals:
+                raise AccessError("Non-administrators cannot modify target_id on staged records.")
+            commit_ids = {rec.committing_id.id for rec in self if rec.committing_id}
+            for key in ("committing_id", "commit_id"):
+                cid = vals.get(key)
+                if isinstance(cid, int) and not isinstance(cid, bool) and cid > 0:
+                    commit_ids.add(cid)
+            if commit_ids:
+                self._lock_commits_share(sorted(commit_ids))
             for rec in self:
-                self._check_own_commit(rec.committing_id.id)
+                self._check_own_commit(rec.committing_id.id, lock=False)
             if "committing_id" in vals:
-                self._check_own_commit(vals["committing_id"])
-            if "commit_id" in vals and vals["commit_id"] not in (False, None):
-                self._check_own_commit(vals["commit_id"])
-                for rec in self:
-                    eff_committing = vals.get("committing_id", rec.committing_id.id)
-                    if vals["commit_id"] != eff_committing:
-                        raise AccessError("Staged record commit_id must match committing_id.")
+                self._check_own_commit(vals["committing_id"], lock=False)
+            if "commit_id" in vals:
+                if vals["commit_id"] in (False, None):
+                    for rec in self:
+                        if rec.committing_id:
+                            raise AccessError("Staged record commit_id must match committing_id.")
+                else:
+                    self._check_own_commit(vals["commit_id"], lock=False)
+                    for rec in self:
+                        eff_committing = vals.get("committing_id", rec.committing_id.id)
+                        if vals["commit_id"] != eff_committing:
+                            raise AccessError("Staged record commit_id must match committing_id.")
             elif "committing_id" in vals:
                 for rec in self:
                     if rec.commit_id and rec.commit_id.id != vals["committing_id"]:
@@ -110,13 +150,27 @@ class hp_record_staged(models.TransientModel):
                 raise UserError("Staged record payload must be a dictionary.")
         return super().write(vals)
 
-    def _check_own_commit(self, commit_id):
+    def _lock_commits_share(self, commit_ids):
+        if not commit_ids:
+            return
+        self.env["hp.pdm.commit"].flush_model(["committed"])
+        self.env.cr.execute(
+            "SELECT id FROM hp_pdm_commit WHERE id = ANY(%s) ORDER BY id FOR SHARE",
+            (sorted(set(commit_ids)),),
+        )
+        self.env["hp.pdm.commit"].browse(commit_ids).invalidate_recordset(["committed"])
+
+    def _check_own_commit(self, commit_id, *, lock=True):
         """A commit runs with its creator's rights: rows staged into another user's commit would
-        be created as that user."""
+        be created as that user, and committed batches cannot be altered."""
         if not commit_id or not isinstance(commit_id, int) or isinstance(commit_id, bool) or commit_id <= 0:
             raise UserError(f"Commit {commit_id!r} does not exist.")
+        if lock:
+            self._lock_commits_share([commit_id])
         commit = self.env["hp.pdm.commit"].browse(commit_id).exists()
         if not commit:
             raise UserError(f"Commit {commit_id} does not exist.")
         if commit.create_uid.id != self.env.uid:
             raise AccessError(f"Commit {commit.id} belongs to another user.")
+        if commit.committed:
+            raise UserError(f"Commit {commit.id} is already committed.")

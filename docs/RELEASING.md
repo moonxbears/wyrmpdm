@@ -65,7 +65,7 @@ Odoo's `hp.settings` controls how clients respond to a new release:
 | :--- | :--- |
 | `client_version` | **Hard compatibility policy.** Clients outside this range (e.g. `>=1.2.0, <2.0.0`) are denied login and prompted to install the update immediately. |
 | `client_latest_version` | **Soft/recommended version** (e.g. `1.2.0`). Clients that still satisfy `client_version` are allowed to log in, and receive a non-blocking prompt once per session offering to update. |
-| `client_download_url` | `https://` URL or UNC network share (`\\server\share\...`) pointing to the installer. |
+| `client_download_url` | `https://` URL pointing to the installer (HTTPS is required by default). UNC network shares (`\\server\share\...`) are refused unless the workstation explicitly opts in with `HACKPDM_ALLOW_UNC_UPDATES=1` (or `true`). |
 | `client_download_sha256` | Required 64-character lowercase SHA-256 hex digest. The client deletes and refuses to run any download whose hash does not match. |
 
 Engineers can also check for updates anytime via **Settings -> About & Updates -> Check for Updates** (checks Odoo first, then falls back to GitHub Releases with `.sha256` verification).

@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -160,15 +159,7 @@ internal sealed class PreviewPipController(
 	}
 
 	private static string? ResolveLocalVaultPath( string? basePath, string? name )
-	{
-		if( string.IsNullOrEmpty( name ) )
-			return null;
-		string vault = PwaPaths.Vault;
-		if( string.IsNullOrWhiteSpace( vault ) )
-			return null;
-		string relative = string.IsNullOrEmpty( basePath ) ? name : Path.Combine( basePath, name );
-		return Path.Combine( vault, relative );
-	}
+		=> PwaPaths.ResolveVaultFilePath( basePath, name );
 
 	private void OnPipReturnRequested( object? sender, EventArgs e ) => ReturnPreviewToPage();
 

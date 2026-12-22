@@ -9,6 +9,15 @@ internal static class UpdatePolicyLogic
 {
 	public const string DefaultReleaseNotesUrl = "https://github.com/moonxbears/wyrmpdm/releases";
 
+	public static bool IsAllowedWindowsInstallerExtension( string? path )
+	{
+		if( string.IsNullOrWhiteSpace( path ) )
+			return false;
+		int sep = path.LastIndexOfAny( [ '\\', '/' ] );
+		string fileName = sep >= 0 ? path[ ( sep + 1 ).. ] : path;
+		return ClientUpdate.IsSafeInstallerFileName( fileName, isWindows: true );
+	}
+
 	public static UpdateInfo? ResolveServerUpdateInfo(
 		Version current,
 		string? requiredRequirement,
@@ -22,6 +31,13 @@ internal static class UpdatePolicyLogic
 		string? sha = ClientUpdate.ParseSha256File( rawSha256 );
 		if( string.IsNullOrWhiteSpace( downloadUrl ) || sha is null )
 			return null;
+
+		string? urlError = ClientUpdate.ValidateDownloadSource( downloadUrl, allowUnc: ClientUpdate.IsUncUpdatesAllowed() );
+		if( urlError is not null )
+		{
+			rejectionReason = $"Server client_download_url rejected: {urlError}";
+			return null;
+		}
 
 		string? latest = latestVersion?.Trim();
 		if( !string.IsNullOrWhiteSpace( latest ) )

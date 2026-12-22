@@ -192,6 +192,39 @@ public static class PwaPaths
 		return ResolveRelativeInRoot( vault, relative, matchExistingCase, allowRoot: true );
 	}
 
+	internal static string? ResolveVaultFilePath( string? basePath, string? name )
+	{
+		if( !LocalFileWriter.IsSingleSafeFileName( name ) )
+			return null;
+		string vault = Vault;
+		if( string.IsNullOrWhiteSpace( vault ) )
+			return null;
+
+		string relativeDir = "";
+		if( !string.IsNullOrWhiteSpace( basePath ) )
+		{
+			string trimmed = basePath.TrimStart();
+			if( basePath.Contains( ':' )
+				|| trimmed.StartsWith( @"\\", StringComparison.Ordinal )
+				|| trimmed.StartsWith( "//", StringComparison.Ordinal )
+				|| trimmed.StartsWith( '\\' )
+				|| trimmed.StartsWith( '/' )
+				|| Path.IsPathRooted( basePath )
+				|| Path.IsPathFullyQualified( basePath )
+				|| ContainsTraversalSegment( basePath ) )
+			{
+				return null;
+			}
+			relativeDir = ToRelative( basePath );
+		}
+
+		string relative = relativeDir.Length == 0 ? name : Path.Combine( relativeDir, name );
+		string? resolved = ResolveRelativeInRoot( vault, relative, matchExistingCase: true, allowRoot: false );
+		if( resolved is null || IsReparsePointOrSymlink( resolved ) )
+			return null;
+		return resolved;
+	}
+
 	internal static string? ResolveRelativeInRoot( string rootDirectory, string relativePath, bool matchExistingCase = true, bool allowRoot = false )
 	{
 		string? resolved = ResolveInsideRoot( rootDirectory, relativePath, allowRoot );
@@ -459,12 +492,15 @@ public static class PwaPaths
 	{
 		if( string.IsNullOrWhiteSpace( rootDirectory ) )
 			return null;
+		if( !string.IsNullOrEmpty( relativePath ) && ContainsTraversalSegment( relativePath ) )
+			return null;
 		try
 		{
 			string normalizedRoot = Path.TrimEndingDirectorySeparator( Path.GetFullPath( rootDirectory ) );
 			string combined = string.IsNullOrEmpty( relativePath ) ? normalizedRoot : Path.Combine( normalizedRoot, relativePath );
-			string normalizedTarget = Path.TrimEndingDirectorySeparator( Path.GetFullPath( combined ) );
-			return IsInsideDirectory( normalizedTarget, normalizedRoot, allowRoot ) ? normalizedTarget : null;
+			if( !IsInsideDirectory( combined, normalizedRoot, allowRoot ) )
+				return null;
+			return Path.TrimEndingDirectorySeparator( Path.GetFullPath( combined ) );
 		}
 		catch
 		{

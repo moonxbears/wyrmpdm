@@ -44,7 +44,12 @@ public static class CommitOperations
 			.Replace( "_", "\\_", StringComparison.Ordinal );
 
 	internal static string[] DirectorySegments( HackFile hack )
-		=> PwaPaths.LocalSegments( hack.FullPath is { Length: > 0 } full ? Path.GetDirectoryName( full ) : hack.DirectoryName ) ?? [];
+	{
+		string? dir = hack.FullPath is { Length: > 0 } full ? Path.GetDirectoryName( full ) : hack.DirectoryName;
+		return PwaPaths.LocalSegments( dir )
+			?? throw new InvalidOperationException(
+				$"Cannot commit '{hack.Name ?? hack.FullPath}': directory '{dir}' is outside the working folder '{PwaPaths.Vault}' or traverses a disallowed symlink." );
+	}
 
 	internal static string ServerWindowsName( HackFile hack )
 		=> PwaPaths.ToServerName( [ .. DirectorySegments( hack ), hack.Name ?? "" ] );
@@ -56,6 +61,9 @@ public static class CommitOperations
 		OperationPauseController? pause = null )
 	{
 		List<(HackFile Hack, string FilePath, string ServerName)> allowed = [];
+		HashSet<HackFile> seenExact = [];
+		Dictionary<string, HackFile> byServerNameCI = new( StringComparer.OrdinalIgnoreCase );
+		HashSet<string> collidingNames = new( StringComparer.OrdinalIgnoreCase );
 		OdooDefaults defaults = OdooDefaults.Instance;
 		bool restrictTypes = defaults.RestrictTypes is true;
 
@@ -67,9 +75,35 @@ public static class CommitOperations
 				log?.Invoke( StatusMessage.SKIP, $"not a file type the vault accepts, not committed: {hack.Name}" );
 				continue;
 			}
-			string filePath = PwaPaths.ToServerDirectory( hack.DirectoryName ) ?? hack.DirectoryName ?? "";
-			allowed.Add( ( hack, filePath, ServerWindowsName( hack ) ) );
+			if( !seenExact.Add( hack ) )
+				continue;
+			string[] segments = DirectorySegments( hack );
+			string filePath = segments.Length == 0
+				? PwaPaths.Root
+				: string.Concat( PwaPaths.Root, PwaPaths.DirectorySeparator, string.Join( PwaPaths.DirectorySeparator, segments ) );
+			string serverName = PwaPaths.ToServerName( [ .. segments, hack.Name ?? "" ] );
+			if( byServerNameCI.TryGetValue( serverName, out HackFile? first ) )
+			{
+				if( collidingNames.Add( serverName ) )
+				{
+					log?.Invoke(
+						StatusMessage.ERROR,
+						$"case collision detected for '{serverName}': '{first.Name ?? first.FullPath}' and '{hack.Name ?? hack.FullPath}' map to the same server entry; skipping both" );
+				}
+				else
+				{
+					log?.Invoke(
+						StatusMessage.ERROR,
+						$"case collision detected for '{serverName}': '{hack.Name ?? hack.FullPath}' also maps to the same server entry; skipping" );
+				}
+				continue;
+			}
+			byServerNameCI[ serverName ] = hack;
+			allowed.Add( ( hack, filePath, serverName ) );
 		}
+
+		if( collidingNames.Count > 0 )
+			allowed.RemoveAll( item => collidingNames.Contains( item.ServerName ) );
 
 		if( allowed.Count == 0 )
 			return ( [], [], [], new( StringComparer.OrdinalIgnoreCase ) );
@@ -106,6 +140,7 @@ public static class CommitOperations
 			token,
 			parallelism ).ConfigureAwait( false );
 
+		HashSet<string> ambiguousRemote = new( StringComparer.OrdinalIgnoreCase );
 		for( int p = 0; p < entryPages.Length; p++ )
 		{
 			if( entryPages[ p ] is not { Length: > 0 } batch )
@@ -114,10 +149,20 @@ public static class CommitOperations
 			{
 				if( found.id is not null and not 0 && found.windows_complete_name is { Length: > 0 } wcn )
 				{
+					if( ambiguousRemote.Contains( wcn ) )
+						continue;
 					if( !entryByServerName.TryGetValue( wcn, out HpEntry? existing )
 						|| ( existing.deleted is true && found.deleted is not true ) )
 					{
 						entryByServerName[ wcn ] = found;
+					}
+					else if( existing.deleted is not true && found.deleted is not true && existing.id != found.id )
+					{
+						entryByServerName.Remove( wcn );
+						ambiguousRemote.Add( wcn );
+						log?.Invoke(
+							StatusMessage.ERROR,
+							$"ambiguous remote entries match '{wcn}' case-insensitively (ids {existing.id} and {found.id}); skipping commit" );
 					}
 				}
 			}
@@ -171,6 +216,8 @@ public static class CommitOperations
 
 		foreach( var (hack, filePath, serverName) in allowed )
 		{
+			if( ambiguousRemote.Contains( serverName ) )
+				continue;
 			if( entryByServerName.TryGetValue( serverName, out HpEntry? entry )
 				&& string.Equals( entry.name, hack.Name, StringComparison.OrdinalIgnoreCase ) )
 			{
@@ -260,10 +307,19 @@ public static class CommitOperations
 					string serverName = ServerWindowsName( hack );
 					if( remoteEntryCache is not null && remoteEntryCache.TryGetValue( serverName, out HpEntry? cached ) && cached.id is not null and not 0 )
 					{
-						cached.returnType = EntryReturnType.GotExisting;
-						cached.commit_id = new Many2One { id = commit.id };
-						cached.LocalFile = hack;
-						entry = cached;
+						entry = new HpEntry
+						{
+							id = cached.id,
+							name = cached.name,
+							dir_id = cached.dir_id,
+							deleted = cached.deleted,
+							checkout_user = cached.checkout_user,
+							latest_version_id = cached.latest_version_id,
+							windows_complete_name = cached.windows_complete_name,
+							returnType = EntryReturnType.GotExisting,
+							commit_id = new Many2One { id = commit.id },
+							LocalFile = hack,
+						};
 					}
 					else
 					{

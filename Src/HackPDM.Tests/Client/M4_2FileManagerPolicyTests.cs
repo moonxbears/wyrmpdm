@@ -306,4 +306,48 @@ public sealed class M4_2FileManagerPolicyTests
 		Assert.True( double.IsFinite( nextPreviewRight ) );
 		Assert.Equal( WorkspaceLayoutPolicy.MinPreviewRightHeight, layout.PreviewPaneSize );
 	}
+
+	[Fact]
+	public void FileManagerActionPolicy_ResolveHistoryOpenPath_ValidatesContainmentAndFileName()
+	{
+		string testRoot = Path.Combine( Path.GetTempPath(), $"hackpdm-history-open-{Guid.NewGuid():N}" );
+		string allowedRoot = Path.Combine( testRoot, "allowed" );
+		string subDir = Path.Combine( allowedRoot, "Sub" );
+		string outsideDir = Path.Combine( testRoot, "outside" );
+		Directory.CreateDirectory( subDir );
+		Directory.CreateDirectory( outsideDir );
+		try
+		{
+			Assert.Equal(
+				Path.Combine( subDir, "part.sldprt" ),
+				FileManagerActionPolicy.ResolveHistoryOpenPath( subDir, "part.sldprt", allowedRoot ) );
+			Assert.Equal(
+				Path.Combine( allowedRoot, "root_part.sldprt" ),
+				FileManagerActionPolicy.ResolveHistoryOpenPath( allowedRoot, "root_part.sldprt", allowedRoot ) );
+
+			Assert.Null( FileManagerActionPolicy.ResolveHistoryOpenPath( "", "part.sldprt", allowedRoot ) );
+			Assert.Null( FileManagerActionPolicy.ResolveHistoryOpenPath( "   ", "part.sldprt", allowedRoot ) );
+			Assert.Null( FileManagerActionPolicy.ResolveHistoryOpenPath( subDir, "../part.sldprt", allowedRoot ) );
+			Assert.Null( FileManagerActionPolicy.ResolveHistoryOpenPath( subDir, "/abs", allowedRoot ) );
+			Assert.Null( FileManagerActionPolicy.ResolveHistoryOpenPath( subDir, @"a\b.sldprt", allowedRoot ) );
+			Assert.Null( FileManagerActionPolicy.ResolveHistoryOpenPath( outsideDir, "part.sldprt", allowedRoot ) );
+
+			string symlinkFile = Path.Combine( subDir, "link.sldprt" );
+			string outsideFile = Path.Combine( outsideDir, "target.sldprt" );
+			File.WriteAllText( outsideFile, "x" );
+			try
+			{
+				File.CreateSymbolicLink( symlinkFile, outsideFile );
+				Assert.Null( FileManagerActionPolicy.ResolveHistoryOpenPath( subDir, "link.sldprt", allowedRoot ) );
+			}
+			catch
+			{
+				// Symlink creation may be restricted in some environments.
+			}
+		}
+		finally
+		{
+			try { Directory.Delete( testRoot, recursive: true ); } catch { }
+		}
+	}
 }

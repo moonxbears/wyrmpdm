@@ -330,6 +330,11 @@ class TestRecordRulesAndGuards(unittest.TestCase):
             {"node_latest_ids": [(6, 0, [self.ctx.vault.sample_node_id])]},
             {"release_id": self.ctx.vault.sample_release_id},
             {"attachment_id": bolt_att},
+            {"attachment_ids": [(0, 0, {"name": "evil.bin", "datas": b64})]},
+            {"commit_id": 1},
+            {"file_modify_stamp": "2000-01-01 00:00:00"},
+            {"checksum": "0" * 40},
+            {"file_size": 999999},
             {"version_property_ids": [(0, 0, {"prop_id": self.ctx.vault.sample_properties["PartNum"], "text_value": "X"})]},
             {"checkout_user": self.ctx.vault.engineer.uid},
             {"checkout_date": "2026-12-03 00:00:00"},
@@ -405,6 +410,11 @@ class TestRecordRulesAndGuards(unittest.TestCase):
             {"entry_id": other_eid},
             {"file_contents": base64.b64encode(b"tampered").decode("ascii")},
             {"attachment_id": bolt_att},
+            {"attachment_ids": [(0, 0, {"name": "evil.bin", "datas": base64.b64encode(b"x").decode("ascii")})]},
+            {"commit_id": 1},
+            {"file_modify_stamp": "2000-01-01 00:00:00"},
+            {"checksum": "0" * 40},
+            {"file_size": 999999},
             {"node_id": self.ctx.vault.sample_node_id},
             {"child_ids": [(6, 0, [bolt_vid])]},
             {"parent_ids": [(6, 0, [bolt_vid])]},
@@ -1223,3 +1233,191 @@ class TestRecordRulesAndGuards(unittest.TestCase):
             # Safe queries still work
             self.assertIn(target_uid, sess.execute_kw("res.users", "search", [[["name", "=", "Distinct Display Name E2E"]]]))
             self.assertTrue(sess.execute_kw("res.users", "read_group", [[], ["id"], ["active"]]))
+
+    @tier(2)
+    @feature("F2")
+    def test_t2_res_users_export_data_other_user_blocked(self) -> None:
+        allow_export_gid = int(
+            self.ctx.sys_admin.execute_kw(
+                "ir.model.data",
+                "search_read",
+                [[("module", "=", "base"), ("name", "=", "group_allow_export")]],
+                {"fields": ["res_id"], "limit": 1},
+            )[0]["res_id"]
+        )
+        admin_uid = self.ctx.admin.uid
+        for sess in (self.ctx.viewer, self.ctx.engineer):
+            cur_groups = self.ctx.sys_admin.execute_kw("res.users", "read", [[sess.uid], ["groups_id"]])[0]["groups_id"]
+            if allow_export_gid not in cur_groups:
+                self.ctx.sys_admin.execute_kw("res.users", "write", [[sess.uid], {"groups_id": [(4, allow_export_gid)]}])
+                self.addCleanup(
+                    lambda u=sess.uid: self.ctx.sys_admin.execute_kw(
+                        "res.users", "write", [[u], {"groups_id": [(3, allow_export_gid)]}]
+                    )
+                )
+
+            for bad_fields in (["login"], ["email"], ["partner_id/email"], ["groups_id/name"], ["id"], []):
+                assert_rpc_fault(
+                    self,
+                    lambda s=sess, bf=bad_fields: s.execute_kw("res.users", "export_data", [[admin_uid], bf]),
+                    expected_names="AccessError",
+                )
+            safe = sess.execute_kw("res.users", "export_data", [[admin_uid], ["name", "active"]])
+            self.assertEqual(len(safe["datas"]), 1)
+            self.assertTrue(safe["datas"][0][0])
+            id_safe = sess.execute_kw("res.users", "export_data", [[admin_uid], [".id", "name"]])
+            self.assertEqual(str(id_safe["datas"][0][0]), str(admin_uid))
+            own = sess.execute_kw("res.users", "export_data", [[sess.uid], ["login"]])
+            self.assertEqual(own["datas"], [[sess.login]])
+
+    @tier(2)
+    @feature("F2")
+    def test_t2_ir_attachment_commit_id_and_default_context_guards(self) -> None:
+        scratch_dir = make_scratch_dir(self.ctx.engineer, self.ctx.vault.sub_dir_id, prefix="oo01_e2e")
+        eid, vid = make_entry_and_version(
+            self.ctx.engineer,
+            scratch_dir,
+            unique_name("oo01_e2e", ".txt"),
+            self.ctx.vault.sample_types["txt"],
+            content=b"original\n",
+        )
+        self.addCleanup(safe_unlink, self.ctx.admin, "hp.directory", [scratch_dir])
+        self.addCleanup(safe_permanent_delete, self.ctx.admin, [eid])
+
+        b64 = base64.b64encode(b"tampered").decode("ascii")
+        unfielded_att = int(
+            self.ctx.admin.execute_kw(
+                "ir.attachment",
+                "create",
+                [{"name": "oo01_unfielded.bin", "res_model": "hp.version", "res_id": vid, "datas": b64}],
+            )
+        )
+        self.addCleanup(safe_unlink, self.ctx.admin, "ir.attachment", [unfielded_att])
+        fielded_att = int(
+            self.ctx.admin.execute_kw("hp.version", "read", [[vid], ["attachment_id"]])[0]["attachment_id"][0]
+        )
+
+        # Direct ir.attachment create targeting hp.* or default_res_model blocked
+        for vals, kw in (
+            ({"name": "evil1", "res_model": "hp.version", "res_id": vid, "datas": b64}, {}),
+            ({"name": "evil2", "res_model": "hp.version", "res_id": 0, "res_field": "file_contents", "datas": b64}, {}),
+            ({"name": "evil3", "res_model": "hp.type", "res_id": 0, "datas": b64}, {}),
+            ({"name": "evil4", "res_id": vid, "datas": b64}, {"context": {"default_res_model": "hp.version"}}),
+        ):
+            assert_rpc_fault(
+                self,
+                lambda v=vals, k=kw: self.ctx.engineer.execute_kw("ir.attachment", "create", [v], k),
+                expected_names="AccessError",
+            )
+
+        # Unattached attachment CRUD works, retargeting/copying onto hp.* blocked
+        loose = int(self.ctx.engineer.execute_kw("ir.attachment", "create", [{"name": "loose_e2e.bin", "datas": b64}]))
+        self.addCleanup(safe_unlink, self.ctx.admin, "ir.attachment", [loose])
+        assert_rpc_fault(
+            self,
+            lambda: self.ctx.engineer.execute_kw(
+                "ir.attachment", "write", [[loose], {"res_model": "hp.version", "res_id": vid}]
+            ),
+            expected_names="AccessError",
+        )
+        assert_rpc_fault(
+            self,
+            lambda: self.ctx.engineer.execute_kw(
+                "ir.attachment", "copy", [[loose], {"res_model": "hp.version", "res_id": vid}]
+            ),
+            expected_names="AccessError",
+        )
+
+        # Mutating/unlinking/copying existing hp.version attachments blocked
+        for att_id in (unfielded_att, fielded_att):
+            assert_rpc_fault(
+                self,
+                lambda a=att_id: self.ctx.engineer.execute_kw("ir.attachment", "write", [[a], {"datas": b64}]),
+                expected_names="AccessError",
+            )
+            assert_rpc_fault(
+                self,
+                lambda a=att_id: self.ctx.engineer.execute_kw("ir.attachment", "unlink", [[a]]),
+                expected_names="AccessError",
+            )
+            assert_rpc_fault(
+                self,
+                lambda a=att_id: self.ctx.engineer.execute_kw("ir.attachment", "copy", [[a]]),
+                expected_names="AccessError",
+            )
+            assert_rpc_fault(
+                self,
+                lambda a=att_id: self.ctx.engineer.execute_kw("ir.attachment", "copy", [[a], {"res_model": False}]),
+                expected_names="AccessError",
+            )
+
+        # Legitimate preview_image add/replace/clear via Binary/Image.write still succeeds
+        self.assertTrue(self.ctx.engineer.execute_kw("hp.version", "write", [[vid], {"preview_image": TINY_PNG_B64}]))
+        self.assertTrue(self.ctx.engineer.execute_kw("hp.version", "write", [[vid], {"preview_image": TINY_JPEG_B64}]))
+        self.assertTrue(self.ctx.engineer.execute_kw("hp.version", "write", [[vid], {"preview_image": False}]))
+
+        # commit_id unconditionally blocked on entry (even for holder), directory, node + default_* context
+        commit_id = int(self.ctx.engineer.execute_kw("hp.pdm.commit", "create", [{"name": unique_name("oo01_c")}]))
+        self.addCleanup(safe_unlink, self.ctx.admin, "hp.pdm.commit", [commit_id])
+        self.assertTrue(self.ctx.engineer.execute_kw("hp.version", "checkout_entry", [vid, self.ctx.vault.sample_node_id]))
+        assert_rpc_fault(
+            self,
+            lambda: self.ctx.engineer.execute_kw("hp.entry", "write", [[eid], {"commit_id": commit_id}]),
+            expected_names="AccessError",
+        )
+        assert_rpc_fault(
+            self,
+            lambda: self.ctx.engineer.execute_kw(
+                "hp.entry",
+                "create",
+                [{"name": unique_name("oo01_ec", ".txt"), "dir_id": scratch_dir, "commit_id": commit_id}],
+            ),
+            expected_names="AccessError",
+        )
+        assert_rpc_fault(
+            self,
+            lambda: self.ctx.engineer.execute_kw(
+                "hp.directory",
+                "create",
+                [{"name": unique_name("oo01_dc"), "parent_id": scratch_dir, "commit_id": commit_id}],
+            ),
+            expected_names="AccessError",
+        )
+        assert_rpc_fault(
+            self,
+            lambda: self.ctx.engineer.execute_kw(
+                "hp.node", "create", [{"name": unique_name("oo01_nc"), "commit_id": commit_id}]
+            ),
+            expected_names="AccessError",
+        )
+        for model, vals, ctx in (
+            ("hp.entry", {"name": unique_name("oo01_ed", ".txt"), "dir_id": scratch_dir}, {"default_commit_id": commit_id}),
+            ("hp.entry", {"name": unique_name("oo01_ed2", ".txt"), "dir_id": scratch_dir}, {"default_deleted": True}),
+            ("hp.directory", {"name": unique_name("oo01_dd"), "parent_id": scratch_dir}, {"default_deleted": True}),
+            ("hp.node", {"name": unique_name("oo01_nd")}, {"default_node_latest_ids": [(6, 0, [vid])]}),
+        ):
+            assert_rpc_fault(
+                self,
+                lambda m=model, v=vals, c=ctx: self.ctx.engineer.execute_kw(m, "create", [v], {"context": c}),
+                expected_names="AccessError",
+            )
+        ver_eid = int(
+            self.ctx.engineer.execute_kw(
+                "hp.entry", "create", [{"name": unique_name("oo01_vctx", ".txt"), "dir_id": scratch_dir}]
+            )
+        )
+        self.addCleanup(safe_permanent_delete, self.ctx.admin, [ver_eid])
+        for ctx in (
+            {"default_release_id": self.ctx.vault.sample_release_id},
+            {"default_commit_id": commit_id},
+            {"default_attachment_ids": [(0, 0, {"name": "evil", "datas": b64})]},
+            {"default_file_modify_stamp": "2000-01-01 00:00:00"},
+            {"default_checkout_user": self.ctx.vault.engineer.uid},
+        ):
+            assert_rpc_fault(
+                self,
+                lambda c=ctx: self.ctx.engineer.execute_kw(
+                    "hp.version", "create", [{"entry_id": ver_eid, "file_contents": b64}], {"context": c}
+                ),
+                expected_names="AccessError",
+            )

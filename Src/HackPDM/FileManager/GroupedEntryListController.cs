@@ -44,7 +44,7 @@ internal sealed class GroupedEntryListController(
 	private readonly HashSet<string> _expandedGroupKeys = new( StringComparer.Ordinal );
 	private bool? _groupDefaultCollapsed;
 	private bool _syncingGroupedSelection;
-	private bool _suppressEntrySelectionSync;
+	private readonly SuppressionCounter _suppressEntrySelectionSync = new();
 	private bool _pendingHeaderToggle;
 	private CancellationTokenSource? _groupingCts;
 #if !WINDOWS
@@ -75,7 +75,13 @@ internal sealed class GroupedEntryListController(
 		}
 	}
 
-	public void OnLiveBatchApplying( bool applying ) => _suppressEntrySelectionSync = applying;
+	public void OnLiveBatchApplying( bool applying )
+	{
+		if( applying )
+			_suppressEntrySelectionSync.Begin();
+		else
+			_suppressEntrySelectionSync.End();
+	}
 
 	public void OnGroupingChanged()
 	{
@@ -97,7 +103,7 @@ internal sealed class GroupedEntryListController(
 			_groups.Clear();
 			_groupedItems.ClearIfNonEmpty();
 			RestoreSortArrow();
-			if( viewModel.FlatEntries.Count != viewModel.Entries.Count )
+			if( viewModel.FlatEntries.Count != viewModel.CanonicalEntriesCount )
 				_flatSyncTask = SyncFlatViewAndSelectionAsync();
 			else if( viewModel.SelectedEntries.Count > 0 || flatTable.SelectedItems.Count > 0 )
 				flatTable.SetSelectionBatch( viewModel.SelectedEntries );
@@ -109,19 +115,12 @@ internal sealed class GroupedEntryListController(
 	private async Task SyncFlatViewAndSelectionAsync()
 	{
 		IReadOnlyList<EntryRow> selectedSnapshot = viewModel.SelectedEntries;
-		_suppressEntrySelectionSync = true;
-		try
-		{
-			await viewModel.SyncFlatEntriesSlicedAsync();
-			if( isLeft() || viewModel.ActiveGroupKey is not null )
-				return;
-			if( selectedSnapshot.Count > 0 || flatTable.SelectedItems.Count > 0 )
-				flatTable.SetSelectionBatch( selectedSnapshot );
-		}
-		finally
-		{
-			_suppressEntrySelectionSync = false;
-		}
+		using IDisposable _ = _suppressEntrySelectionSync.Enter();
+		bool completed = await viewModel.SyncFlatEntriesSlicedCoreAsync();
+		if( !completed || isLeft() || viewModel.ActiveGroupKey is not null )
+			return;
+		if( selectedSnapshot.Count > 0 || flatTable.SelectedItems.Count > 0 )
+			flatTable.SetSelectionBatch( selectedSnapshot );
 	}
 #endif
 
@@ -144,7 +143,7 @@ internal sealed class GroupedEntryListController(
 		using CancellationTokenSource linkedGuard = linked;
 		CancellationToken token = linked.Token;
 
-		List<EntryRow> entriesSnapshot = [ .. viewModel.Entries ];
+		List<EntryRow> entriesSnapshot = viewModel.GetCanonicalEntriesSnapshot();
 		HashSet<string> collapsedSnapshot = [ .. _collapsedGroupKeys ];
 		HashSet<string> expandedSnapshot = [ .. _expandedGroupKeys ];
 		bool defaultCollapsed = _groupDefaultCollapsed ?? UIStorage.ColumnsInfo.GroupCollapsed;
@@ -180,7 +179,10 @@ internal sealed class GroupedEntryListController(
 	}
 
 	public void RefreshGroupedFlatList( IReadOnlyCollection<EntryRow>? selectionToKeep = null )
-		=> ApplyGroupedFlatList( EntryListGrouping.FlattenVisible( _groups ), selectionToKeep );
+	{
+		CtsHelper.CancelAndDispose( ref _groupingCts );
+		ApplyGroupedFlatList( EntryListGrouping.FlattenVisible( _groups ), selectionToKeep );
+	}
 
 	private async Task ApplyGroupedFlatListAsync(
 		IReadOnlyList<object> flatItems,
@@ -428,14 +430,14 @@ internal sealed class GroupedEntryListController(
 
 	public void HandleFlatSelectionChanged()
 	{
-		if( flatTable.IsUpdatingSelection || _suppressEntrySelectionSync )
+		if( flatTable.IsUpdatingSelection || _suppressEntrySelectionSync.IsSuppressed )
 			return;
 		SyncEntryListSelection();
 	}
 
 	public void SyncEntryListSelection()
 	{
-		if( _suppressEntrySelectionSync )
+		if( _suppressEntrySelectionSync.IsSuppressed )
 			return;
 		List<EntryRow> selected = flatTable.SelectedItems.ExtractSelected<EntryRow>();
 		IReadOnlyList<EntryRow> previous = viewModel.SelectedEntries;

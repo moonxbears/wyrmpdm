@@ -19,7 +19,21 @@ class hp_common_model(models.AbstractModel):
     commit_id = fields.Many2one(
         comodel_name='hp.pdm.commit',
         string='commit id',
+        copy=False,
     )
+
+    @api.model
+    def _reject_default_context(self, fields_to_block, *, truthy_only=False):
+        """Reject non-admin default_<field> context keys merged by BaseModel.create() after create() guards."""
+        ctx = self.env.context
+        if truthy_only:
+            bad = sorted(f for f in fields_to_block if ctx.get(f"default_{f}"))
+        else:
+            bad = sorted(f for f in fields_to_block if f"default_{f}" in ctx)
+        if bad:
+            raise AccessError(
+                f"Non-administrators cannot pass default context values for {', '.join(bad)} on {self._name}."
+            )
 
     def _form_dict(self, value, arr, depth):
        data = {"id": value.id, "name": value.name if "name" in value._fields else "", "model": value._name}

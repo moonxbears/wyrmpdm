@@ -85,11 +85,23 @@ public class CoreAutomationCommandsTests
 		public Task WaitActiveCommitCleanupAsync( TimeSpan timeout ) => Task.CompletedTask;
 	}
 
+	private sealed class FakeSettingsProvider : ISettingsProvider
+	{
+		public Dictionary<string, object?> Values { get; } = new( StringComparer.OrdinalIgnoreCase );
+		public T? Get<T>( string key, T? defaultValue = default )
+			=> Values.TryGetValue( key, out object? v ) && v is T typed ? typed : defaultValue;
+		public void Set<T>( string key, T value ) => Values[ key ] = value;
+		public bool Contains( string key ) => Values.ContainsKey( key );
+		public void Remove( string key ) => Values.Remove( key );
+	}
+
 	private sealed class FakeEntryFileService : IEntryFileService
 	{
 		public TaskCompletionSource Entered { get; } = new( TaskCreationOptions.RunContinuationsAsynchronously );
 		public TaskCompletionSource Gate { get; } = new( TaskCreationOptions.RunContinuationsAsynchronously );
 		public bool OpenFileCalled { get; private set; }
+		public Result<bool> OpenLatestRemoteResult { get; set; } = Result<bool>.Success( true );
+		public bool WaitOnOpenLatestRemote { get; set; } = true;
 		public CancellationToken LastToken { get; private set; }
 
 		public string? ResolveLocalDirectory( string? nodePath ) => nodePath ?? "";
@@ -99,15 +111,17 @@ public class CoreAutomationCommandsTests
 			token.ThrowIfCancellationRequested();
 			return Task.FromResult<IReadOnlyList<string>>( [] );
 		}
-		public void OpenContainingFolders( IEnumerable<EntryRow> entries ) { }
+		public IReadOnlyList<string> OpenContainingFolders( IEnumerable<EntryRow> entries ) => [];
 		public bool OpenFolder( string path ) => true;
 		public bool OpenFile( string path ) { OpenFileCalled = true; return true; }
-		public async Task OpenLatestRemoteAsync( int entryId, CancellationToken token = default )
+		public async Task<Result<bool>> OpenLatestRemoteAsync( int entryId, CancellationToken token = default )
 		{
 			LastToken = token;
 			token.ThrowIfCancellationRequested();
 			Entered.TrySetResult();
-			await Gate.Task.WaitAsync( token );
+			if( WaitOnOpenLatestRemote )
+				await Gate.Task.WaitAsync( token );
+			return OpenLatestRemoteResult;
 		}
 		public List<FileInfo> FindLocalFiles( string directory, IEnumerable<EntryRow> entries ) => [];
 		public void DeleteFiles( IEnumerable<FileInfo> files ) { }
@@ -115,9 +129,11 @@ public class CoreAutomationCommandsTests
 		public void DeleteDirectory( string directory ) { }
 		public Task<HpVersion?> GetVersionAsync( int versionId ) => Task.FromResult<HpVersion?>( null );
 		public bool HasConflictingLocalCopy( HpVersion version ) => false;
-		public Task<string> DownloadVersionAsync( HpVersion version, bool toTemp ) => Task.FromResult( "" );
-		public VersionMovePlan PlanMove( HpVersion version, bool toTemp ) => throw new NotImplementedException();
-		public Task ExecuteMoveAsync( HpVersion version, VersionMovePlan plan ) => Task.CompletedTask;
+		public Task<Result<string>> DownloadVersionAsync( HpVersion version, bool toTemp, CancellationToken token = default )
+			=> Task.FromResult( Result<string>.Fail( "not implemented" ) );
+		public Result<VersionMovePlan> PlanMove( HpVersion version, bool toTemp ) => throw new NotImplementedException();
+		public Task<Result<bool>> ExecuteMoveAsync( HpVersion version, VersionMovePlan plan, CancellationToken token = default )
+			=> Task.FromResult( Result<bool>.Success( true ) );
 	}
 
 	private sealed class FakeEntryListService : IEntryListService
@@ -131,16 +147,25 @@ public class CoreAutomationCommandsTests
 		}
 	}
 
-	private static (AutomationRegistry Registry, FakeWorkflowService Workflow, FakeEntryFileService Files) Setup( Action? cancelHook = null )
+	private static (AutomationRegistry Registry, FakeWorkflowService Workflow, FakeEntryFileService Files) Setup(
+		Action? cancelHook = null,
+		bool allowDestructive = true,
+		bool isLoggedIn = true,
+		ISettingsProvider? settings = null )
 	{
 		FakeWorkflowService wf = new();
 		FakeEntryFileService files = new();
-		AutomationRegistry registry = new() { IsLoggedIn = static () => true };
+		AutomationRegistry registry = new()
+		{
+			Policy = new AutomationPolicy { AllowDestructive = allowDestructive },
+			IsLoggedIn = () => isLoggedIn,
+		};
 		CoreAutomationCommands.Register( registry, new CoreAutomationServices
 		{
 			Workflow = () => wf,
 			EntryFiles = files,
 			EntryList = new FakeEntryListService(),
+			Settings = settings,
 			CancelOperation = cancelHook,
 		} );
 		return ( registry, wf, files );
@@ -257,7 +282,8 @@ public class CoreAutomationCommandsTests
 		AutomationResult badBase64 = await registry.InvokeAsync( "entries.upload_preview", """{"version_id":1,"base64":"***not-base64***"}""" );
 		Assert.Equal( AutomationErrorCodes.InvalidArguments, badBase64.ErrorCode );
 
-		string missingFile = Path.Combine( Path.GetTempPath(), $"missing-{Guid.NewGuid():N}.png" );
+		using PwaScope pwa = new( create: true );
+		string missingFile = Path.Combine( pwa.Absolute, $"missing-{Guid.NewGuid():N}.png" );
 		AutomationResult missingUpload = await registry.InvokeAsync( "entries.upload_preview", System.Text.Json.JsonSerializer.Serialize( new { version_id = 1, file = missingFile } ) );
 		Assert.Equal( AutomationErrorCodes.NotFound, missingUpload.ErrorCode );
 
@@ -349,5 +375,211 @@ public class CoreAutomationCommandsTests
 			Assert.False( r.Ok );
 			Assert.Equal( AutomationErrorCodes.Cancelled, r.ErrorCode );
 		}
+	}
+
+	[Fact]
+	public void SafeOpenPolicy_BlocksExecutablesSymlinksAndNonCadExecuteBits()
+	{
+		using PwaScope pwa = new( create: true );
+		string prevTemp = PdmConstants.TemporaryPath;
+		string tempDir = Path.Combine( Path.GetDirectoryName( pwa.Absolute )!, $"temp-{Guid.NewGuid():N}" );
+		string outsideDir = Path.Combine( Path.GetDirectoryName( pwa.Absolute )!, $"outside-{Guid.NewGuid():N}" );
+		Directory.CreateDirectory( tempDir );
+		Directory.CreateDirectory( outsideDir );
+		PdmConstants.TemporaryPath = tempDir;
+		try
+		{
+			string vaultTxt = Path.Combine( pwa.Absolute, "notes.txt" );
+			string outsideTxt = Path.Combine( outsideDir, "secret.txt" );
+			string cadPart = Path.Combine( pwa.Absolute, "bracket.sldprt" );
+			string execTxt = Path.Combine( pwa.Absolute, "script.txt" );
+			File.WriteAllText( vaultTxt, "ok" );
+			File.WriteAllText( outsideTxt, "secret" );
+			File.WriteAllText( cadPart, "cad" );
+			File.WriteAllText( execTxt, "#!/bin/sh\necho hi" );
+
+			Assert.True( SafeOpenPolicy.CanOpenFile( vaultTxt, out _, out _ ) );
+			Assert.False( SafeOpenPolicy.CanOpenFile( outsideTxt, out _, out _ ) );
+			Assert.False( SafeOpenPolicy.CanOpenFile( Path.Combine( pwa.Absolute, "evil.exe" ), out _, out _ ) );
+			Assert.False( SafeOpenPolicy.CanOpenFile( Path.Combine( pwa.Absolute, "evil.exe." ), out _, out _ ) );
+			Assert.False( SafeOpenPolicy.CanOpenFile( Path.Combine( pwa.Absolute, "evil.sh" ), out _, out _ ) );
+			Assert.False( SafeOpenPolicy.CanOpenFile( Path.Combine( pwa.Absolute, "evil.desktop" ), out _, out _ ) );
+			Assert.False( SafeOpenPolicy.CanOpenFile( Path.Combine( pwa.Absolute, "evil.bat" ), out _, out _ ) );
+			Assert.False( SafeOpenPolicy.CanOpenFile( Path.Combine( pwa.Absolute, "evil.ps1" ), out _, out _ ) );
+			Assert.False( SafeOpenPolicy.CanOpenFile( Path.Combine( pwa.Absolute, "evil.appimage" ), out _, out _ ) );
+			Assert.False( SafeOpenPolicy.CanOpenFile( pwa.Absolute, out _, out _ ) );
+			Assert.True( SafeOpenPolicy.CanOpenFolder( pwa.Absolute, out _, out _ ) );
+			Assert.False( SafeOpenPolicy.CanOpenFolder( outsideDir, out _, out _ ) );
+
+			if( !OperatingSystem.IsWindows() )
+			{
+				File.SetUnixFileMode( cadPart, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute );
+				File.SetUnixFileMode( execTxt, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute );
+				// Decision #13: CAD extensions remain openable even with +x (CIFS/FAT umask 000).
+				Assert.True( SafeOpenPolicy.CanOpenFile( cadPart, out _, out _ ) );
+				Assert.False( SafeOpenPolicy.CanOpenFile( execTxt, out _, out _ ) );
+			}
+
+			string linkPath = Path.Combine( pwa.Absolute, "escape.txt" );
+			try
+			{
+				File.CreateSymbolicLink( linkPath, outsideTxt );
+				Assert.False( SafeOpenPolicy.CanOpenFile( linkPath, out _, out _ ) );
+			}
+			catch
+			{
+				// Symlink creation may be restricted in some environments.
+			}
+		}
+		finally
+		{
+			PdmConstants.TemporaryPath = prevTemp;
+			try { Directory.Delete( tempDir, recursive: true ); } catch { }
+			try { Directory.Delete( outsideDir, recursive: true ); } catch { }
+		}
+	}
+
+	[Fact]
+	public async Task FilesOpenAndOpenFolder_EnforcePolicyLoginContainmentAndReturnResultError()
+	{
+		using PwaScope pwa = new( create: true );
+		string prevTemp = PdmConstants.TemporaryPath;
+		string tempDir = Path.Combine( Path.GetDirectoryName( pwa.Absolute )!, $"temp-{Guid.NewGuid():N}" );
+		string outsideDir = Path.Combine( Path.GetDirectoryName( pwa.Absolute )!, $"outside-{Guid.NewGuid():N}" );
+		Directory.CreateDirectory( tempDir );
+		Directory.CreateDirectory( outsideDir );
+		PdmConstants.TemporaryPath = tempDir;
+		try
+		{
+			var (noDestructive, _, _) = Setup( allowDestructive: false );
+			Assert.True( noDestructive.TryGet( "files.open", out IAutomationCommand openCmd ) && openCmd.Info.IsDestructive );
+			Assert.True( noDestructive.TryGet( "files.open_folder", out IAutomationCommand openFolderCmd ) && openFolderCmd.Info.IsDestructive );
+			Assert.Equal( AutomationErrorCodes.Disabled, ( await noDestructive.InvokeAsync( "files.open", JsonSerializer.Serialize( new { path = Path.Combine( pwa.Absolute, "a.txt" ) } ) ) ).ErrorCode );
+			Assert.Equal( AutomationErrorCodes.Disabled, ( await noDestructive.InvokeAsync( "files.open_folder", JsonSerializer.Serialize( new { path = pwa.Absolute } ) ) ).ErrorCode );
+
+			var (loggedOut, _, _) = Setup( isLoggedIn: false );
+			Assert.Equal( AutomationErrorCodes.NotLoggedIn, ( await loggedOut.InvokeAsync( "files.open", """{"entry_id":5}""" ) ).ErrorCode );
+
+			var (registry, _, files) = Setup();
+			files.WaitOnOpenLatestRemote = false;
+			files.OpenLatestRemoteResult = Result<bool>.Fail( "download failed" );
+			AutomationResult failedOpen = await registry.InvokeAsync( "files.open", """{"entry_id":5}""" );
+			Assert.True( failedOpen.Ok, failedOpen.ErrorMessage );
+			Assert.False( failedOpen.Value![ "opened" ]!.GetValue<bool>() );
+			Assert.Equal( "download failed", failedOpen.Value![ "error" ]!.GetValue<string>() );
+
+			string outsideFile = Path.Combine( outsideDir, "a.txt" );
+			File.WriteAllText( outsideFile, "x" );
+			Assert.Equal( AutomationErrorCodes.InvalidArguments, ( await registry.InvokeAsync( "files.open", JsonSerializer.Serialize( new { path = outsideFile } ) ) ).ErrorCode );
+			Assert.Equal( AutomationErrorCodes.InvalidArguments, ( await registry.InvokeAsync( "files.open", JsonSerializer.Serialize( new { path = Path.Combine( pwa.Absolute, "evil.desktop" ) } ) ) ).ErrorCode );
+			Assert.Equal( AutomationErrorCodes.InvalidArguments, ( await registry.InvokeAsync( "files.open", JsonSerializer.Serialize( new { path = Path.Combine( pwa.Absolute, "evil.sh" ) } ) ) ).ErrorCode );
+			Assert.Equal( AutomationErrorCodes.InvalidArguments, ( await registry.InvokeAsync( "files.open_folder", JsonSerializer.Serialize( new { path = outsideDir } ) ) ).ErrorCode );
+			Assert.False( files.OpenFileCalled );
+		}
+		finally
+		{
+			PdmConstants.TemporaryPath = prevTemp;
+			try { Directory.Delete( tempDir, recursive: true ); } catch { }
+			try { Directory.Delete( outsideDir, recursive: true ); } catch { }
+		}
+	}
+
+	[Fact]
+	public async Task VaultReadAndPreviewCommands_EnforceContainmentCapsLoginAndSymlinkSkip()
+	{
+		using PwaScope pwa = new( create: true );
+		string prevTemp = PdmConstants.TemporaryPath;
+		string tempDir = Path.Combine( Path.GetDirectoryName( pwa.Absolute )!, $"temp-{Guid.NewGuid():N}" );
+		string outsideDir = Path.Combine( Path.GetDirectoryName( pwa.Absolute )!, $"outside-{Guid.NewGuid():N}" );
+		Directory.CreateDirectory( tempDir );
+		Directory.CreateDirectory( outsideDir );
+		PdmConstants.TemporaryPath = tempDir;
+		try
+		{
+			var (registry, _, _) = Setup();
+			var (loggedOut, _, _) = Setup( isLoggedIn: false );
+
+			// entries.preview containment & dynamic login check
+			string outsidePart = Path.Combine( outsideDir, "secret.sldprt" );
+			File.WriteAllText( outsidePart, "x" );
+			Assert.Equal( AutomationErrorCodes.InvalidArguments, ( await registry.InvokeAsync( "entries.preview", JsonSerializer.Serialize( new { local_path = outsidePart } ) ) ).ErrorCode );
+			Assert.Equal( AutomationErrorCodes.NotLoggedIn, ( await loggedOut.InvokeAsync( "entries.preview", """{"version_id":1}""" ) ).ErrorCode );
+
+			// entries.upload_preview containment, extension, pre-read size cap, base64 pre-decode cap
+			string outsidePng = Path.Combine( outsideDir, "missing.png" );
+			Assert.Equal( AutomationErrorCodes.InvalidArguments, ( await registry.InvokeAsync( "entries.upload_preview", JsonSerializer.Serialize( new { version_id = 1, file = outsidePng } ) ) ).ErrorCode );
+
+			string vaultTxt = Path.Combine( pwa.Absolute, "note.txt" );
+			File.WriteAllText( vaultTxt, "not an image" );
+			Assert.Equal( AutomationErrorCodes.InvalidArguments, ( await registry.InvokeAsync( "entries.upload_preview", JsonSerializer.Serialize( new { version_id = 1, file = vaultTxt } ) ) ).ErrorCode );
+
+			string hugePng = Path.Combine( pwa.Absolute, "huge.png" );
+			using( FileStream fs = File.Create( hugePng ) )
+				fs.SetLength( PreviewImageValidator.MaxBytes + 1L );
+			Assert.Equal( AutomationErrorCodes.InvalidArguments, ( await registry.InvokeAsync( "entries.upload_preview", JsonSerializer.Serialize( new { version_id = 1, file = hugePng } ) ) ).ErrorCode );
+
+			string hugeBase64 = new( 'A', 6 * 1024 * 1024 + 4 );
+			Assert.Equal( AutomationErrorCodes.InvalidArguments, ( await registry.InvokeAsync( "entries.upload_preview", JsonSerializer.Serialize( new { version_id = 1, base64 = hugeBase64 } ) ) ).ErrorCode );
+
+			// files.list_local containment, symlink skip, limit clamping
+			Assert.Equal( AutomationErrorCodes.InvalidArguments, ( await registry.InvokeAsync( "files.list_local", JsonSerializer.Serialize( new { path = outsideDir } ) ) ).ErrorCode );
+			string linkFile = Path.Combine( pwa.Absolute, "link.txt" );
+			try
+			{
+				File.CreateSymbolicLink( linkFile, outsidePart );
+				AutomationResult listed = await registry.InvokeAsync( "files.list_local", JsonSerializer.Serialize( new { path = pwa.Absolute, limit = 999999 } ) );
+				Assert.True( listed.Ok, listed.ErrorMessage );
+				Assert.DoesNotContain( listed.Value!.AsArray(), item => item![ "name" ]!.GetValue<string>() == "link.txt" );
+				Assert.Equal( AutomationErrorCodes.InvalidArguments, ( await registry.InvokeAsync( "entries.upload_preview", JsonSerializer.Serialize( new { version_id = 1, file = linkFile } ) ) ).ErrorCode );
+			}
+			catch
+			{
+				// Symlink creation may be restricted in some environments.
+			}
+		}
+		finally
+		{
+			PdmConstants.TemporaryPath = prevTemp;
+			try { Directory.Delete( tempDir, recursive: true ); } catch { }
+			try { Directory.Delete( outsideDir, recursive: true ); } catch { }
+		}
+	}
+
+	[Fact]
+	public async Task SettingsSet_IsDestructive_AndBlocksProtectedKeys()
+	{
+		FakeSettingsProvider settings = new();
+		var (noDestructive, _, _) = Setup( allowDestructive: false, settings: settings );
+		Assert.True( noDestructive.TryGet( "settings.set", out IAutomationCommand setCmd ) && setCmd.Info.IsDestructive );
+		Assert.Equal( AutomationErrorCodes.Disabled, ( await noDestructive.InvokeAsync( "settings.set", """{"key":"UiScale","value":1}""" ) ).ErrorCode );
+
+		var (registry, _, _) = Setup( settings: settings );
+		string[] blocked =
+		[
+			"AutomationReadOnly",
+			"AutomationNoDestructive",
+			"AutomationBridgeEnabled",
+			"AutomationFutureSetting",
+			" automationreadonly",
+			"OdooAddress",
+			"odooPort",
+			"OdooDb",
+			"OdooUseHttps",
+			"OdooCredentialTarget",
+			"OdooCredentialScope",
+			"PWAPathAbsolute",
+			"TemporaryPath",
+		];
+		foreach( string key in blocked )
+		{
+			AutomationResult res = await registry.InvokeAsync( "settings.set", JsonSerializer.Serialize( new { key, value = "x" } ) );
+			Assert.False( res.Ok );
+			Assert.Equal( AutomationErrorCodes.Disabled, res.ErrorCode );
+		}
+		Assert.Empty( settings.Values );
+
+		AutomationResult ok = await registry.InvokeAsync( "settings.set", """{"key":"UiScale","value":1.25}""" );
+		Assert.True( ok.Ok, ok.ErrorMessage );
+		Assert.True( settings.Contains( "UiScale" ) );
 	}
 }

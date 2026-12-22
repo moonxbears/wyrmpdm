@@ -719,7 +719,7 @@ class TestServerFunctions(HackpdmCase):
         self._stage(self.alice, commit, "hp.entry", {"name": "ser.txt", "dir_id": self.folder.id})
         self._next_rpc()
 
-        with patch.object(type(commit), "run_commit_job", side_effect=_FakeSerializationError("could not serialize")):
+        with patch.object(type(commit), "_run_commit_job", side_effect=_FakeSerializationError("could not serialize")):
             with self.assertRaises(OperationalError):
                 self.env["hp.pdm.commit"].with_user(self.alice).start_commit([commit.id])
         self.assertFalse(commit.errored)

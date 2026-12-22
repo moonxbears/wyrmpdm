@@ -127,6 +127,21 @@ internal static class FileManagerActionPolicy
 	public static bool CanUploadPreview( IReadOnlyList<EntryRow> selected, int? selectedHistoryVersionId = null )
 		=> selected.Count == 1 && ( selected[ 0 ].LatestId is > 0 || selectedHistoryVersionId is > 0 );
 
+	public static string? ResolveHistoryOpenPath( string? downloadedFolder, string? versionName, string? allowedRoot )
+	{
+		if( string.IsNullOrWhiteSpace( downloadedFolder )
+			|| string.IsNullOrWhiteSpace( allowedRoot )
+			|| !LocalFileWriter.IsSingleSafeFileName( versionName ) )
+			return null;
+		if( !Path.IsPathFullyQualified( downloadedFolder )
+			|| !PwaPaths.IsInsideDirectory( downloadedFolder, allowedRoot, allowRoot: true ) )
+			return null;
+		string? resolved = PwaPaths.ResolveInsideRoot( downloadedFolder, versionName, allowRoot: false );
+		if( resolved is null || !PwaPaths.IsInsideDirectory( resolved, allowedRoot, allowRoot: false ) )
+			return null;
+		return resolved;
+	}
+
 	private static bool Any( IReadOnlyList<EntryRow> rows, Func<EntryRow, bool> predicate )
 	{
 		for( int i = 0; i < rows.Count; i++ )

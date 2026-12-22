@@ -246,7 +246,7 @@ internal static partial class UiAutomationCommands
 					.Any( "value", "Action value (text, number, boolean, index, item text or array)" )
 					.Integer( "settle_ms", "Wait this long after acting before describing the element again", @default: 150, minimum: 0, maximum: 10_000 );
 			},
-			UiAct,
+			UiAct | AutomationHints.Destructive,
 			async ( a, ctx, token ) =>
 			{
 				JsonElement value = a.TryGet( "value", out JsonElement v ) ? v : default;
@@ -289,8 +289,16 @@ internal static partial class UiAutomationCommands
 				.String( "save_path", "Also write the PNG to this absolute path" )
 				.Boolean( "include_data", "Return the PNG as base64", @default: true ),
 			UiRead,
-			async ( a, _, token ) =>
+			async ( a, ctx, token ) =>
 			{
+				string? validatedSavePath = null;
+				if( a.String( "save_path" ) is { Length: > 0 } rawPath )
+				{
+					AutomationPolicy policy = ctx.Registry.Policy;
+					if( policy.ReadOnly || !policy.AllowDestructive )
+						throw new AutomationException( AutomationErrorCodes.Disabled, "ui.screenshot with 'save_path' is disabled under read-only or no-destructive policy" );
+					validatedSavePath = ValidateScreenshotPath( rawPath );
+				}
 				(byte[] bgra, int w, int h) = await UiThread.RunAsync( async () =>
 				{
 					UIElement target = a.String( "element_id" ) is { Length: > 0 } eid
@@ -301,11 +309,15 @@ internal static partial class UiAutomationCommands
 				}, token );
 				byte[] png = await Task.Run( () => Core.Automation.PngEncoder.FromBgra( bgra, w, h ), token );
 				string? saved = null;
-				if( a.String( "save_path" ) is { Length: > 0 } path )
+				if( validatedSavePath is not null )
 				{
-					Directory.CreateDirectory( Path.GetDirectoryName( Path.GetFullPath( path ) )! );
-					await File.WriteAllBytesAsync( path, png, token );
-					saved = Path.GetFullPath( path );
+					string parent = Path.GetDirectoryName( validatedSavePath )!;
+					Directory.CreateDirectory( parent );
+					if( PwaPaths.IsReparsePointOrSymlink( parent ) || PwaPaths.IsReparsePointOrSymlink( validatedSavePath ) )
+						throw new AutomationException( AutomationErrorCodes.InvalidArguments, "'save_path' parent or target cannot be a symlink or reparse point" );
+					UnixFileMode? mode = OperatingSystem.IsWindows() ? null : UnixFileMode.UserRead | UnixFileMode.UserWrite;
+					await FileOps.WriteAtomicAsync( validatedSavePath, png, mode, token );
+					saved = validatedSavePath;
 				}
 				return new
 				{
@@ -354,7 +366,7 @@ internal static partial class UiAutomationCommands
 				+ "Without 'id' the most recently opened dialog is answered.",
 			s => s.Integer( "id", "Dialog id from dialogs.list (default: newest)" )
 				.String( "result", "Button to press", required: true, @enum: [ "OK", "Cancel", "Yes", "No", "Retry", "Abort", "Ignore", "TryAgain", "Continue" ] ),
-			UiAct,
+			UiAct | AutomationHints.Destructive,
 			( a, _, token ) => UiThread.RunAsync( () =>
 			{
 				IReadOnlyList<MessageBox.OpenDialog> open = MessageBox.OpenDialogs;
@@ -434,7 +446,7 @@ internal static partial class UiAutomationCommands
 			s => s.String( "vm", "View model key", required: true )
 				.String( "property", "Property name", required: true )
 				.Any( "value", "New value", required: true ),
-			UiChange,
+			UiChange | AutomationHints.Destructive,
 			( a, _, token ) => UiThread.RunAsync( () => ViewModelAutomation.SetProperty( ViewModelAutomation.Get( a.RequiredString( "vm" ) ), a.RequiredString( "property" ), a.Required( "value" ) ), token ) );
 
 		r.Register(
@@ -448,28 +460,144 @@ internal static partial class UiAutomationCommands
 				.Any( "parameter", "Command parameter, if it takes one" )
 				.Boolean( "wait", "Wait for an async command to finish", @default: true )
 				.String( "dialogs", DialogsArgDescription, @default: "auto_ok", @enum: [ "auto_ok", "auto_accept", "auto_decline", "show" ] ),
-			UiAct,
+			UiAct | AutomationHints.Destructive,
 			( a, ctx, token ) => RunInUiScopeAsync( a, ctx, token, () =>
 			{
+				LiveViewModel vm = ViewModelAutomation.Get( a.RequiredString( "vm" ) );
+				string command = a.RequiredString( "command" );
+				CheckViewModelCommandPolicy( ctx, vm.Instance.GetType().Name, command );
 				JsonElement parameter = a.TryGet( "parameter", out JsonElement p ) ? p : default;
-				return ViewModelAutomation.InvokeCommandAsync( ViewModelAutomation.Get( a.RequiredString( "vm" ) ), a.RequiredString( "command" ), parameter, a.Bool( "wait", true ) );
+				return ViewModelAutomation.InvokeCommandAsync( vm, command, parameter, a.Bool( "wait", true ) );
 			} ) );
 
 		r.Register(
 			"vm.call",
 			"Call a view-model method",
-			"Calls a public method of a live view model (see vm.describe 'methods'), e.g. HackFileManagerViewModel.SortEntriesAsync(fieldName, descending). "
+			"Calls an allowlisted public method of a live view model (see vm.describe 'methods'), e.g. HackFileManagerViewModel.SortEntriesAsync(fieldName, descending). "
 				+ "'args' is an array (positional) or an object (by parameter name). Row-typed arguments can be ids or names.",
 			s => s.String( "vm", "View model key", required: true )
 				.String( "method", "Method name", required: true )
 				.Any( "args", "Arguments: array or object" )
 				.String( "dialogs", DialogsArgDescription, @default: "auto_ok" ),
-			UiAct,
+			UiAct | AutomationHints.Destructive,
 			( a, ctx, token ) => RunInUiScopeAsync( a, ctx, token, () =>
 			{
 				JsonElement args = a.TryGet( "args", out JsonElement x ) ? x : default;
 				return ViewModelAutomation.CallMethodAsync( ViewModelAutomation.Get( a.RequiredString( "vm" ) ), a.RequiredString( "method" ), args );
 			} ) );
+	}
+
+	private static string ValidateScreenshotPath( string rawPath )
+	{
+		if( ShellLauncher.HasControlChars( rawPath ) || !Path.IsPathFullyQualified( rawPath ) || Path.EndsInDirectorySeparator( rawPath ) )
+			throw new AutomationException( AutomationErrorCodes.InvalidArguments, "'save_path' must be a fully qualified .png file path" );
+		if( !string.Equals( Path.GetExtension( rawPath ), ".png", StringComparison.OrdinalIgnoreCase ) )
+			throw new AutomationException( AutomationErrorCodes.InvalidArguments, "'save_path' must have a .png extension" );
+		string fullPath;
+		try { fullPath = Path.GetFullPath( rawPath ); }
+		catch( Exception ex ) when( ex is ArgumentException or NotSupportedException or PathTooLongException )
+		{
+			throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"'save_path' is invalid: {ex.Message}" );
+		}
+		string? parent = Path.GetDirectoryName( fullPath );
+		string? root = Path.GetPathRoot( fullPath );
+		if( string.IsNullOrEmpty( parent )
+			|| ( root is not null && string.Equals( Path.TrimEndingDirectorySeparator( fullPath ), Path.TrimEndingDirectorySeparator( root ), PwaPaths.PathComparison ) ) )
+		{
+			throw new AutomationException( AutomationErrorCodes.InvalidArguments, "'save_path' must be inside a non-root directory" );
+		}
+		string allowedRoot = AutomationOptions.ScreenshotDir;
+		if( !PwaPaths.IsInsideDirectory( rawPath, allowedRoot, allowRoot: false ) )
+			throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"'save_path' must be inside the allowed screenshot directory '{allowedRoot}' and must not traverse symlinks" );
+		if( PwaPaths.IsReparsePointOrSymlink( fullPath ) )
+			throw new AutomationException( AutomationErrorCodes.InvalidArguments, "'save_path' cannot be a symlink or reparse point" );
+		return fullPath;
+	}
+
+	private static readonly Dictionary<string, Dictionary<string, string[]>> ViewModelCommandPolicyMap = new( StringComparer.Ordinal )
+	{
+		[ nameof( Login.ProfileManagerViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ "Login" ] = [ "session.login" ],
+			[ "Logout" ] = [ "session.logout" ],
+			[ "LoadProfile" ] = [ "session.apply_profile" ],
+			[ "SaveProfileWithoutPassword" ] = [ "settings.set" ],
+			[ "CreateTemplate" ] = [ "settings.set" ],
+			[ "CheckStatus" ] = [],
+			[ "ClearStatus" ] = [],
+			[ "TestConnection" ] = [],
+			[ "OpenSettings" ] = [],
+		},
+		[ nameof( Search.SearchOdooViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ "Search" ] = [ "search.entries" ],
+			[ "Checkout" ] = [ "pdm.checkout" ],
+			[ "UndoCheckout" ] = [ "pdm.undo_checkout" ],
+			[ "CheckoutAndOpen" ] = [ "pdm.checkout", "files.open" ],
+			[ "Open" ] = [ "files.open" ],
+			[ "Locate" ] = [],
+			[ "AddProperty" ] = [],
+			[ "DeleteProperties" ] = [],
+			[ "ResetProperties" ] = [],
+			[ "Reset" ] = [],
+		},
+		[ nameof( Settings.OdooSettingsViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ "Submit" ] = [ "settings.set" ],
+		},
+		[ nameof( Settings.HackSettingsViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ "Submit" ] = [ "settings.set" ],
+			[ "BrowsePwa" ] = [ "settings.set" ],
+			[ "BrowseTemp" ] = [ "settings.set" ],
+		},
+		[ nameof( Settings.StatusSettingsViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ "Submit" ] = [ "settings.set" ],
+			[ "ClearSavedDownload" ] = [ "pdm.clear_resumable_download" ],
+			[ "ClearLogs" ] = [ "logs.clear" ],
+		},
+		[ nameof( Status.StatusDialogViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ "Cancel" ] = [ "operations.cancel" ],
+			[ "TogglePause" ] = [ "operations.toggle_pause" ],
+			[ "ResumeSavedDownload" ] = [ "pdm.resume_download" ],
+			[ "ClearSavedDownload" ] = [ "pdm.clear_resumable_download" ],
+			[ "OpenLogsFolder" ] = [ "files.open_folder" ],
+		},
+		[ nameof( Settings.AboutUpdatesViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ "CheckUpdates" ] = [],
+			[ "OpenReleaseNotes" ] = [ "files.open" ],
+			[ "OpenRepo" ] = [ "files.open" ],
+			[ "OpenLogs" ] = [ "files.open_folder" ],
+		},
+		[ nameof( Themes.ThemeEditorViewModel ) ] = new( StringComparer.OrdinalIgnoreCase )
+		{
+			[ "Save" ] = [ "settings.set" ],
+			[ "Revert" ] = [],
+			[ "ResetSelected" ] = [],
+			[ "ResetAll" ] = [],
+		},
+	};
+
+	private static void CheckViewModelCommandPolicy( AutomationContext ctx, string vmTypeName, string command )
+	{
+		string normalized = NormalizeCommandName( command );
+		if( vmTypeName == nameof( FileManager.HackFileManagerViewModel ) )
+		{
+			CheckFileManagerActionPolicy( ctx, normalized );
+			return;
+		}
+		if( vmTypeName == nameof( Login.ProfileManagerViewModel ) && string.Equals( normalized, "SaveProfile", StringComparison.OrdinalIgnoreCase ) )
+			throw new AutomationException( AutomationErrorCodes.Disabled, "ProfileManagerViewModel.SaveProfile exports plaintext passwords and is disabled via automation" );
+		if( vmTypeName == nameof( Settings.AboutUpdatesViewModel ) && string.Equals( normalized, "InstallUpdate", StringComparison.OrdinalIgnoreCase ) )
+			throw new AutomationException( AutomationErrorCodes.Disabled, "AboutUpdatesViewModel.InstallUpdate launches an installer and is disabled via automation" );
+		if( ViewModelCommandPolicyMap.TryGetValue( vmTypeName, out Dictionary<string, string[]>? map )
+			&& map.TryGetValue( normalized, out string[]? canonicalCommands ) )
+		{
+			CheckSemanticPolicy( ctx, canonicalCommands );
+		}
 	}
 
 	/// <summary>

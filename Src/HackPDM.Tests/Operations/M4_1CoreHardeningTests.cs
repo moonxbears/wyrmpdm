@@ -314,16 +314,20 @@ public sealed class M4_1CoreHardeningTests
 		EntryFileService entryFiles = new();
 		HpVersion? histOwned = await entryFiles.GetVersionAsync( 101 );
 		Assert.NotNull( histOwned );
-		await entryFiles.DownloadVersionAsync( histOwned!, toTemp: true );
+		Assert.True( ( await entryFiles.DownloadVersionAsync( histOwned!, toTemp: true ) ).Ok );
 		FileOps.TryDelete( ownedPath );
-		await entryFiles.ExecuteMoveAsync( histOwned!, entryFiles.PlanMove( histOwned!, toTemp: false ) );
+		var ownedPlan = entryFiles.PlanMove( histOwned!, toTemp: false );
+		Assert.True( ownedPlan.Ok );
+		Assert.True( ( await entryFiles.ExecuteMoveAsync( histOwned!, ownedPlan.Value! ) ).Ok );
 		Assert.False( new FileInfo( ownedPath ).IsReadOnly );
 
 		HpVersion? histUnowned = await entryFiles.GetVersionAsync( 102 );
 		Assert.NotNull( histUnowned );
-		await entryFiles.DownloadVersionAsync( histUnowned!, toTemp: true );
+		Assert.True( ( await entryFiles.DownloadVersionAsync( histUnowned!, toTemp: true ) ).Ok );
 		FileOps.TryDelete( unownedPath );
-		await entryFiles.ExecuteMoveAsync( histUnowned!, entryFiles.PlanMove( histUnowned!, toTemp: false ) );
+		var unownedPlan = entryFiles.PlanMove( histUnowned!, toTemp: false );
+		Assert.True( unownedPlan.Ok );
+		Assert.True( ( await entryFiles.ExecuteMoveAsync( histUnowned!, unownedPlan.Value! ) ).Ok );
 		Assert.True( new FileInfo( unownedPath ).IsReadOnly );
 	}
 

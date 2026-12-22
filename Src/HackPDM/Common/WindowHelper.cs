@@ -109,26 +109,42 @@ public static partial class WindowHelper
 
 		string resolvedKey = presetName ?? WindowPresetService.PresetKeyFor( page );
 		Window window = new();
-		ApplyAppIcon( window );
-		X11WindowInterop.KeepRenderChildInSync( window );
-		window.Content = new Frame();
-		WindowPreset preset = Preset( resolvedKey );
-		if( persistBounds )
-			TrackWindow( window, resolvedKey );
-		ApplyPreset( window, preset );
-		AppComposition.Theme.Attach( window );
+		Frame frame = new();
+		bool completed = false;
+		try
+		{
+			ApplyAppIcon( window );
+			X11WindowInterop.KeepRenderChildInSync( window );
+			window.Content = frame;
+			WindowPreset preset = Preset( resolvedKey );
+			if( persistBounds )
+				TrackWindow( window, resolvedKey );
+			ApplyPreset( window, preset );
+			AppComposition.Theme.Attach( window );
 
-		await UiDispatcher.YieldSliceAsync( ct );
-		if( window.Content is Frame frame )
+			await UiDispatcher.YieldSliceAsync( ct );
 			frame.Content = page;
-		PageWindows.AddOrUpdate( page, window );
-		Automation.AutomationWindows.Track( window );
+			PageWindows.AddOrUpdate( page, window );
+			Automation.AutomationWindows.Track( window );
 
-		await UiDispatcher.YieldSliceAsync( ct );
-		window.Activate();
-		await UiDispatcher.YieldSliceAsync( ct );
-		FinishActivation( window, preset );
-		return (page, window);
+			await UiDispatcher.YieldSliceAsync( ct );
+			ct.ThrowIfCancellationRequested();
+			window.Activate();
+			await UiDispatcher.YieldSliceAsync( ct );
+			FinishActivation( window, preset );
+			ct.ThrowIfCancellationRequested();
+			completed = true;
+			return (page, window);
+		}
+		finally
+		{
+			if( !completed )
+			{
+				try { frame.Content = null; } catch { }
+				UnregisterPageWindow( page );
+				try { window.Close(); } catch { }
+			}
+		}
 	}
 
 	public static Window CreateWindowForExistingPage( Page page, bool activated = true, string? presetName = null, bool persistBounds = true )

@@ -17,6 +17,18 @@ def _like_literal(value):
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+_SERVER_ONLY_COMMIT_FIELDS = frozenset((
+    "committed",
+    "committed_at",
+    "commit_finished_at",
+    "errored",
+    "message_exception",
+    "commit_summary",
+    "staged_ids",
+    "commit_id",
+))
+
+
 class hp_pdm_commit(models.Model):
     _name = 'hp.pdm.commit'
     _description = 'PDM commit batch'
@@ -26,26 +38,37 @@ class hp_pdm_commit(models.Model):
 
     committed_at = fields.Datetime(
         string="time commit was initiated",
+        readonly=True,
+        copy=False,
     )
     commit_finished_at = fields.Datetime(
         string="when the commit finished",
+        readonly=True,
+        copy=False,
     )
 
     committed = fields.Boolean(
         string="have these files been committed?",
         default=False,
         readonly=True,
+        copy=False,
     )
     errored = fields.Boolean(
         string="error when commiting files",
         default=False,
+        readonly=True,
+        copy=False,
     )
 
     message_exception = fields.Text(
         string="error message",
+        readonly=True,
+        copy=False,
     )
     commit_summary = fields.Text(
         string="commit summary",
+        readonly=True,
+        copy=False,
     )
 
     node_by = fields.Many2one(
@@ -57,10 +80,60 @@ class hp_pdm_commit(models.Model):
         comodel_name="hp.record.staged",
         inverse_name="committing_id",
         string="list of records staged",
+        readonly=True,
+        copy=False,
     )
+
+    def _validate_node_by(self, node_by):
+        if node_by in (False, None):
+            return
+        if not isinstance(node_by, int) or isinstance(node_by, bool) or node_by <= 0:
+            raise UserError(f"Invalid node ID {node_by!r}.")
+        if not self.env["hp.node"].browse(node_by).exists():
+            raise UserError(f"Node with ID {node_by} does not exist.")
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        is_admin = hp_guard.is_pdm_admin(self.env)
+        if not is_admin:
+            self._reject_default_context(_SERVER_ONLY_COMMIT_FIELDS)
+        default_node_by = self.env.context.get("default_node_by")
+        has_default_node_by = "default_node_by" in self.env.context
+        for vals in vals_list:
+            if not isinstance(vals, dict):
+                raise UserError("Commit payload must be a dictionary.")
+            if not is_admin:
+                forbidden = _SERVER_ONLY_COMMIT_FIELDS.intersection(vals)
+                if forbidden:
+                    raise AccessError(
+                        f"Non-administrators cannot set {', '.join(sorted(forbidden))} when creating a commit."
+                    )
+            if "node_by" in vals:
+                self._validate_node_by(vals["node_by"])
+            elif has_default_node_by:
+                self._validate_node_by(default_node_by)
+        records = super().create(vals_list)
+        if not is_admin:
+            for rec in records:
+                if (
+                    rec.committed
+                    or rec.errored
+                    or rec.committed_at
+                    or rec.commit_finished_at
+                    or rec.message_exception
+                    or rec.commit_summary
+                    or rec.staged_ids
+                    or rec.commit_id
+                ):
+                    raise AccessError(
+                        "Non-administrators cannot set server-managed fields when creating a commit."
+                    )
+        return records
 
     def write(self, vals):
         """Writes commit fields; only the commit's creator (or an administrator) may.
+
+        Non-administrators cannot modify server-managed commit fields or committed batches.
 
         Args:
             vals (dict): Field values to write.
@@ -69,9 +142,29 @@ class hp_pdm_commit(models.Model):
             bool: True.
 
         Raises:
-            AccessError: The commit belongs to another user.
+            AccessError: The commit belongs to another user, or server-managed fields were written.
+            UserError: The commit is already committed, or ``node_by`` is invalid.
         """
         self._check_commit_owner()
+        is_admin = hp_guard.is_pdm_admin(self.env)
+        if not is_admin:
+            forbidden = _SERVER_ONLY_COMMIT_FIELDS.intersection(vals)
+            if forbidden:
+                raise AccessError(
+                    f"Non-administrators cannot modify {', '.join(sorted(forbidden))} on a commit."
+                )
+            if self.ids:
+                self.flush_recordset(["committed"])
+                self.env.cr.execute(
+                    "SELECT id FROM hp_pdm_commit WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
+                    (sorted(set(self.ids)),),
+                )
+                self.invalidate_recordset(["committed"])
+            for record in self:
+                if record.committed:
+                    raise UserError(f"Commit {record.id} is already committed and cannot be modified.")
+        if "node_by" in vals:
+            self._validate_node_by(vals["node_by"])
         return super().write(vals)
 
     def _check_commit_owner(self):
@@ -116,20 +209,34 @@ class hp_pdm_commit(models.Model):
         if not record:
             raise UserError(f"Commit {rec_id} does not exist.")
         record._check_commit_owner()
+        self.flush_model([
+            "committed",
+            "errored",
+            "message_exception",
+            "commit_summary",
+            "committed_at",
+            "commit_finished_at",
+        ])
+        self.env["hp.record.staged"].flush_model(["committing_id"])
+        self.env.cr.execute(
+            "SELECT id FROM hp_pdm_commit WHERE id = %s FOR UPDATE",
+            (record.id,),
+        )
+        record.invalidate_recordset(["committed", "staged_ids"])
         if record.committed:
             raise UserError(f"Commit {rec_id} is already committed; it cannot be cleared.")
         records = record.staged_ids
 
         if records:
             record._rollback_records_staged(records.ids)
-            record.write({
-                "committed": False, 
-                "errored": False, 
-                "message_exception": False, 
-                "commit_summary": False,
-                "committed_at": False,
-                "commit_finished_at": False,
-            })
+        record.sudo().write({
+            "committed": False,
+            "errored": False,
+            "message_exception": False,
+            "commit_summary": False,
+            "committed_at": False,
+            "commit_finished_at": False,
+        })
         return True
 
 
@@ -168,6 +275,15 @@ class hp_pdm_commit(models.Model):
             raise UserError(f"start_commit expects commit id(s), got {commit_ids!r}")
         records = self.browse(commit_ids).exists()
         records._check_commit_owner()
+        if records:
+            self.flush_model(["committed", "errored", "committed_at", "commit_finished_at", "commit_summary"])
+            self.env["hp.record.staged"].flush_model(["committing_id"])
+            lock_ids = sorted(set(records.ids))
+            self.env.cr.execute(
+                "SELECT id FROM hp_pdm_commit WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
+                (lock_ids,),
+            )
+            records.invalidate_recordset(["committed", "errored", "staged_ids"])
 
         for record in records:
             if record.committed or not record.staged_ids:
@@ -177,10 +293,10 @@ class hp_pdm_commit(models.Model):
             try:
                 # Savepoint isolates this record and rolls back all its children if it fails
                 with self.env.cr.savepoint():
-                    record.write({
+                    record.sudo().write({
                         "committed_at": fields.Datetime.now(),
                     })
-                    record.with_context(_commit_spool_paths=spool_paths).run_commit_job()
+                    record.with_context(_commit_spool_paths=spool_paths)._run_commit_job()
                 dbname = self.env.cr.dbname
                 for upload_id, path in spool_paths:
                     self.env.cr.postcommit.add(
@@ -194,10 +310,10 @@ class hp_pdm_commit(models.Model):
                 if getattr(exc, "pgcode", None) in ("40001", "40P01", "55P03"):
                     raise
                 logging.exception("Commit failed for record %s (uid=%s)", record.id, self.env.uid)
-                record.handle_commit_failure(exc)
+                record._handle_commit_failure(exc)
             except Exception as exc:
                 logging.exception("Commit failed for record %s (uid=%s)", record.id, self.env.uid)
-                record.handle_commit_failure(exc)
+                record._handle_commit_failure(exc)
 
         return records.read([
             "name", 
@@ -211,11 +327,10 @@ class hp_pdm_commit(models.Model):
             "staged_ids",
         ])
 
-    def run_commit_job(self):
+    def _run_commit_job(self):
         """Creates this commit's staged records and marks it committed.
 
-        Called by :meth:`start_commit` inside a savepoint; call that instead, since it also checks
-        ownership and records failures.
+        Called by :meth:`start_commit` inside a savepoint.
 
         Args:
             None.
@@ -228,18 +343,20 @@ class hp_pdm_commit(models.Model):
             AccessError: The caller may not create one of the records.
         """
         self.ensure_one()
+        if self.committed:
+            return
 
         # ATOMIC BLOCK — all or nothing
         self._create_all_records_atomically()
 
         # Mark success
-        self.write({
+        self.sudo().write({
             "committed": True,
             "commit_finished_at": fields.Datetime.now(),
         })
 
 
-    def handle_commit_failure(self, exc):
+    def _handle_commit_failure(self, exc):
         """Marks this commit errored with the failure's message and removes its staged rows.
 
         Called by :meth:`start_commit` after a failed run.
@@ -253,7 +370,7 @@ class hp_pdm_commit(models.Model):
         Raises:
             AccessError: The commit belongs to another user.
         """
-        self.write({
+        self.sudo().write({
             "errored": True,
             "message_exception": str(exc),
             "committed": False,
@@ -433,7 +550,7 @@ class hp_pdm_commit(models.Model):
             )
         if not dep_path and not dep_windows_name:
             logging.warning("commit %s: relationship row %s has no dependency path", self.id, row.id)
-            row.write({"payload": {"complete": False, "skipped": True, "reason": "missing dependency path"}})
+            row.sudo().write({"payload": {"complete": False, "skipped": True, "reason": "missing dependency path"}})
             return
 
         parent_version = self.env["hp.version"].browse(parent_version_id)
@@ -479,7 +596,7 @@ class hp_pdm_commit(models.Model):
         if child_entry and child_entry.latest_version_id and child_entry.latest_version_id != parent_version:
             # links are fixed for users once committed; this version is the one this commit just created
             parent_version.sudo().write({"child_ids": [(4, child_entry.latest_version_id.id)]})
-            row.write({"payload": {"complete": True}})
+            row.sudo().write({"payload": {"complete": True}})
         else:
             reason = (
                 "self-reference skipped"
@@ -490,7 +607,7 @@ class hp_pdm_commit(models.Model):
                 "commit %s: unresolved relationship row %s (parent_version=%s, windows_complete_name=%r, path=%r): %s",
                 self.id, row.id, parent_version_id, dep_windows_name, dep_path, reason,
             )
-            row.write({"payload": {"complete": False, "skipped": True, "reason": reason}})
+            row.sudo().write({"payload": {"complete": False, "skipped": True, "reason": reason}})
 
     def _post_create_version(self, version_rec):
         """Checks the entry in after a new version: the checkout is kept on the version that was
@@ -521,7 +638,7 @@ class hp_pdm_commit(models.Model):
     def _create_records(self, staged, summary_model):
         for index, row in enumerate(staged, start=1):
             logging.info("record for commit %s. id: %s", row.target_model, self.id)
-            payload = row.payload or {}
+            payload = dict(row.payload) if isinstance(row.payload, dict) else {}
             target_model = row.target_model
 
             # Clean audit fields from payload if present
@@ -545,11 +662,13 @@ class hp_pdm_commit(models.Model):
                 # validated above (a version this commit created); users cannot create them directly
                 model = model.sudo()
             payload = self._own_fields_only(model, payload)
-            payload["commit_id"] = self.id
+            payload.pop("commit_id", None)
             rec = model.create(payload)
+            if "commit_id" in rec._fields:
+                rec.sudo().write({"commit_id": self.id})
             summary_model.setdefault(target_model, {}).setdefault(row.id, rec.id)
             logging.info("\nCreated record for model %s :: summary: %s\n", target_model, summary_model)
-            row.write({"target_id": rec.id, "payload": {"complete": True}})
+            row.sudo().write({"target_id": rec.id, "payload": {"complete": True}})
 
             # Dispatch post-creation actions
             if target_model == "hp.version":
@@ -578,5 +697,5 @@ class hp_pdm_commit(models.Model):
                 logging.info("No records to create for model %s in commit %s", model_name, self.id)
 
         # wipe payloads only if everything succeeded
-        self.write({"commit_summary": self._write_summary(summary_model)})
+        self.sudo().write({"commit_summary": self._write_summary(summary_model)})
         #staged.write({"payload": "{}"})  # Clear payloads after successful commit

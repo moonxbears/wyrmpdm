@@ -386,9 +386,10 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 		}
 
 		bool targetChanged;
+		bool hasPasswordAfterApply;
 		try
 		{
-			targetChanged = await Task.Run( () =>
+			(targetChanged, hasPasswordAfterApply) = await Task.Run( () =>
 			{
 				OdooDefaults defaults = OdooDefaults.Instance;
 				string? previousUrl = defaults.OdooUrl;
@@ -401,12 +402,14 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 				ProfileStore.Apply( profile );
 
 				bool pwaChanged = !string.Equals( previousPwa, HackDefaults.Instance.PwaPathAbsolute, PwaPaths.PathComparison );
-				return pwaChanged
+				bool changed = pwaChanged
 					|| !string.Equals( previousUrl, defaults.OdooUrl, StringComparison.OrdinalIgnoreCase )
 					|| !string.Equals( previousDb, defaults.OdooDb, StringComparison.Ordinal )
 					|| !string.Equals( previousUser, defaults.OdooUser, StringComparison.Ordinal )
 					|| !string.Equals( previousPass, defaults.OdooPass, StringComparison.Ordinal )
 					|| !string.Equals( previousTarget, defaults.OdooCredentialTarget, StringComparison.Ordinal );
+				bool hasPass = !string.IsNullOrEmpty( profile.Password ) || !string.IsNullOrEmpty( defaults.OdooPass );
+				return (changed, hasPass);
 			}, token );
 		}
 		catch( OperationCanceledException ) when( token.IsCancellationRequested )
@@ -426,7 +429,12 @@ public sealed partial class ProfileManagerViewModel : ObservableObject, IDisposa
 		string targetSummary = await Task.Run( FormatConnectionTarget, token );
 		LogSession( StatusMessage.INFO, ProfileStatusCategory.Configuration, $"Loaded profile '{fileName}' ({targetSummary}).", updateBanner: true );
 		if( string.IsNullOrEmpty( profile.Password ) )
-			LogSession( StatusMessage.WARNING, ProfileStatusCategory.Configuration, $"Profile '{fileName}' has no password; existing keyring or Configurations credentials will be used." );
+		{
+			string msg = hasPasswordAfterApply
+				? $"Profile '{fileName}' has no password; using credentials from its matching keyring target."
+				: $"Profile '{fileName}' has no password; enter a password in Configurations or supply one when logging in.";
+			LogSession( StatusMessage.WARNING, ProfileStatusCategory.Configuration, msg );
+		}
 		await RefreshConnectionSummaryAsync();
 	} );
 

@@ -66,19 +66,23 @@ public static class ProfileStore
 		lock( ApplyGate )
 		{
 			OdooDefaults odoo = OdooDefaults.Instance;
+			bool hasExplicitDedicatedTarget = !string.IsNullOrEmpty( profile.OdooCredentialTarget );
 			string? credTarget = profile.OdooCredentialTarget is null
 				? null
 				: string.IsNullOrEmpty( profile.OdooCredentialTarget )
 					? PdmConstants.DefaultOdooCredentials
 					: profile.OdooCredentialTarget;
 
-			List<KeyValuePair<string, object?>> batch = new( 6 );
-			odoo.Connection.ApplyBatch(
+			List<KeyValuePair<string, object?>> batch = new( 7 );
+			odoo.Connection.ApplyConnectionAndCredentials(
 				profile.OdooAddress,
 				profile.OdooPort,
 				profile.OdooDb,
 				profile.OdooUseHttps,
 				credTarget,
+				hasExplicitDedicatedTarget,
+				profile.Username,
+				profile.Password,
 				batch );
 
 			ISettingsProvider? odooSettings = odoo.Settings;
@@ -102,11 +106,6 @@ public static class ProfileStore
 			odoo.OdooUrl = null;
 			odoo.OdooId = 0;
 			odoo.Lookups = OdooLookupCache.Empty;
-
-			if( FirstNonEmpty( profile.Username, odoo.OdooUser ) is { } username )
-				odoo.OdooUser = username;
-			if( FirstNonEmpty( profile.Password, odoo.OdooPass ) is { } password )
-				odoo.OdooPass = password;
 		}
 	}
 
@@ -127,7 +126,4 @@ public static class ProfileStore
 		UnixFileMode? mode = string.IsNullOrEmpty( profile.Password ) ? null : UnixFileMode.UserRead | UnixFileMode.UserWrite;
 		await FileOps.WriteAtomicAsync( fullPath, payload, mode ).ConfigureAwait( false );
 	}
-
-	private static string? FirstNonEmpty( string? first, string? second )
-		=> !string.IsNullOrEmpty( first ) ? first : !string.IsNullOrEmpty( second ) ? second : null;
 }

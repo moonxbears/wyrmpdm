@@ -1,8 +1,12 @@
+using System.Collections.Concurrent;
 using System.IO.Pipes;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 using HackPDM.Core.Automation;
+using HackPDM.Core.Odoo;
+using HackPDM.Tests.Characterization;
 
 namespace HackPDM.Tests.Automation;
 
@@ -48,6 +52,11 @@ public class AutomationBridgeHardeningTests
 			string? line = await _reader.ReadLineAsync().WaitAsync( TimeSpan.FromMilliseconds( timeoutMs ) );
 			return (JsonObject)JsonNode.Parse( line ?? throw new EndOfStreamException() )!;
 		}
+
+		public Task<string?> ReadRawLineAsync( int timeoutMs = 10_000 )
+			=> _reader.ReadLineAsync().WaitAsync( TimeSpan.FromMilliseconds( timeoutMs ) );
+
+		public Stream Stream => pipe;
 
 		public async ValueTask DisposeAsync()
 		{
@@ -377,5 +386,469 @@ public class AutomationBridgeHardeningTests
 			try { Directory.Delete( discoveryDir, recursive: true ); }
 			catch { }
 		}
+	}
+
+	[Fact]
+	public async Task PostAuth_MultiByteUtf8LineExceedingByteCap_ReturnsMinus32600AndCloses()
+	{
+		var (registry, options) = CreateBridgeSetup();
+		string discoveryDir = Path.Combine( AppContext.BaseDirectory, $"disc-{Guid.NewGuid():N}" );
+		try
+		{
+			await using AutomationBridgeServer server = new( registry, options, discoveryDir );
+			server.Start();
+
+			await using RawPipeClient client = await ConnectAsync( options.PipeName );
+			JsonObject init = await client.RequestAsync( "initialize", new JsonObject { [ "token" ] = options.Token, [ "clientName" ] = "utf8-cap" } );
+			Assert.NotNull( init[ "result" ] );
+
+			// 5.6M CJK chars: char count (~5.6M) is well below 16 MiB, UTF-8 byte count (16.8M+) exceeds 16 MiB.
+			byte[] prefix = Encoding.UTF8.GetBytes( "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{\"x\":\"" );
+			byte[] suffix = Encoding.UTF8.GetBytes( "\"}}\n" );
+			byte[] cjkChar = Encoding.UTF8.GetBytes( "\u4E2D" ); // 3 bytes in UTF-8
+			Assert.Equal( 3, cjkChar.Length );
+			byte[] chunk = new byte[ 3 * 16_384 ]; // 49,152 bytes per chunk
+			for( int i = 0; i < chunk.Length; i += 3 )
+			{
+				chunk[ i ] = cjkChar[ 0 ];
+				chunk[ i + 1 ] = cjkChar[ 1 ];
+				chunk[ i + 2 ] = cjkChar[ 2 ];
+			}
+			const int targetChars = 5_600_000;
+			Assert.True( targetChars < AutomationBridgeServer.MaxLineBytes );
+			Assert.True( targetChars * 3 > AutomationBridgeServer.MaxLineBytes );
+
+			Task writeTask = Task.Run( async () =>
+			{
+				try
+				{
+					await client.Stream.WriteAsync( prefix );
+					int writtenChars = 0;
+					while( writtenChars < targetChars )
+					{
+						int batchChars = Math.Min( 16_384, targetChars - writtenChars );
+						await client.Stream.WriteAsync( chunk.AsMemory( 0, batchChars * 3 ) );
+						writtenChars += batchChars;
+					}
+					await client.Stream.WriteAsync( suffix );
+					await client.Stream.FlushAsync();
+				}
+				catch( IOException ) { }
+			} );
+
+			JsonObject reply = await client.ReadAsync( 20_000 );
+			Assert.Equal( -32600, reply[ "error" ]![ "code" ]!.GetValue<int>() );
+			await AssertClosedAsync( client, 5_000 );
+			await writeTask.WaitAsync( TimeSpan.FromSeconds( 5 ) );
+		}
+		finally
+		{
+			try { Directory.Delete( discoveryDir, recursive: true ); }
+			catch { }
+		}
+	}
+
+	private static async Task AssertClosedAsync( RawPipeClient client, int timeoutMs )
+	{
+		try
+		{
+			// On Linux AF_UNIX pipes, closing with unread client bytes raises ECONNRESET after queued data is drained.
+			Assert.Null( await client.ReadRawLineAsync( timeoutMs ) );
+		}
+		catch( IOException ) { }
+	}
+
+	[Fact]
+	public async Task PreAuth_UnterminatedLineExceedingPreAuthCap_ReturnsMinus32600AndCloses()
+	{
+		var (registry, options) = CreateBridgeSetup();
+		string discoveryDir = Path.Combine( AppContext.BaseDirectory, $"disc-{Guid.NewGuid():N}" );
+		try
+		{
+			await using AutomationBridgeServer server = new( registry, options, discoveryDir );
+			server.Start();
+
+			await using RawPipeClient client = await ConnectAsync( options.PipeName );
+			byte[] oversize = new byte[ AutomationBridgeServer.MaxPreAuthLineBytes + 1024 ];
+			Array.Fill( oversize, (byte)'a' );
+
+			Task writeTask = Task.Run( async () =>
+			{
+				try
+				{
+					await client.Stream.WriteAsync( oversize );
+					await client.Stream.FlushAsync();
+				}
+				catch( IOException ) { }
+			} );
+
+			JsonObject reply = await client.ReadAsync( 5_000 );
+			Assert.Equal( -32600, reply[ "error" ]![ "code" ]!.GetValue<int>() );
+			await AssertClosedAsync( client, 5_000 );
+			await writeTask.WaitAsync( TimeSpan.FromSeconds( 5 ) );
+		}
+		finally
+		{
+			try { Directory.Delete( discoveryDir, recursive: true ); }
+			catch { }
+		}
+	}
+
+	[Fact]
+	public async Task PostAuth_SplitMultiByteUtf8AcrossChunkedWrites_DecodesCleanly()
+	{
+		var (registry, options) = CreateBridgeSetup();
+		registry.Register( "test.echo", "Echo", "Echoes text", null, AutomationHints.ReadOnly,
+			( a, _ ) => new { text = a.RequiredString( "text" ) } );
+		string discoveryDir = Path.Combine( AppContext.BaseDirectory, $"disc-{Guid.NewGuid():N}" );
+		try
+		{
+			await using AutomationBridgeServer server = new( registry, options, discoveryDir );
+			server.Start();
+
+			await using RawPipeClient client = await ConnectAsync( options.PipeName );
+			await client.RequestAsync( "initialize", new JsonObject { [ "token" ] = options.Token, [ "clientName" ] = "split-utf8" } );
+
+			const string sample = "h\u00E9llo \u4E16\u754C \U0001F680";
+			JsonObject req = new()
+			{
+				[ "jsonrpc" ] = "2.0",
+				[ "id" ] = 42,
+				[ "method" ] = "commands.invoke",
+				[ "params" ] = new JsonObject
+				{
+					[ "name" ] = "test.echo",
+					[ "arguments" ] = new JsonObject { [ "text" ] = sample },
+				},
+			};
+			byte[] raw = Encoding.UTF8.GetBytes( req.ToJsonString( new System.Text.Json.JsonSerializerOptions
+			{
+				Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+			} ) + "\n" );
+
+			// Send 1 byte at a time so 2-, 3-, and 4-byte UTF-8 sequences split across pipe reads.
+			for( int i = 0; i < raw.Length; i++ )
+			{
+				await client.Stream.WriteAsync( raw.AsMemory( i, 1 ) );
+				if( i % 2 == 0 )
+					await client.Stream.FlushAsync();
+			}
+			await client.Stream.FlushAsync();
+
+			JsonObject reply = await client.ReadAsync( 10_000 );
+			Assert.Equal( 42, reply[ "id" ]!.GetValue<int>() );
+			Assert.True( reply[ "result" ]![ "ok" ]!.GetValue<bool>() );
+			Assert.Equal( sample, reply[ "result" ]![ "value" ]![ "text" ]!.GetValue<string>() );
+		}
+		finally
+		{
+			try { Directory.Delete( discoveryDir, recursive: true ); }
+			catch { }
+		}
+	}
+
+	[Fact]
+	public async Task PostAuth_ConcurrencyFlood_ReturnsMinus32003_AndCancelAndUnsubscribeSucceedImmediately()
+	{
+		TaskCompletionSource release = new( TaskCreationOptions.RunContinuationsAsynchronously );
+		ConcurrentQueue<int> enteredIds = new();
+		int enteredCount = 0;
+		TaskCompletionSource allSlotsFull = new( TaskCreationOptions.RunContinuationsAsynchronously );
+
+		var (registry, options) = CreateBridgeSetup();
+		registry.Register( "test.hold", "Hold", "Holds until released or cancelled", null, AutomationHints.ReadOnly,
+			async ( a, _, token ) =>
+			{
+				enteredIds.Enqueue( a.RequiredInt( "slot" ) );
+				if( Interlocked.Increment( ref enteredCount ) == AutomationBridgeServer.MaxConcurrentRequestsPerConnection )
+					allSlotsFull.TrySetResult();
+				await release.Task.WaitAsync( token );
+				return new { released = true };
+			} );
+
+		string discoveryDir = Path.Combine( AppContext.BaseDirectory, $"disc-{Guid.NewGuid():N}" );
+		try
+		{
+			await using AutomationBridgeServer server = new( registry, options, discoveryDir );
+			server.Start();
+
+			await using RawPipeClient client = await ConnectAsync( options.PipeName );
+			await client.RequestAsync( "initialize", new JsonObject { [ "token" ] = options.Token, [ "clientName" ] = "flood" } );
+			JsonObject sub = await client.RequestAsync( "events.subscribe", new JsonObject { [ "kindPrefix" ] = "test." } );
+			Assert.True( sub[ "result" ]![ "subscribed" ]!.GetValue<bool>() );
+
+			for( int i = 1; i <= 20; i++ )
+			{
+				await client.SendAsync( new JsonObject
+				{
+					[ "jsonrpc" ] = "2.0",
+					[ "id" ] = i,
+					[ "method" ] = "commands.invoke",
+					[ "params" ] = new JsonObject
+					{
+						[ "name" ] = "test.hold",
+						[ "arguments" ] = new JsonObject { [ "slot" ] = i },
+					},
+				} );
+			}
+
+			await allSlotsFull.Task.WaitAsync( TimeSpan.FromSeconds( 5 ) );
+
+			// Expect 4 immediate -32003 rejections while 16 slots remain occupied.
+			Dictionary<int, JsonObject> replies = [];
+			while( replies.Count < 4 )
+			{
+				JsonObject msg = await client.ReadAsync( 5_000 );
+				int msgId = msg[ "id" ]!.GetValue<int>();
+				replies[ msgId ] = msg;
+			}
+			Assert.Equal( 4, replies.Values.Count( m => m[ "error" ]?[ "code" ]?.GetValue<int>() == -32003 ) );
+
+			// events.unsubscribe must still run on its bounded 1-slot path while all 16 invoke slots are occupied.
+			await client.SendAsync( new JsonObject { [ "jsonrpc" ] = "2.0", [ "id" ] = 998, [ "method" ] = "events.unsubscribe" } );
+			JsonObject unsubReply = await client.ReadAsync( 5_000 );
+			Assert.Equal( 998, unsubReply[ "id" ]!.GetValue<int>() );
+			Assert.False( unsubReply[ "result" ]![ "subscribed" ]!.GetValue<bool>() );
+
+			// $/cancelRequest must run inline without waiting for invoke slots.
+			Assert.True( enteredIds.TryPeek( out int activeId ) );
+			await client.SendAsync( new JsonObject
+			{
+				[ "jsonrpc" ] = "2.0",
+				[ "id" ] = 999,
+				[ "method" ] = "$/cancelRequest",
+				[ "params" ] = new JsonObject { [ "id" ] = activeId },
+			} );
+
+			JsonObject? cancelAck = null;
+			JsonObject? cancelledInvoke = null;
+			while( cancelAck is null || cancelledInvoke is null )
+			{
+				JsonObject msg = await client.ReadAsync( 5_000 );
+				int msgId = msg[ "id" ]!.GetValue<int>();
+				if( msgId == 999 )
+					cancelAck = msg;
+				else if( msgId == activeId )
+					cancelledInvoke = msg;
+				else
+					replies[ msgId ] = msg;
+			}
+			Assert.True( cancelAck[ "result" ]![ "cancelled" ]!.GetValue<bool>() );
+			Assert.Equal( AutomationErrorCodes.Cancelled, cancelledInvoke[ "result" ]![ "error" ]![ "code" ]!.GetValue<string>() );
+
+			release.TrySetResult();
+			while( replies.Count < 19 )
+			{
+				JsonObject msg = await client.ReadAsync( 5_000 );
+				replies[ msg[ "id" ]!.GetValue<int>() ] = msg;
+			}
+			Assert.Equal( 15, replies.Values.Count( m => m[ "result" ]?[ "ok" ]?.GetValue<bool>() == true ) );
+		}
+		finally
+		{
+			release.TrySetResult();
+			try { Directory.Delete( discoveryDir, recursive: true ); }
+			catch { }
+		}
+	}
+
+	[Fact]
+	public async Task StartAndDisposeAsync_ConcurrentRace_NeverThrowsFromDisposeOrAcceptLoop()
+	{
+		for( int i = 0; i < 20; i++ )
+		{
+			var (registry, options) = CreateBridgeSetup();
+			string discoveryDir = Path.Combine( AppContext.BaseDirectory, $"disc-{Guid.NewGuid():N}" );
+			try
+			{
+				AutomationBridgeServer server = new( registry, options, discoveryDir );
+				Task startTask = Task.Run( () =>
+				{
+					try { server.Start(); }
+					catch( ObjectDisposedException ) { }
+				} );
+				Task disposeTask = server.DisposeAsync().AsTask();
+				await Task.WhenAll( startTask, disposeTask ).WaitAsync( TimeSpan.FromSeconds( 5 ) );
+				Assert.False( File.Exists( server.DiscoveryFile ) );
+			}
+			finally
+			{
+				try { Directory.Delete( discoveryDir, recursive: true ); }
+				catch { }
+			}
+		}
+	}
+
+	private sealed class SensitiveSample
+	{
+		public int SensitiveGetterCalls;
+		public int BenignGetterCalls;
+
+		[AutomationSensitive]
+		public string CustomValue { get { SensitiveGetterCalls++; return "should-never-read"; } }
+
+		[JsonIgnore( Condition = JsonIgnoreCondition.Always )]
+		public string IgnoredSecret { get { SensitiveGetterCalls++; return "should-never-read"; } }
+
+		public string OdooPass { get { SensitiveGetterCalls++; return "odoo-pw"; } }
+		public string password { get { SensitiveGetterCalls++; return "pw"; } }
+		public string Pass { get { SensitiveGetterCalls++; return "p"; } }
+		public string ApiKey { get { SensitiveGetterCalls++; return "key"; } }
+		public string AccessToken { get { SensitiveGetterCalls++; return "tok"; } }
+		public string Secret { get { SensitiveGetterCalls++; return "sec"; } }
+		public string ClientSecret { get { SensitiveGetterCalls++; return "csec"; } }
+		public string AuthToken { get { SensitiveGetterCalls++; return "atok"; } }
+		public string DisplayName { get { BenignGetterCalls++; return "visible"; } }
+	}
+
+	[Fact]
+	public void AutomationJson_IsSensitive_RedactsAndNeverInvokesGetter()
+	{
+		Type t = typeof( SensitiveSample );
+		foreach( string name in new[] { "CustomValue", "IgnoredSecret", "OdooPass", "password", "Pass", "ApiKey", "AccessToken", "Secret", "ClientSecret", "AuthToken" } )
+			Assert.True( AutomationJson.IsSensitive( t.GetProperty( name )! ), name );
+		Assert.False( AutomationJson.IsSensitive( t.GetProperty( "DisplayName" )! ) );
+
+		SensitiveSample sample = new();
+		JsonObject obj = AutomationJson.ToNode( sample )!.AsObject();
+		Assert.Equal( 0, sample.SensitiveGetterCalls );
+		Assert.Equal( 1, sample.BenignGetterCalls );
+		Assert.Equal( "visible", obj[ "DisplayName" ]!.GetValue<string>() );
+		Assert.False( obj.ContainsKey( "IgnoredSecret" ) );
+		foreach( string name in new[] { "CustomValue", "OdooPass", "password", "Pass", "ApiKey", "AccessToken", "Secret", "ClientSecret", "AuthToken" } )
+			Assert.Equal( AutomationJson.RedactedValue, obj[ name ]!.GetValue<string>() );
+	}
+}
+
+[Collection( SharedStateCollection.Name )]
+public class AutomationPdmHardeningTests
+{
+	private sealed class StubWorkflowService : IPdmWorkflowService
+	{
+		public event Action? ResumableDownloadChanged { add { } remove { } }
+		public bool HasActiveCommit => false;
+		public Task<IReadOnlyList<int>> GetDirectoryEntryIdsAsync( int directoryId, bool withSubdirectories, bool withDeleted = false ) => Task.FromResult<IReadOnlyList<int>>( [] );
+		public Task<IReadOnlyList<int>> GetDirectoryEntryIdsAsync( int directoryId, bool withSubdirectories, bool withDeleted, CancellationToken token ) => Task.FromResult<IReadOnlyList<int>>( [] );
+		public Task GetLatestAsync( IReadOnlyList<int> entryIds ) => Task.CompletedTask;
+		public Task GetLatestAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => Task.CompletedTask;
+		public Task CheckoutAsync( IReadOnlyList<int> entryIds ) => Task.CompletedTask;
+		public Task CheckoutAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => Task.CompletedTask;
+		public Task CheckoutAsync( IReadOnlyList<int> entryIds, bool includeDependencies, CancellationToken token = default ) => Task.CompletedTask;
+		public Task CheckoutLatestAsync( IReadOnlyList<int> entryIds ) => Task.CompletedTask;
+		public Task CheckoutLatestAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => Task.CompletedTask;
+		public Task CheckoutLatestAsync( IReadOnlyList<int> entryIds, bool includeDependencies, CancellationToken token = default ) => Task.CompletedTask;
+		public Task UnCheckoutAsync( IReadOnlyList<int> entryIds ) => Task.CompletedTask;
+		public Task UnCheckoutAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => Task.CompletedTask;
+		public Task UnCheckoutAsync( IReadOnlyList<int> entryIds, bool includeDependencies, bool revertLocalChanges = false, CancellationToken token = default ) => Task.CompletedTask;
+		public Task<CheckoutPlan> PlanCheckoutAsync( IReadOnlyList<int> entryIds, bool checkout, bool includeDependencies = false, CancellationToken token = default ) => Task.FromResult( new CheckoutPlan( entryIds, [], [] ) );
+		public Task CommitAsync( IEnumerable<HackFile> hackFiles ) => Task.CompletedTask;
+		public Task CommitAsync( IEnumerable<HackFile> hackFiles, CancellationToken token ) => Task.CompletedTask;
+		public Task<HashSet<HackFile>> CollectCommitFilesAsync( IEnumerable<EntryRow> entries, CancellationToken token = default ) => Task.FromResult<HashSet<HackFile>>( [] );
+		public Task<List<HackFile>> CollectFolderCommitFilesAsync( string folderPath, CancellationToken token = default ) => Task.FromResult<List<HackFile>>( [] );
+		public Task LogicalDeleteAsync( IReadOnlyList<int> entryIds ) => Task.CompletedTask;
+		public Task LogicalDeleteAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => Task.CompletedTask;
+		public Task RestoreDeletedInDirectoryAsync( int directoryId, bool withSubdirectories = false ) => Task.CompletedTask;
+		public Task RestoreDeletedInDirectoryAsync( int directoryId, bool withSubdirectories, CancellationToken token ) => Task.CompletedTask;
+		public Task<bool> IsCurrentUserPdmAdminAsync() => Task.FromResult( false );
+		public Task<bool> IsCurrentUserPdmAdminAsync( CancellationToken token ) => Task.FromResult( false );
+		public Task<bool> PermanentDeleteAsync( IReadOnlyList<int> entryIds ) => Task.FromResult( false );
+		public Task<bool> PermanentDeleteAsync( IReadOnlyList<int> entryIds, CancellationToken token ) => Task.FromResult( false );
+		public Task<VersionDownloadPlan?> PlanVersionDownloadAsync( int versionId ) => Task.FromResult<VersionDownloadPlan?>( null );
+		public Task<VersionDownloadPlan?> PlanVersionDownloadAsync( int versionId, CancellationToken token ) => Task.FromResult<VersionDownloadPlan?>( null );
+		public Task<IReadOnlyList<int>> DownloadVersionsAsync( IReadOnlyList<int> versionIds ) => Task.FromResult<IReadOnlyList<int>>( [] );
+		public Task<IReadOnlyList<int>> DownloadVersionsAsync( IReadOnlyList<int> versionIds, CancellationToken token ) => Task.FromResult<IReadOnlyList<int>>( [] );
+		public DownloadResumeState? GetResumableDownload() => null;
+		public Task<bool> ResumeDownloadAsync() => Task.FromResult( false );
+		public Task<bool> ResumeDownloadAsync( CancellationToken token ) => Task.FromResult( false );
+		public void ClearResumableDownload() { }
+		public bool PrepareForShutdown() => true;
+		public Task WaitActiveCommitCleanupAsync( TimeSpan timeout ) => Task.CompletedTask;
+	}
+
+	private sealed class StubEntryFileService : IEntryFileService
+	{
+		public string? ResolveLocalDirectory( string? nodePath ) => nodePath ?? "";
+		public Task<IReadOnlyList<string>> OpenEntriesAsync( IEnumerable<EntryRow> entries, EntryOpenMode mode, CancellationToken token = default ) => Task.FromResult<IReadOnlyList<string>>( [] );
+		public IReadOnlyList<string> OpenContainingFolders( IEnumerable<EntryRow> entries ) => [];
+		public bool OpenFolder( string path ) => true;
+		public bool OpenFile( string path ) => true;
+		public Task<Result<bool>> OpenLatestRemoteAsync( int entryId, CancellationToken token = default ) => Task.FromResult( Result<bool>.Success( true ) );
+		public List<FileInfo> FindLocalFiles( string directory, IEnumerable<EntryRow> entries ) => [];
+		public void DeleteFiles( IEnumerable<FileInfo> files ) { }
+		public int? CountFiles( string directory ) => 0;
+		public void DeleteDirectory( string directory ) { }
+		public Task<HpVersion?> GetVersionAsync( int versionId ) => Task.FromResult<HpVersion?>( null );
+		public bool HasConflictingLocalCopy( HpVersion version ) => false;
+		public Task<Result<string>> DownloadVersionAsync( HpVersion version, bool toTemp, CancellationToken token = default ) => Task.FromResult( Result<string>.Success( "" ) );
+		public Result<VersionMovePlan> PlanMove( HpVersion version, bool toTemp ) => throw new NotImplementedException();
+		public Task<Result<bool>> ExecuteMoveAsync( HpVersion version, VersionMovePlan plan, CancellationToken token = default ) => Task.FromResult( Result<bool>.Success( true ) );
+	}
+
+	private sealed class StubEntryListService : IEntryListService
+	{
+		public Task<EntryListResult> LoadAsync( int? directoryId, string? treePath, bool includeDeleted, bool filterUnknownTypes, CancellationToken token )
+			=> Task.FromResult( new EntryListResult( [], 0, 0, 0 ) );
+		public Task<EntryRow?> RefreshRowAsync( EntryRow? existing, string localPath, bool filterUnknownTypes, CancellationToken token = default )
+			=> Task.FromResult<EntryRow?>( new EntryRow { Name = Path.GetFileName( localPath ), FullName = localPath } );
+	}
+
+	private static AutomationRegistry CreateRegistry( AutomationPolicy? policy = null )
+	{
+		AutomationRegistry registry = new() { Policy = policy ?? AutomationPolicy.Default, IsLoggedIn = static () => true };
+		CoreAutomationCommands.Register( registry, new CoreAutomationServices
+		{
+			Workflow = static () => new StubWorkflowService(),
+			EntryFiles = new StubEntryFileService(),
+			EntryList = new StubEntryListService(),
+		} );
+		return registry;
+	}
+
+	[Fact]
+	public async Task PdmCommit_AndPreview_RefuseSymlinkedDotDotEscape()
+	{
+		using PwaScope pwa = new( create: true );
+		string outsideDir = Path.Combine( Path.GetTempPath(), $"hackpdm-outside-{Guid.NewGuid():N}" );
+		Directory.CreateDirectory( outsideDir );
+		try
+		{
+			string insideFile = Path.Combine( pwa.Absolute, "inside.sldprt" );
+			await File.WriteAllTextAsync( insideFile, "ok" );
+			string linkPath = Path.Combine( pwa.Absolute, "link" );
+			Directory.CreateSymbolicLink( linkPath, outsideDir );
+
+			// Lexically collapses to <vault>/inside.sldprt, but crosses a symlink segment first.
+			string sneaky = Path.Combine( linkPath, "..", "inside.sldprt" );
+			AutomationRegistry registry = CreateRegistry();
+
+			string argsJson = System.Text.Json.JsonSerializer.Serialize( new { paths = new[] { sneaky } } );
+			AutomationResult commitRes = await registry.InvokeAsync( "pdm.commit", argsJson );
+			Assert.False( commitRes.Ok );
+			Assert.Equal( AutomationErrorCodes.InvalidArguments, commitRes.ErrorCode );
+
+			AutomationResult previewRes = await registry.InvokeAsync( "pdm.commit_preview", argsJson );
+			Assert.False( previewRes.Ok );
+			Assert.Equal( AutomationErrorCodes.InvalidArguments, previewRes.ErrorCode );
+		}
+		finally
+		{
+			try { Directory.Delete( outsideDir, recursive: true ); }
+			catch { }
+		}
+	}
+
+	[Theory]
+	[InlineData( "pdm.commit", """{"paths":["/tmp/x"]}""" )]
+	[InlineData( "pdm.undo_checkout", """{"entry_ids":[1]}""" )]
+	[InlineData( "pdm.clear_resumable_download", "{}" )]
+	public async Task PdmCommands_MarkedDestructive_AndBlockedByNoDestructivePolicy( string command, string argsJson )
+	{
+		AutomationRegistry registry = CreateRegistry( new AutomationPolicy { AllowDestructive = false } );
+		Assert.True( registry.TryGet( command, out IAutomationCommand cmd ) );
+		Assert.True( cmd.Info.IsDestructive );
+
+		AutomationResult result = await registry.InvokeAsync( command, argsJson );
+		Assert.False( result.Ok );
+		Assert.Equal( AutomationErrorCodes.Disabled, result.ErrorCode );
 	}
 }

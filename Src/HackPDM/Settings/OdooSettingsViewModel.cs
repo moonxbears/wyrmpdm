@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -6,6 +7,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
 using HackPDM.Common;
+using HackPDM.Core.Automation;
 using HackPDM.Core.Configuration;
 using HackPDM.Core.Credentials;
 using HackPDM.Core.Odoo;
@@ -37,7 +39,7 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 	[ObservableProperty] public partial string OdooPort { get; set; }
 	[ObservableProperty] public partial string OdooDb { get; set; }
 	[ObservableProperty] public partial string OdooUser { get; set; }
-	[ObservableProperty] public partial string OdooPass { get; set; }
+	[ObservableProperty, AutomationSensitive] public partial string OdooPass { get; set; }
 	[ObservableProperty] public partial bool OdooUseHttps { get; set; }
 
 	partial void OnOdooUserChanged( string value )
@@ -134,10 +136,6 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 			bool useHttps = endpoint.EffectiveUseHttps;
 			string url = endpoint.BuiltUrl;
 
-			OdooAddress = address;
-			OdooPort = trimmedPort;
-			OdooUseHttps = useHttps;
-
 			if( OdooSettingsLogic.RequiresPlainHttpConfirmation( url, useHttps ) )
 			{
 				if( !await _dialogs.ConfirmAsync( "Without HTTPS your password is sent unencrypted. Save anyway?", "Unencrypted connection", MessageBoxIcon.Warning ) )
@@ -147,6 +145,10 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 				}
 				_session?.LogWarning( ProfileStatusCategory.Connection, $"Plain HTTP enabled for {url}; Odoo password will be transmitted unencrypted." );
 			}
+
+			OdooAddress = address;
+			OdooPort = trimmedPort;
+			OdooUseHttps = useHttps;
 
 			if( ( !_userDirty || !_passDirty ) && _credentialsLoadTask is { IsCompleted: false } loadTask )
 			{
@@ -161,7 +163,7 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 			bool passDirty = _passDirty;
 			bool loadSucceeded = _credentialsLoadSucceeded;
 
-			var (changed, savedUser, credAction, credSaved, credError) = await Task.Run( () =>
+			var (changed, savedUser, credAction, credSaved, credError, clearedCredsForTargetChange, clearUserInUi) = await Task.Run( () =>
 			{
 				OdooDefaults defaults = OdooDefaults.Instance;
 				bool canReadOrUpdateCreds = loadSucceeded || userDirty || passDirty;
@@ -179,17 +181,37 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 					}
 				}
 
-				CredentialSavePlan credPlan = OdooSettingsLogic.ResolveCredentials(
-					uiUser,
-					uiPass,
-					userDirty,
-					passDirty,
-					loadSucceeded,
-					existingUser,
-					existingPass );
+				bool endpointOrDbChanged = !string.Equals( defaults.OdooUrl, url, StringComparison.OrdinalIgnoreCase )
+					|| !string.Equals( defaults.OdooDb?.Trim() ?? string.Empty, db, StringComparison.Ordinal );
+				bool userChangedWithoutPass = !endpointOrDbChanged
+					&& loadSucceeded
+					&& userDirty
+					&& !passDirty
+					&& uiUser.Trim().Length > 0
+					&& !string.Equals( existingUser ?? string.Empty, uiUser.Trim(), StringComparison.Ordinal );
+				bool suppressPasswordCarryover = !passDirty
+					&& ( ( endpointOrDbChanged && ( loadSucceeded || !userDirty ) ) || userChangedWithoutPass );
+
+				CredentialSavePlan credPlan;
+				if( suppressPasswordCarryover )
+				{
+					string nextUser = userDirty ? uiUser.Trim() : string.Empty;
+					credPlan = new CredentialSavePlan( nextUser, string.Empty, CredentialPersistenceAction.None );
+				}
+				else
+				{
+					credPlan = OdooSettingsLogic.ResolveCredentials(
+						uiUser,
+						uiPass,
+						userDirty,
+						passDirty,
+						loadSucceeded,
+						existingUser,
+						existingPass );
+				}
 
 				if( credPlan.ErrorMessage is not null )
-					return (false, string.Empty, CredentialPersistenceAction.None, (bool?)null, credPlan.ErrorMessage);
+					return (false, string.Empty, CredentialPersistenceAction.None, (bool?)null, credPlan.ErrorMessage, false, false);
 
 				bool isChanged = OdooSettingsLogic.HasConnectionChanged(
 					defaults.OdooUrl,
@@ -208,14 +230,30 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 					defaults.Lookups = OdooLookupCache.Empty;
 				}
 
-				defaults.OdooUseHttps = useHttps;
-				defaults.OdooAddress = address;
-				defaults.OdooPort = trimmedPort;
-				defaults.OdooDb = db;
+				string? applyUser = suppressPasswordCarryover
+					? ( userDirty && credPlan.EffectiveUser.Length > 0 ? credPlan.EffectiveUser : null )
+					: ( canReadOrUpdateCreds && ( loadSucceeded || userDirty ) ? credPlan.EffectiveUser : null );
+				string? applyPass = suppressPasswordCarryover
+					? null
+					: ( canReadOrUpdateCreds && ( loadSucceeded || passDirty ) ? credPlan.EffectivePass : null );
+
+				List<KeyValuePair<string, object?>> persistBatch = new( 5 );
+				defaults.Connection.ApplyConnectionAndCredentials(
+					address,
+					trimmedPort,
+					db,
+					useHttps,
+					credentialTarget: null,
+					hasExplicitDedicatedTarget: false,
+					username: applyUser,
+					password: applyPass,
+					persistBatch: persistBatch );
+				if( persistBatch.Count > 0 )
+					defaults.Settings?.SetMany( persistBatch );
 				defaults.OdooUrl = url;
 
 				bool? persisted = null;
-				if( canReadOrUpdateCreds )
+				if( canReadOrUpdateCreds && !suppressPasswordCarryover )
 				{
 					if( loadSucceeded || userDirty )
 						defaults.OdooUser = credPlan.EffectiveUser;
@@ -232,7 +270,8 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 					}
 				}
 
-				return (isChanged, credPlan.EffectiveUser, credPlan.Action, persisted, (string?)null);
+				bool clearUserField = suppressPasswordCarryover && endpointOrDbChanged && !userDirty;
+				return (isChanged, credPlan.EffectiveUser, credPlan.Action, persisted, (string?)null, suppressPasswordCarryover, clearUserField);
 			} );
 
 			if( credError is not null )
@@ -240,6 +279,22 @@ public sealed partial class OdooSettingsViewModel : ObservableObject
 				_session?.LogError( ProfileStatusCategory.Configuration, $"Odoo credentials error: {credError}" );
 				await _dialogs.ShowMessageAsync( credError, "Incomplete Credentials", MessageBoxButtons.OK, MessageBoxIcon.Warning );
 				return;
+			}
+
+			if( clearedCredsForTargetChange )
+			{
+				_loadingCredentials = true;
+				try
+				{
+					OdooPass = string.Empty;
+					if( clearUserInUi )
+						OdooUser = string.Empty;
+				}
+				finally
+				{
+					_loadingCredentials = false;
+				}
+				_session?.LogWarning( ProfileStatusCategory.Configuration, "Server, database, or user changed without a new password; stored credentials were not copied to the new target. Enter credentials and save again." );
 			}
 
 			if( credSaved == true && credAction is CredentialPersistenceAction.Save or CredentialPersistenceAction.Delete )

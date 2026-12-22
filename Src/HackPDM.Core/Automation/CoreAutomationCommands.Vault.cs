@@ -156,37 +156,60 @@ public static partial class CoreAutomationCommands
 		r.Register(
 			"entries.preview",
 			"Preview image",
-			"The preview image stored for a version (or extracted from a local file), base64-encoded, or null when there is none.",
-			s => s.Integer( "version_id", "hp.version id" ).String( "local_path", "Instead: an absolute local file path" ),
+			"The preview image stored for a version (or extracted from a local file inside the vault or temporary directory), base64-encoded, or null when there is none.",
+			s => s.Integer( "version_id", "hp.version id" ).String( "local_path", "Instead: an absolute local file path inside the vault or temporary directory" ),
 			Read | AutomationHints.OpenWorld,
-			async ( a, _, token ) =>
+			async ( a, ctx, token ) =>
 			{
-				byte[]? bytes = a.String( "local_path" ) is { Length: > 0 } local
-					? await services.EntryDetails.GetLocalPreviewImageAsync( local, token ).ConfigureAwait( false )
-					: await services.EntryDetails.GetPreviewImageAsync( a.Int( "version_id" ) ?? throw AutomationArgs.Missing( "version_id" ), token ).ConfigureAwait( false );
+				token.ThrowIfCancellationRequested();
+				byte[]? bytes;
+				if( a.String( "local_path" ) is { Length: > 0 } local )
+				{
+					if( !SafeOpenPolicy.IsInsideVaultOrTemp( local, allowRoot: false, out string? safeLocal, out string? err ) )
+						throw new AutomationException( AutomationErrorCodes.InvalidArguments, err! );
+					bytes = await services.EntryDetails.GetLocalPreviewImageAsync( safeLocal, token ).ConfigureAwait( false );
+				}
+				else
+				{
+					if( !ctx.Registry.IsLoggedIn() )
+						throw new AutomationException( AutomationErrorCodes.NotLoggedIn, "not signed in to Odoo; call session.login first (or session.status to see why)" );
+					int versionId = a.Int( "version_id" ) ?? throw AutomationArgs.Missing( "version_id" );
+					bytes = await services.EntryDetails.GetPreviewImageAsync( versionId, token ).ConfigureAwait( false );
+				}
 				return bytes is null ? null : new { mimeType = SniffImageType( bytes ), size = bytes.Length, base64 = Convert.ToBase64String( bytes ) };
 			} );
 
 		r.Register(
 			"entries.upload_preview",
 			"Upload preview image",
-			"Replaces the preview image of a version with the given PNG/JPEG/BMP/GIF/WebP (base64 or a local file path).",
-			s => s.Integer( "version_id", "hp.version id", required: true ).String( "base64", "Image bytes, base64" ).String( "file", "Or: absolute path of an image file" ),
+			"Replaces the preview image of a version with the given PNG/JPEG/BMP/GIF/WebP (base64 or a local file path inside the vault or temporary directory).",
+			s => s.Integer( "version_id", "hp.version id", required: true ).String( "base64", "Image bytes, base64" ).String( "file", "Or: absolute path of an image file inside the vault or temporary directory" ),
 			OdooWrite | AutomationHints.Destructive,
 			async ( a, _, token ) =>
 			{
+				token.ThrowIfCancellationRequested();
 				byte[] bytes;
 				if( a.String( "file" ) is { Length: > 0 } file )
 				{
-					if( !File.Exists( file ) )
+					if( !SafeOpenPolicy.IsInsideVaultOrTemp( file, allowRoot: false, out string? safeFile, out string? err ) )
+						throw new AutomationException( AutomationErrorCodes.InvalidArguments, err! );
+					string ext = Path.GetExtension( safeFile! );
+					if( !PreviewImageValidator.SupportedExtensions.Contains( ext, StringComparer.OrdinalIgnoreCase ) )
+						throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"unsupported preview image extension '{ext}'; supported: {string.Join( ", ", PreviewImageValidator.SupportedExtensions )}" );
+					if( !File.Exists( safeFile ) )
 						throw new AutomationException( AutomationErrorCodes.NotFound, $"'{file}' does not exist" );
-					bytes = await File.ReadAllBytesAsync( file, token ).ConfigureAwait( false );
+					bytes = await ReadPreviewFileCappedAsync( safeFile, token ).ConfigureAwait( false );
 				}
 				else
 				{
 					string b64 = a.RequiredString( "base64" );
+					const int MaxBase64Length = 6 * 1024 * 1024;
+					if( b64.Length > MaxBase64Length )
+						throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"argument 'base64' exceeds maximum length ({MaxBase64Length} characters)" );
 					try { bytes = Convert.FromBase64String( b64 ); }
 					catch( FormatException ) { throw AutomationArgs.Invalid( "base64", "valid base64-encoded image bytes" ); }
+					if( bytes.Length > PreviewImageValidator.MaxBytes )
+						throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"preview image exceeds {PreviewImageValidator.MaxBytes / ( 1024 * 1024 )} MiB limit" );
 				}
 				Result<bool> ok = await services.EntryDetails.UploadPreviewImageAsync( a.RequiredInt( "version_id" ), bytes, token ).ConfigureAwait( false );
 				return new { uploaded = Unwrap( ok ) };
@@ -209,44 +232,67 @@ public static partial class CoreAutomationCommands
 		r.Register(
 			"files.open",
 			"Open a file",
-			"Opens a local file with the desktop's default application (e.g. SolidWorks for .sldprt), or the latest remote version of an entry.",
-			s => s.String( "path", "Absolute local file path" ).Integer( "entry_id", "Instead: hp.entry id to open the latest remote version of" ),
-			AutomationHints.OpenWorld,
-			async ( a, _, token ) =>
+			"Opens a local file inside the vault or temporary directory with the desktop's default application (e.g. SolidWorks for .sldprt), or the latest remote version of an entry.",
+			s => s.String( "path", "Absolute local file path inside the vault or temporary directory" ).Integer( "entry_id", "Instead: hp.entry id to open the latest remote version of" ),
+			AutomationHints.OpenWorld | AutomationHints.Destructive,
+			async ( a, ctx, token ) =>
 			{
 				token.ThrowIfCancellationRequested();
 				if( a.Int( "entry_id" ) is int entryId )
 				{
-					await services.EntryFiles.OpenLatestRemoteAsync( entryId, token ).ConfigureAwait( false );
-					return new { opened = true };
+					if( !ctx.Registry.IsLoggedIn() )
+						throw new AutomationException( AutomationErrorCodes.NotLoggedIn, "not signed in to Odoo; call session.login first (or session.status to see why)" );
+					Result<bool> res = await services.EntryFiles.OpenLatestRemoteAsync( entryId, token ).ConfigureAwait( false );
+					return new { opened = res.Ok && res.Value, error = res.Error };
 				}
 				string path = a.RequiredString( "path" );
 				token.ThrowIfCancellationRequested();
-				return new { opened = services.EntryFiles.OpenFile( path ) };
+				if( !SafeOpenPolicy.CanOpenFile( path, out string safePath, out string openError ) )
+					throw new AutomationException( AutomationErrorCodes.InvalidArguments, openError );
+				return new { opened = services.EntryFiles.OpenFile( safePath ) };
 			} );
 
 		r.Register(
 			"files.open_folder",
 			"Open a folder",
-			"Opens a local folder in the desktop's file manager.",
-			s => s.String( "path", "Absolute local folder path", required: true ),
-			AutomationHints.OpenWorld,
-			( a, _ ) => new { opened = services.EntryFiles.OpenFolder( a.RequiredString( "path" ) ) } );
+			"Opens a local folder inside the vault or temporary directory in the desktop's file manager.",
+			s => s.String( "path", "Absolute local folder path inside the vault or temporary directory", required: true ),
+			AutomationHints.OpenWorld | AutomationHints.Destructive,
+			( a, _, token ) =>
+			{
+				token.ThrowIfCancellationRequested();
+				string path = a.RequiredString( "path" );
+				if( !SafeOpenPolicy.CanOpenFolder( path, out string safePath, out string openError ) )
+					throw new AutomationException( AutomationErrorCodes.InvalidArguments, openError );
+				return Task.FromResult<object?>( new { opened = services.EntryFiles.OpenFolder( safePath ) } );
+			} );
 
 		r.Register(
 			"files.list_local",
 			"List local folder",
-			"Files and subfolders physically present in a local folder (no server call).",
-			s => s.String( "path", "Absolute local folder path (default: vault root)" ).Integer( "limit", "Maximum items", @default: 1000 ),
+			"Files and subfolders physically present in a local folder inside the vault or temporary directory (no server call).",
+			s => s.String( "path", "Absolute local folder path inside the vault or temporary directory (default: vault root)" )
+				.Integer( "limit", "Maximum items", @default: 1000, minimum: 1, maximum: 10_000 ),
 			Read,
 			( a, _ ) =>
 			{
 				string path = a.String( "path" ) is { Length: > 0 } p ? p : PwaPaths.Vault;
-				DirectoryInfo dir = new( path );
+				if( !SafeOpenPolicy.IsInsideVaultOrTemp( path, allowRoot: true, out string? safePath, out string? err ) )
+					throw new AutomationException( AutomationErrorCodes.InvalidArguments, err! );
+				DirectoryInfo dir = new( safePath! );
 				if( !dir.Exists )
 					throw new AutomationException( AutomationErrorCodes.NotFound, $"'{path}' does not exist" );
-				return dir.EnumerateFileSystemInfos()
-					.Take( a.Int( "limit", 1000 ) )
+				int limit = Math.Clamp( a.Int( "limit", 1000 ), 1, 10_000 );
+				EnumerationOptions options = new()
+				{
+					RecurseSubdirectories = false,
+					IgnoreInaccessible = true,
+					ReturnSpecialDirectories = false,
+					AttributesToSkip = FileAttributes.ReparsePoint,
+				};
+				return dir.EnumerateFileSystemInfos( "*", options )
+					.Where( i => !PwaPaths.IsReparsePointOrSymlink( i.FullName ) )
+					.Take( limit )
 					.Select( i => new
 					{
 						name = i.Name,
@@ -258,6 +304,38 @@ public static partial class CoreAutomationCommands
 					} )
 					.ToList();
 			} );
+	}
+
+	private static async Task<byte[]> ReadPreviewFileCappedAsync( string safeFile, CancellationToken token )
+	{
+		if( PwaPaths.IsReparsePointOrSymlink( safeFile ) )
+			throw new AutomationException( AutomationErrorCodes.InvalidArguments, "Refused reading symlinked preview image." );
+		await using FileStream fs = new( safeFile, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true );
+		if( PwaPaths.IsReparsePointOrSymlink( safeFile ) )
+			throw new AutomationException( AutomationErrorCodes.InvalidArguments, "Refused reading symlinked preview image." );
+		if( fs.Length > PreviewImageValidator.MaxBytes )
+			throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"preview image exceeds {PreviewImageValidator.MaxBytes / ( 1024 * 1024 )} MiB limit" );
+
+		int maxRead = PreviewImageValidator.MaxBytes + 1;
+		using MemoryStream ms = new( fs.Length > 0 ? (int)fs.Length : 4096 );
+		byte[] buffer = new byte[ 16 * 1024 ];
+		int total = 0;
+		while( true )
+		{
+			int toRead = Math.Min( buffer.Length, maxRead - total );
+			if( toRead <= 0 )
+				break;
+			int read = await fs.ReadAsync( buffer.AsMemory( 0, toRead ), token ).ConfigureAwait( false );
+			if( read == 0 )
+				break;
+			total += read;
+			if( total > PreviewImageValidator.MaxBytes )
+				throw new AutomationException( AutomationErrorCodes.InvalidArguments, $"preview image exceeds {PreviewImageValidator.MaxBytes / ( 1024 * 1024 )} MiB limit" );
+			ms.Write( buffer, 0, read );
+		}
+		if( total == 0 )
+			throw new AutomationException( AutomationErrorCodes.InvalidArguments, "preview image file is empty" );
+		return ms.ToArray();
 	}
 
 	private static EntryRow EntryFor( AutomationArgs a )
@@ -481,13 +559,16 @@ public static partial class CoreAutomationCommands
 			r.Register(
 				"settings.set",
 				"Write a setting",
-				"Writes one key to the app settings store. Some settings only take effect after a restart or re-login.",
+				"Writes one key to the app settings store. Protected automation, connection, and directory keys cannot be changed. Some settings only take effect after a restart or re-login.",
 				s => s.String( "key", "Setting key", required: true ).Any( "value", "New value (any JSON)", required: true ),
-				AutomationHints.Idempotent,
+				AutomationHints.Idempotent | AutomationHints.Destructive,
 				( a, _ ) =>
 				{
-					settings.Set( a.RequiredString( "key" ), a.Required( "value" ) );
-					return new { key = a.RequiredString( "key" ), written = true };
+					string key = a.RequiredString( "key" );
+					if( IsProtectedSettingKey( key.Trim() ) )
+						throw new AutomationException( AutomationErrorCodes.Disabled, $"setting '{key}' cannot be modified via automation" );
+					settings.Set( key, a.Required( "value" ) );
+					return new { key, written = true };
 				} );
 		}
 
@@ -527,4 +608,20 @@ public static partial class CoreAutomationCommands
 				return new { file = latest.FullName, lines };
 			} );
 	}
+
+	private static readonly HashSet<string> ProtectedSettingKeys = new( StringComparer.OrdinalIgnoreCase )
+	{
+		"OdooAddress",
+		"OdooPort",
+		"OdooDb",
+		"OdooUseHttps",
+		"OdooCredentialTarget",
+		"OdooCredentialScope",
+		"PWAPathAbsolute",
+		"TemporaryPath",
+	};
+
+	internal static bool IsProtectedSettingKey( string key )
+		=> key.StartsWith( "Automation", StringComparison.OrdinalIgnoreCase )
+			|| ProtectedSettingKeys.Contains( key );
 }

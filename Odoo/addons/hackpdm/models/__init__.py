@@ -1,5 +1,6 @@
 from . import hp_guard
 from . import res_users
+from . import ir_attachment
 from . import hp_common_model
 from . import hp_category
 from . import hp_entry

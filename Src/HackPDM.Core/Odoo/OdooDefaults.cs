@@ -11,61 +11,192 @@ namespace HackPDM.Core.Odoo;
 /// <summary>Connection settings backed by local JSON settings and the OS credential store.</summary>
 public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 {
+	private readonly Lock _credGate = new();
 	private ISettingsProvider? _settings = settings;
 	private string? _user;
 	private string? _pass;
+	private bool _suppressUserFallback;
+	private bool _suppressPassFallback;
 	private string? _address;
 	private string? _port;
 	private string? _db;
 	private bool? _useHttps;
 	private string? _url;
 	private string? _credentialTarget;
+	private string? _credentialScope;
+
+	internal const string CredentialScopeSettingKey = nameof( OdooCredentialScope );
+
+	internal readonly record struct CredentialChangeOutcome( bool CredentialsCleared, bool TargetSwitchedToDedicated );
 
 	public ISettingsProvider? Settings
 	{
 		get => _settings;
 		set
 		{
-			if( ReferenceEquals( _settings, value ) )
-				return;
-			_settings = value;
-			_user = null;
-			_pass = null;
-			_address = null;
-			_port = null;
-			_db = null;
-			_useHttps = null;
-			_url = null;
-			_credentialTarget = null;
+			lock( _credGate )
+			{
+				if( ReferenceEquals( _settings, value ) )
+					return;
+				_settings = value;
+				_user = null;
+				_pass = null;
+				_suppressUserFallback = false;
+				_suppressPassFallback = false;
+				_address = null;
+				_port = null;
+				_db = null;
+				_useHttps = null;
+				_url = null;
+				_credentialTarget = null;
+				_credentialScope = null;
+			}
 		}
+	}
+
+	internal string? OdooCredentialScope
+	{
+		get
+		{
+			lock( _credGate )
+			{
+				if( _credentialScope is not null )
+					return _credentialScope;
+			}
+			string? loaded = _settings?.Get<string>( CredentialScopeSettingKey );
+			lock( _credGate )
+				return _credentialScope ??= loaded;
+		}
+		set
+		{
+			lock( _credGate )
+				_credentialScope = value;
+			_settings?.Set( CredentialScopeSettingKey, value );
+		}
+	}
+
+	internal static string BuildCredentialScopeFromUrl( string? url, string? db )
+	{
+		string normalizedUrl = ( url ?? "" ).Trim().TrimEnd( '/' ).ToLowerInvariant();
+		string normalizedDb = ( db ?? "" ).Trim();
+		return $"{normalizedUrl}|{normalizedDb}";
+	}
+
+	private static bool ScopesMatch( string recorded, string current )
+	{
+		int recSep = recorded.LastIndexOf( '|' );
+		int curSep = current.LastIndexOf( '|' );
+		if( recSep < 0 || curSep < 0 )
+			return string.Equals( recorded.Trim(), current, StringComparison.Ordinal );
+		string recUrl = recorded[ ..recSep ].Trim().TrimEnd( '/' );
+		string recDb = recorded[ ( recSep + 1 ).. ].Trim();
+		string curUrl = current[ ..curSep ].Trim().TrimEnd( '/' );
+		string curDb = current[ ( curSep + 1 ).. ].Trim();
+		return string.Equals( recUrl, curUrl, StringComparison.OrdinalIgnoreCase )
+			&& string.Equals( recDb, curDb, StringComparison.Ordinal );
+	}
+
+	private string EffectiveCredentialTarget()
+	{
+		string? target = OdooCredentialTarget;
+		return string.IsNullOrEmpty( target ) ? PdmConstants.DefaultOdooCredentials : target;
+	}
+
+	private string CurrentCredentialScope()
+		=> BuildCredentialScopeFromUrl( OdooUrl, OdooDb );
+
+	private bool IsCredentialScopeMismatch()
+	{
+		string? recorded = OdooCredentialScope;
+		if( string.IsNullOrWhiteSpace( recorded ) )
+			return false;
+		return !ScopesMatch( recorded, CurrentCredentialScope() );
 	}
 
 	public string? OdooUser
 	{
 		get
 		{
-			if( !string.IsNullOrEmpty( _user ) )
-				return _user;
-			var cm = CrossPlatformCredentialManager.ReadCredential( OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials );
-			return _user = cm?.UserName;
+			string? cached;
+			bool suppress;
+			lock( _credGate )
+			{
+				cached = _user;
+				suppress = _suppressUserFallback;
+			}
+			if( !string.IsNullOrEmpty( cached ) )
+				return cached;
+			if( suppress || IsCredentialScopeMismatch() )
+				return "";
+			var cm = CrossPlatformCredentialManager.ReadCredential( EffectiveCredentialTarget() );
+			lock( _credGate )
+			{
+				if( !string.IsNullOrEmpty( _user ) )
+					return _user;
+				if( _suppressUserFallback )
+					return "";
+				return _user = cm?.UserName;
+			}
 		}
-		set => _user = value;
+		set
+		{
+			lock( _credGate )
+			{
+				_user = value;
+				if( !string.IsNullOrEmpty( value ) )
+					_suppressUserFallback = false;
+			}
+		}
 	}
 
 	public string? OdooPass
 	{
 		get
 		{
-			if( _pass is not null )
-				return _pass;
-			var cm = CrossPlatformCredentialManager.ReadCredential( OdooCredentialTarget ?? PdmConstants.DefaultOdooCredentials );
-			return _pass = cm?.Password;
+			string? cached;
+			bool suppress;
+			lock( _credGate )
+			{
+				cached = _pass;
+				suppress = _suppressPassFallback;
+			}
+			if( cached is not null )
+				return cached;
+			if( suppress || IsCredentialScopeMismatch() )
+				return "";
+			var cm = CrossPlatformCredentialManager.ReadCredential( EffectiveCredentialTarget() );
+			lock( _credGate )
+			{
+				if( _pass is not null )
+					return _pass;
+				if( _suppressPassFallback )
+					return "";
+				return _pass = cm?.Password;
+			}
 		}
-		set => _pass = value;
+		set
+		{
+			lock( _credGate )
+			{
+				_pass = value;
+				if( !string.IsNullOrEmpty( value ) )
+					_suppressPassFallback = false;
+			}
+		}
 	}
 
 	public bool SaveCredentials()
-		=> SaveCredentials( OdooUser, OdooPass, OdooCredentialTarget );
+	{
+		string? user = OdooUser;
+		string? pass = OdooPass;
+		string target = EffectiveCredentialTarget();
+		if( !SaveCredentials( user, pass, target ) )
+			return false;
+		string scope = CurrentCredentialScope();
+		if( scope != "|" )
+			OdooCredentialScope = scope;
+		return true;
+	}
 
 	public static bool SaveCredentials( string? username, string? password, string? credentialName = null )
 	{
@@ -129,60 +260,198 @@ public sealed class OdooConnectionSettings( ISettingsProvider? settings )
 
 	public string? OdooCredentialTarget
 	{
-		get => _credentialTarget ??= _settings?.Get( nameof( OdooCredentialTarget ), PdmConstants.DefaultOdooCredentials );
+		get
+		{
+			lock( _credGate )
+			{
+				if( _credentialTarget is not null )
+					return _credentialTarget;
+			}
+			string? loaded = _settings?.Get( nameof( OdooCredentialTarget ), PdmConstants.DefaultOdooCredentials );
+			lock( _credGate )
+				return _credentialTarget ??= loaded;
+		}
 		set
 		{
-			if( !string.Equals( _credentialTarget, value, StringComparison.Ordinal ) )
+			bool needLoadPrev;
+			lock( _credGate )
+				needLoadPrev = _credentialTarget is null;
+			string? prevLoaded = needLoadPrev
+				? _settings?.Get( nameof( OdooCredentialTarget ), PdmConstants.DefaultOdooCredentials )
+				: null;
+
+			bool clearScope = false;
+			lock( _credGate )
 			{
-				_user = null;
-				_pass = null;
+				string? rawPrev = _credentialTarget ?? prevLoaded;
+				string effectivePrev = string.IsNullOrEmpty( rawPrev ) ? PdmConstants.DefaultOdooCredentials : rawPrev;
+				string effectiveNext = string.IsNullOrEmpty( value ) ? PdmConstants.DefaultOdooCredentials : value;
+				bool changed = !string.Equals( effectivePrev, effectiveNext, StringComparison.Ordinal );
+				bool switchedToDistinctNonEmpty = !string.IsNullOrEmpty( value )
+					&& !string.Equals( effectivePrev, value, StringComparison.Ordinal );
+
+				if( switchedToDistinctNonEmpty )
+				{
+					_user = null;
+					_pass = null;
+					_suppressUserFallback = false;
+					_suppressPassFallback = false;
+					_credentialScope = "";
+					clearScope = true;
+				}
+				else if( changed )
+				{
+					_user = "";
+					_pass = "";
+					_suppressUserFallback = true;
+					_suppressPassFallback = true;
+				}
+				_credentialTarget = value;
 			}
-			_credentialTarget = value;
 			_settings?.Set( nameof( OdooCredentialTarget ), value );
+			if( clearScope )
+				_settings?.Set( CredentialScopeSettingKey, "" );
 		}
 	}
 
-	internal void ApplyBatch(
+	internal CredentialChangeOutcome ApplyConnectionAndCredentials(
 		string? address,
 		string? port,
 		string? db,
 		bool? useHttps,
 		string? credentialTarget,
-		List<KeyValuePair<string, object?>> batch )
+		bool hasExplicitDedicatedTarget,
+		string? username,
+		string? password,
+		List<KeyValuePair<string, object?>>? persistBatch )
 	{
-		if( address is not null )
+		string? curAddr = OdooAddress;
+		string? curPort = OdooPort;
+		string? curDb = OdooDb;
+		bool curHttps = OdooUseHttps;
+		string prevUrl = OdooUrl ?? "";
+		string prevDb = curDb?.Trim() ?? "";
+		string prevTarget = EffectiveCredentialTarget();
+
+		string? nextAddr = address is not null ? address : curAddr;
+		string? nextPort = port is not null ? port : curPort;
+		string? nextDbVal = db is not null ? db : curDb;
+		bool nextHttps = useHttps ?? curHttps;
+		bool urlInputsChanged = address is not null || port is not null || useHttps is not null;
+		string nextUrl = urlInputsChanged ? OdooEndpoint.BuildUrl( nextAddr, nextPort, nextHttps ) : prevUrl;
+		string nextDb = nextDbVal?.Trim() ?? "";
+
+		bool endpointOrDbChanged = !string.Equals( prevUrl, nextUrl, StringComparison.OrdinalIgnoreCase )
+			|| !string.Equals( prevDb, nextDb, StringComparison.Ordinal );
+		bool dedicatedTargetChanged = hasExplicitDedicatedTarget
+			&& !string.IsNullOrEmpty( credentialTarget )
+			&& !string.Equals( prevTarget, credentialTarget, StringComparison.Ordinal );
+		string? effectiveNextTarget = credentialTarget is null
+			? null
+			: string.IsNullOrEmpty( credentialTarget )
+				? PdmConstants.DefaultOdooCredentials
+				: credentialTarget;
+		bool targetChangedToNonDedicated = !dedicatedTargetChanged
+			&& effectiveNextTarget is not null
+			&& !string.Equals( prevTarget, effectiveNextTarget, StringComparison.Ordinal );
+
+		bool hasUser = !string.IsNullOrEmpty( username );
+		bool hasPass = !string.IsNullOrEmpty( password );
+		string? prevUser = hasUser && !dedicatedTargetChanged && !endpointOrDbChanged && !targetChangedToNonDedicated
+			? OdooUser
+			: null;
+		bool userChanged = hasUser && !string.Equals( prevUser, username, StringComparison.Ordinal );
+
+		bool credentialsCleared = false;
+		lock( _credGate )
 		{
-			_address = address;
-			_url = null;
-			batch.Add( new( nameof( OdooAddress ), address ) );
-		}
-		if( port is not null )
-		{
-			_port = port;
-			_url = null;
-			batch.Add( new( nameof( OdooPort ), port ) );
-		}
-		if( db is not null )
-		{
-			_db = db;
-			batch.Add( new( nameof( OdooDb ), db ) );
-		}
-		if( useHttps is bool https )
-		{
-			_useHttps = https;
-			_url = null;
-			batch.Add( new( nameof( OdooUseHttps ), https ) );
-		}
-		if( credentialTarget is not null )
-		{
-			if( !string.Equals( _credentialTarget, credentialTarget, StringComparison.Ordinal ) )
+			if( address is not null )
 			{
-				_user = null;
-				_pass = null;
+				_address = address;
+				_url = null;
+				persistBatch?.Add( new( nameof( OdooAddress ), address ) );
 			}
-			_credentialTarget = credentialTarget;
-			batch.Add( new( nameof( OdooCredentialTarget ), credentialTarget ) );
+			if( port is not null )
+			{
+				_port = port;
+				_url = null;
+				persistBatch?.Add( new( nameof( OdooPort ), port ) );
+			}
+			if( db is not null )
+			{
+				_db = db;
+				persistBatch?.Add( new( nameof( OdooDb ), db ) );
+			}
+			if( useHttps is bool https )
+			{
+				_useHttps = https;
+				_url = null;
+				persistBatch?.Add( new( nameof( OdooUseHttps ), https ) );
+			}
+			if( credentialTarget is not null )
+			{
+				_credentialTarget = credentialTarget;
+				persistBatch?.Add( new( nameof( OdooCredentialTarget ), credentialTarget ) );
+			}
+
+			if( dedicatedTargetChanged )
+			{
+				_suppressUserFallback = false;
+				_suppressPassFallback = false;
+				_user = hasUser ? username : null;
+				_pass = hasPass ? password : null;
+				_credentialScope = "";
+				persistBatch?.Add( new( CredentialScopeSettingKey, "" ) );
+				credentialsCleared = true;
+			}
+			else if( endpointOrDbChanged || targetChangedToNonDedicated )
+			{
+				if( hasUser )
+				{
+					_user = username;
+					_suppressUserFallback = false;
+				}
+				else
+				{
+					_user = "";
+					_suppressUserFallback = true;
+					credentialsCleared = true;
+				}
+
+				if( hasPass )
+				{
+					_pass = password;
+					_suppressPassFallback = false;
+				}
+				else
+				{
+					_pass = "";
+					_suppressPassFallback = true;
+					credentialsCleared = true;
+				}
+			}
+			else
+			{
+				if( hasUser )
+				{
+					_user = username;
+					_suppressUserFallback = false;
+				}
+				if( hasPass )
+				{
+					_pass = password;
+					_suppressPassFallback = false;
+				}
+				else if( userChanged )
+				{
+					_pass = "";
+					_suppressPassFallback = true;
+					credentialsCleared = true;
+				}
+			}
 		}
+
+		return new CredentialChangeOutcome( credentialsCleared, dedicatedTargetChanged );
 	}
 }
 

@@ -49,10 +49,17 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	private readonly EntryDetailTabController _detailController;
 	private readonly EntryPreviewController _previewController;
 	private readonly FileManagerPdmCommandHandler _commandHandler;
+	private readonly MutationEpoch _entriesApplyEpoch = new();
+	private readonly MutationEpoch _flatSyncEpoch = new();
+	private readonly MutationEpoch _changesSyncEpoch = new();
+	private readonly SuppressionCounter _liveBatchSuppression;
 
 	private CancellationTokenSource? _treeLoadCancellation;
 	private CancellationTokenSource? _sortCancellation;
+	private CancellationTokenSource? _entriesApplyCts;
 	private CancellationTokenSource? _flatSyncCancellation;
+	private CancellationTokenSource? _changesSyncCts;
+	private List<EntryRow> _canonicalEntries = [];
 	private TaskCompletionSource _treeLoadedTcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
 	private TaskCompletionSource _listLoadedTcs = new( TaskCreationOptions.RunContinuationsAsynchronously );
 	private IReadOnlyList<string> _selectionToRestore;
@@ -119,6 +126,8 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			setPreview: v => Preview = v,
 			setIsPreviewLoading: v => IsPreviewLoading = v );
 
+		_liveBatchSuppression = new SuppressionCounter( applying => LiveBatchApplying?.Invoke( applying ) );
+
 		_watcherCoordinator = new FileWatcherCoordinator(
 			state,
 			entryList,
@@ -132,9 +141,11 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			getSelectedDirectory: () => SelectedDirectory,
 			getShowInactive: () => ShowInactive,
 			getEntriesLoadGeneration: () => Volatile.Read( ref _entriesLoadGeneration ),
-			getEntriesSnapshot: () => [ .. Entries ],
+			getCanonicalEntriesSnapshot: GetCanonicalEntriesSnapshot,
 			replaceEntries: rows =>
 			{
+				CancelEntriesApplyAndFlat();
+				_canonicalEntries = [ .. rows ];
 				Entries.ReplaceAll( rows );
 				if( !IsGroupingEnabled )
 					FlatEntries.ReplaceAll( rows );
@@ -144,7 +155,13 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			requestRefresh: Refresh,
 			onTreeChanged: root => TreeLoaded?.Invoke( root ) ?? Task.CompletedTask,
 			onFolderChanged: ( folder, kind ) => FolderChanged?.Invoke( folder, kind ),
-			onLiveBatchApplying: applying => LiveBatchApplying?.Invoke( applying ),
+			onLiveBatchApplying: applying =>
+			{
+				if( applying )
+					_liveBatchSuppression.Begin();
+				else
+					_liveBatchSuppression.End();
+			},
 			onRowsReplaced: replacements => RowsReplaced?.Invoke( replacements ),
 			onGroupingChanged: () => GroupingChanged?.Invoke() );
 
@@ -194,6 +211,41 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 	/// <summary>"Show in Dependency Graph": the files are in <see cref="FileManagerState.PendingGraphRoots"/>; the view opens the graph page.</summary>
 	public event Action? GraphRequested;
 	public event Action<IReadOnlyDictionary<EntryRow, EntryRow?>>? RowsReplaced;
+
+	internal int CanonicalEntriesCount => _canonicalEntries.Count;
+	internal List<EntryRow> GetCanonicalEntriesSnapshot() => [ .. _canonicalEntries ];
+
+	private void CancelEntriesApplyAndFlat()
+	{
+		_entriesApplyEpoch.Advance();
+		CtsHelper.CancelAndDispose( ref _entriesApplyCts );
+		_flatSyncEpoch.Advance();
+		CtsHelper.CancelAndDispose( ref _flatSyncCancellation );
+	}
+
+	private static CancellationTokenSource? TryCreateLinked( CancellationTokenSource first, CancellationTokenSource second )
+	{
+		try
+		{
+			return CancellationTokenSource.CreateLinkedTokenSource( first.Token, second.Token );
+		}
+		catch( ObjectDisposedException )
+		{
+			return null;
+		}
+	}
+
+	private static CancellationTokenSource? TryCreateLinked( CancellationTokenSource first, CancellationToken second )
+	{
+		try
+		{
+			return CancellationTokenSource.CreateLinkedTokenSource( first.Token, second );
+		}
+		catch( ObjectDisposedException )
+		{
+			return null;
+		}
+	}
 
 	public bool IsDisposed { get; private set; }
 	internal bool IsClearingDetails => _detailController.IsClearingDetails;
@@ -584,7 +636,9 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		_listLoadedTcs.TrySetCanceled();
 		CtsHelper.CancelAndDispose( ref _treeLoadCancellation );
 		CtsHelper.CancelAndDispose( ref _sortCancellation );
+		CtsHelper.CancelAndDispose( ref _entriesApplyCts );
 		CtsHelper.CancelAndDispose( ref _flatSyncCancellation );
+		CtsHelper.CancelAndDispose( ref _changesSyncCts );
 		_detailController.Dispose();
 		_previewController.Dispose();
 		_watcherCoordinator.Dispose();
@@ -721,6 +775,10 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			return;
 		IsListLoaded = false;
 		CtsHelper.CancelAndDispose( ref _sortCancellation );
+		CancelEntriesApplyAndFlat();
+		_changesSyncEpoch.Advance();
+		CtsHelper.CancelAndDispose( ref _changesSyncCts );
+		_changesListsPopulated = false;
 		int generation = Interlocked.Increment( ref _entriesLoadGeneration );
 		_watcherCoordinator.ClearPendingDuringLoad();
 		CancellationTokenSource? linked = CtsHelper.TryLink( token, _pageCancellation );
@@ -746,7 +804,11 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			await WaitForTreeLoadedAsync( token );
 			if( SelectedDirectory is not { } directory )
 			{
+				CancelEntriesApplyAndFlat();
+				_canonicalEntries = [];
 				Entries.ClearIfNonEmpty();
+				if( !IsGroupingEnabled )
+					FlatEntries.ClearIfNonEmpty();
 				SelectedEntries = [];
 				ClearDetails();
 				Preview = null;
@@ -759,7 +821,11 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			bool includeDeleted = ShowInactive;
 			if( !_state.TryGetEntries( directory.TreePath, includeDeleted, out EntryListResult? result ) )
 			{
+				CancelEntriesApplyAndFlat();
+				_canonicalEntries = [];
 				Entries.ClearIfNonEmpty();
+				if( !IsGroupingEnabled )
+					FlatEntries.ClearIfNonEmpty();
 				EntriesLoadingStatus = $"Fetching {directory.Name}…";
 				IsEntriesProgressIndeterminate = true;
 				IsEmptyDirectory = false;
@@ -790,12 +856,28 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			if( IsDisposed || generation != Volatile.Read( ref _entriesLoadGeneration ) )
 				return;
 
-			// F9: seed viewport first, then append remaining entries in yielded 25-row slices
-			await ApplyEntriesSlicedAsync( prepared.Rows, generation, token );
-			if( IsDisposed || token.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) )
+			// F9: seed viewport first, then append remaining entries in yielded 2-row slices
+			long applyEpoch = _entriesApplyEpoch.Advance();
+			CancellationTokenSource applyCts = CtsHelper.Replace( ref _entriesApplyCts );
+			long flatEpoch = _flatSyncEpoch.Advance();
+			CtsHelper.CancelAndDispose( ref _flatSyncCancellation );
+			CancellationTokenSource? applyLinked = TryCreateLinked( applyCts, token );
+			if( applyLinked is null )
 				return;
+			_canonicalEntries = prepared.Rows;
+			using( applyLinked )
+			{
+				await ApplyEntriesSlicedAsync( prepared.Rows, generation, applyEpoch, flatEpoch, applyLinked.Token );
+			}
+			if( IsDisposed
+				|| token.IsCancellationRequested
+				|| generation != Volatile.Read( ref _entriesLoadGeneration )
+				|| !_entriesApplyEpoch.IsCurrent( applyEpoch ) )
+			{
+				return;
+			}
 
-			IsEmptyDirectory = Entries.Count == 0;
+			IsEmptyDirectory = _canonicalEntries.Count == 0;
 			ApplyEntryHeaderLabelsOnly( result, prepared.LocalPending.Count, prepared.RemotePending.Count, prepared.ModifiedCount );
 			GroupingChanged?.Invoke();
 
@@ -804,12 +886,12 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			_pendingChangesGeneration = generation;
 			if( IsChangesTabSelected )
 			{
-				await ApplyChangesListsSlicedAsync( prepared.LocalPending, prepared.RemotePending, generation, token );
-				if( !IsDisposed && !token.IsCancellationRequested && generation == Volatile.Read( ref _entriesLoadGeneration ) )
-					_changesListsPopulated = true;
+				await StartChangesListsSlicedAsync( prepared.LocalPending, prepared.RemotePending, generation, token );
 			}
 			else
 			{
+				_changesSyncEpoch.Advance();
+				CtsHelper.CancelAndDispose( ref _changesSyncCts );
 				_changesListsPopulated = false;
 				LocalChanges.ClearIfNonEmpty();
 				RemoteChanges.ClearIfNonEmpty();
@@ -833,7 +915,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 				bool currentGeneration = generation == Volatile.Read( ref _entriesLoadGeneration );
 				if( currentGeneration )
 					IsEntriesLoading = false;
-				if( !linked.IsCancellationRequested )
+				if( currentGeneration && !linked.IsCancellationRequested )
 				{
 					IsListLoaded = true;
 					_watcherCoordinator.ReplayPendingDuringLoadIfAny();
@@ -855,43 +937,73 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		int generation = _pendingChangesGeneration;
 		if( local is null || remote is null || generation != Volatile.Read( ref _entriesLoadGeneration ) )
 			return;
+		await StartChangesListsSlicedAsync( local, remote, generation, _pageCancellation.Token );
+	}
+
+	private async Task StartChangesListsSlicedAsync(
+		List<EntryRow> localPending,
+		List<EntryRow> remotePending,
+		int generation,
+		CancellationToken outerToken )
+	{
+		long changesEpoch = _changesSyncEpoch.Advance();
+		CancellationTokenSource changesCts = CtsHelper.Replace( ref _changesSyncCts );
+		CancellationTokenSource? linked = TryCreateLinked( changesCts, outerToken );
+		if( linked is null )
+			return;
+		_changesListsPopulated = false;
+		using CancellationTokenSource linkedGuard = linked;
+		CancellationToken token = linked.Token;
 		try
 		{
-			await ApplyChangesListsSlicedAsync( local, remote, generation, _pageCancellation.Token );
-			if( !IsDisposed && generation == Volatile.Read( ref _entriesLoadGeneration ) )
+			await ApplyChangesListsSlicedAsync( localPending, remotePending, generation, changesEpoch, token );
+			if( !IsDisposed
+				&& !token.IsCancellationRequested
+				&& generation == Volatile.Read( ref _entriesLoadGeneration )
+				&& _changesSyncEpoch.IsCurrent( changesEpoch ) )
+			{
 				_changesListsPopulated = true;
+			}
 		}
 		catch( OperationCanceledException ) { }
 		catch( ObjectDisposedException ) { }
 	}
 
-	private async Task ApplyEntriesSlicedAsync( List<EntryRow> rows, int generation, CancellationToken token )
+	private async Task ApplyEntriesSlicedAsync(
+		List<EntryRow> rows,
+		int generation,
+		long applyEpoch,
+		long flatEpoch,
+		CancellationToken token )
 	{
-		CtsHelper.CancelAndDispose( ref _flatSyncCancellation );
-		bool syncFlat = !IsGroupingEnabled;
-		if( !syncFlat )
+		bool syncFlat = !IsGroupingEnabled && _flatSyncEpoch.IsCurrent( flatEpoch );
+		if( IsGroupingEnabled && _flatSyncEpoch.IsCurrent( flatEpoch ) )
 			FlatEntries.ClearIfNonEmpty();
 
 		if( rows.Count <= EntryInitialSeedCount )
 		{
+			if( IsDisposed || generation != Volatile.Read( ref _entriesLoadGeneration ) || !_entriesApplyEpoch.IsCurrent( applyEpoch ) )
+				return;
 			Entries.ReplaceAll( rows );
-			if( syncFlat )
+			if( !IsGroupingEnabled && _flatSyncEpoch.IsCurrent( flatEpoch ) )
 				FlatEntries.ReplaceAll( rows );
 			return;
 		}
 
+		if( IsDisposed || generation != Volatile.Read( ref _entriesLoadGeneration ) || !_entriesApplyEpoch.IsCurrent( applyEpoch ) )
+			return;
 		List<EntryRow> seed = rows.GetRange( 0, EntryInitialSeedCount );
 		Entries.ReplaceAll( seed );
-		if( syncFlat )
+		if( syncFlat && _flatSyncEpoch.IsCurrent( flatEpoch ) )
 			FlatEntries.ReplaceAll( seed );
 		await UiDispatcher.YieldSliceAsync( token );
 		for( int offset = EntryInitialSeedCount; offset < rows.Count; )
 		{
 			token.ThrowIfCancellationRequested();
-			if( IsDisposed || generation != Volatile.Read( ref _entriesLoadGeneration ) )
+			if( IsDisposed || generation != Volatile.Read( ref _entriesLoadGeneration ) || !_entriesApplyEpoch.IsCurrent( applyEpoch ) )
 				return;
-			syncFlat = !IsGroupingEnabled;
-			if( !syncFlat )
+			bool writeFlat = !IsGroupingEnabled && _flatSyncEpoch.IsCurrent( flatEpoch );
+			if( IsGroupingEnabled && _flatSyncEpoch.IsCurrent( flatEpoch ) )
 				FlatEntries.ClearIfNonEmpty();
 			Stopwatch sw = Stopwatch.StartNew();
 			int added = 0;
@@ -899,7 +1011,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			{
 				EntryRow row = rows[ offset++ ];
 				Entries.Add( row );
-				if( syncFlat )
+				if( writeFlat )
 					FlatEntries.Add( row );
 				added++;
 				if( sw.ElapsedMilliseconds >= EntrySliceBudgetMs )
@@ -912,37 +1024,45 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 
 	public void ClearFlatEntries()
 	{
+		_flatSyncEpoch.Advance();
 		CtsHelper.CancelAndDispose( ref _flatSyncCancellation );
 		FlatEntries.ClearIfNonEmpty();
 	}
 
-	public async Task SyncFlatEntriesSlicedAsync()
+	public Task SyncFlatEntriesSlicedAsync() => SyncFlatEntriesSlicedCoreAsync();
+
+	internal async Task<bool> SyncFlatEntriesSlicedCoreAsync()
 	{
 		if( IsDisposed || IsGroupingEnabled )
-			return;
+			return false;
+		long flatEpoch = _flatSyncEpoch.Advance();
 		CancellationTokenSource opCts = CtsHelper.Replace( ref _flatSyncCancellation );
-		CancellationTokenSource? linked = CtsHelper.TryLink( opCts.Token, _pageCancellation );
+		CancellationTokenSource? linked = TryCreateLinked( opCts, _pageCancellation );
 		if( linked is null )
-			return;
+			return false;
 		using CancellationTokenSource linkedGuard = linked;
 		CancellationToken token = linked.Token;
 
-		List<EntryRow> snapshot = [ .. Entries ];
+		List<EntryRow> snapshot = [ .. _canonicalEntries ];
 		try
 		{
 			if( snapshot.Count <= EntryInitialSeedCount )
 			{
+				if( IsDisposed || IsGroupingEnabled || !_flatSyncEpoch.IsCurrent( flatEpoch ) )
+					return false;
 				FlatEntries.ReplaceAll( snapshot );
-				return;
+				return true;
 			}
 
+			if( IsDisposed || IsGroupingEnabled || !_flatSyncEpoch.IsCurrent( flatEpoch ) )
+				return false;
 			FlatEntries.ReplaceAll( snapshot.GetRange( 0, EntryInitialSeedCount ) );
 			await UiDispatcher.YieldSliceAsync( token );
 			for( int offset = EntryInitialSeedCount; offset < snapshot.Count; )
 			{
 				token.ThrowIfCancellationRequested();
-				if( IsDisposed || IsGroupingEnabled )
-					return;
+				if( IsDisposed || IsGroupingEnabled || !_flatSyncEpoch.IsCurrent( flatEpoch ) )
+					return false;
 				Stopwatch sw = Stopwatch.StartNew();
 				int added = 0;
 				while( offset < snapshot.Count && added < EntrySliceSize )
@@ -955,31 +1075,38 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 				if( offset < snapshot.Count )
 					await UiDispatcher.YieldSliceAsync( token );
 			}
+			return !IsDisposed && !IsGroupingEnabled && _flatSyncEpoch.IsCurrent( flatEpoch );
 		}
-		catch( OperationCanceledException ) { }
-		catch( ObjectDisposedException ) { }
+		catch( OperationCanceledException ) { return false; }
+		catch( ObjectDisposedException ) { return false; }
 	}
 
 	private async Task ApplyChangesListsSlicedAsync(
 		List<EntryRow> localPending,
 		List<EntryRow> remotePending,
 		int generation,
+		long changesEpoch,
 		CancellationToken token )
 	{
 		if( localPending.Count > 0 || remotePending.Count > 0 )
 			await UiDispatcher.YieldSliceAsync( token );
-		await ApplySingleCollectionSlicedAsync( LocalChanges, localPending, generation, token );
-		if( IsDisposed || token.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) )
+		if( IsDisposed || token.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) || !_changesSyncEpoch.IsCurrent( changesEpoch ) )
 			return;
-		await ApplySingleCollectionSlicedAsync( RemoteChanges, remotePending, generation, token );
+		await ApplySingleCollectionSlicedAsync( LocalChanges, localPending, generation, changesEpoch, token );
+		if( IsDisposed || token.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) || !_changesSyncEpoch.IsCurrent( changesEpoch ) )
+			return;
+		await ApplySingleCollectionSlicedAsync( RemoteChanges, remotePending, generation, changesEpoch, token );
 	}
 
 	private async Task ApplySingleCollectionSlicedAsync(
 		RangeObservableCollection<EntryRow> target,
 		List<EntryRow> source,
 		int generation,
+		long changesEpoch,
 		CancellationToken token )
 	{
+		if( IsDisposed || token.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) || !_changesSyncEpoch.IsCurrent( changesEpoch ) )
+			return;
 		if( source.Count <= EntrySliceSize )
 		{
 			target.ReplaceAll( source );
@@ -991,7 +1118,7 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		for( int offset = EntrySliceSize; offset < source.Count; )
 		{
 			token.ThrowIfCancellationRequested();
-			if( IsDisposed || generation != Volatile.Read( ref _entriesLoadGeneration ) )
+			if( IsDisposed || generation != Volatile.Read( ref _entriesLoadGeneration ) || !_changesSyncEpoch.IsCurrent( changesEpoch ) )
 				return;
 			Stopwatch sw = Stopwatch.StartNew();
 			int added = 0;
@@ -1029,6 +1156,8 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 		List<EntryRow> remotePending,
 		int modifiedCount )
 	{
+		_changesSyncEpoch.Advance();
+		CtsHelper.CancelAndDispose( ref _changesSyncCts );
 		ApplyEntryHeaderLabelsOnly( result, localPending.Count, remotePending.Count, modifiedCount );
 		_pendingLocalChanges = localPending;
 		_pendingRemoteChanges = remotePending;
@@ -1099,37 +1228,55 @@ public sealed partial class HackFileManagerViewModel : OperationViewModel, IDisp
 			return;
 
 		_state.Sort = (fieldName!, descending);
+		if( !IsListLoaded )
+			return;
+
 		CancellationTokenSource nextSort = CtsHelper.Replace( ref _sortCancellation );
-		CancellationTokenSource? linked = CtsHelper.TryLink( nextSort.Token, _pageCancellation );
+		CancellationTokenSource? linked = TryCreateLinked( nextSort, _pageCancellation );
 		if( linked is null )
 			return;
 		using CancellationTokenSource linkedGuard = linked;
 		CancellationToken token = linked.Token;
 
 		int generation = Volatile.Read( ref _entriesLoadGeneration );
-		List<EntryRow> snapshot = [ .. Entries ];
+		long snapshotApplyEpoch = _entriesApplyEpoch.Current;
+		List<EntryRow> snapshot = [ .. _canonicalEntries ];
 		try
 		{
 			List<EntryRow> sorted = await Task.Run( () => EntryListPresentationLogic.SortRows( snapshot, key, descending ), token );
-			if( IsDisposed || token.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) )
+			if( IsDisposed
+				|| token.IsCancellationRequested
+				|| generation != Volatile.Read( ref _entriesLoadGeneration )
+				|| !_entriesApplyEpoch.IsCurrent( snapshotApplyEpoch ) )
+			{
 				return;
+			}
 
-			LiveBatchApplying?.Invoke( true );
-			try
+			using IDisposable suppression = _liveBatchSuppression.Enter();
+			long applyEpoch = _entriesApplyEpoch.Advance();
+			CancellationTokenSource applyCts = CtsHelper.Replace( ref _entriesApplyCts );
+			long flatEpoch = _flatSyncEpoch.Advance();
+			CtsHelper.CancelAndDispose( ref _flatSyncCancellation );
+			CancellationTokenSource? applyLinked = TryCreateLinked( applyCts, token );
+			if( applyLinked is null )
+				return;
+			_canonicalEntries = sorted;
+			using( applyLinked )
 			{
-				await ApplyEntriesSlicedAsync( sorted, generation, token );
-				if( IsDisposed || token.IsCancellationRequested || generation != Volatile.Read( ref _entriesLoadGeneration ) )
-					return;
-				if( SelectedEntries.Count > 0 )
-					RowsReplaced?.Invoke( new Dictionary<EntryRow, EntryRow?>() );
-				// F9: avoid redundant SetSelectionBatch + RestoreSortArrow cascade when flat mode is active
-				if( IsGroupingEnabled )
-					GroupingChanged?.Invoke();
+				await ApplyEntriesSlicedAsync( sorted, generation, applyEpoch, flatEpoch, applyLinked.Token );
 			}
-			finally
+			if( IsDisposed
+				|| token.IsCancellationRequested
+				|| generation != Volatile.Read( ref _entriesLoadGeneration )
+				|| !_entriesApplyEpoch.IsCurrent( applyEpoch ) )
 			{
-				LiveBatchApplying?.Invoke( false );
+				return;
 			}
+			if( SelectedEntries.Count > 0 )
+				RowsReplaced?.Invoke( new Dictionary<EntryRow, EntryRow?>() );
+			// F9: avoid redundant SetSelectionBatch + RestoreSortArrow cascade when flat mode is active
+			if( IsGroupingEnabled )
+				GroupingChanged?.Invoke();
 		}
 		catch( OperationCanceledException ) { }
 		catch( ObjectDisposedException ) { }

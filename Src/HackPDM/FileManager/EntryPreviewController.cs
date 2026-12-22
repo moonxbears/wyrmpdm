@@ -60,7 +60,13 @@ internal sealed class EntryPreviewController(
 			string? localPath = null;
 			if( image is not { Length: > 0 } )
 			{
-				localPath = await Task.Run( () => entry.LocalFile is { Exists: true } local ? local.FullName : null, token );
+				localPath = await Task.Run( () =>
+					entry.LocalFile is { FullName: { Length: > 0 } full } local
+						&& PwaPaths.IsInside( full )
+						&& !PwaPaths.IsReparsePointOrSymlink( full )
+						&& local.Exists
+						? full
+						: null, token );
 				token.ThrowIfCancellationRequested();
 				if( localPath is not null )
 				{
@@ -125,7 +131,10 @@ internal sealed class EntryPreviewController(
 			token.ThrowIfCancellationRequested();
 			if( bytes is not { Length: > 0 }
 				&& !string.IsNullOrEmpty( localPath )
-				&& await Task.Run( () => File.Exists( localPath ), token ) )
+				&& await Task.Run( () =>
+					PwaPaths.IsInside( localPath )
+					&& !PwaPaths.IsReparsePointOrSymlink( localPath )
+					&& File.Exists( localPath ), token ) )
 			{
 				bytes = await details.GetLocalPreviewImageAsync( localPath, token );
 			}

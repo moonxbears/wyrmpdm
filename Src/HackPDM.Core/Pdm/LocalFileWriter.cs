@@ -73,7 +73,7 @@ public static class FileOps
 
 	public static void ClearReadOnlyIfPresent( string path )
 	{
-		if( string.IsNullOrEmpty( path ) || !Path.Exists( path ) )
+		if( string.IsNullOrEmpty( path ) || !Path.Exists( path ) || PwaPaths.IsReparsePointOrSymlink( path ) )
 			return;
 		try
 		{
@@ -142,7 +142,8 @@ public static class LocalFileWriter
 			}
 			string target = Path.GetFullPath( rawTarget );
 			Directory.CreateDirectory( Path.GetDirectoryName( target )! );
-			FileOps.ClearReadOnlyIfPresent( target );
+			if( !PwaPaths.IsReparsePointOrSymlink( target ) )
+				FileOps.ClearReadOnlyIfPresent( target );
 			FileOps.WriteAtomic( target, file.FileContents );
 
 			file.FullPath = target;
@@ -220,7 +221,8 @@ public static class LocalFileWriter
 			try
 			{
 				Directory.CreateDirectory( Path.GetDirectoryName( targetPath )! );
-				FileOps.ClearReadOnlyIfPresent( targetPath );
+				if( !PwaPaths.IsReparsePointOrSymlink( targetPath ) )
+					FileOps.ClearReadOnlyIfPresent( targetPath );
 				File.Move( sourcePath, targetPath, overwrite: true );
 				FinalizePlacement( file, targetPath );
 				return true;
@@ -244,7 +246,8 @@ public static class LocalFileWriter
 			{
 				token.ThrowIfCancellationRequested();
 				Directory.CreateDirectory( Path.GetDirectoryName( targetPath )! );
-				FileOps.ClearReadOnlyIfPresent( targetPath );
+				if( !PwaPaths.IsReparsePointOrSymlink( targetPath ) )
+					FileOps.ClearReadOnlyIfPresent( targetPath );
 			}, token ).ConfigureAwait( false );
 
 			if( !await WriteBytesAtomicAsync( targetPath, bytes, token ).ConfigureAwait( false ) )

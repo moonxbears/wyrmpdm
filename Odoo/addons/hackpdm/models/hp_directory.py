@@ -1,5 +1,5 @@
 from odoo import models, fields, api
-from odoo.exceptions import UserError
+from odoo.exceptions import AccessError, UserError
 import logging
 
 from . import hp_guard
@@ -107,6 +107,9 @@ class hp_directory(models.Model):
     @api.model_create_multi
     def create(self, vals_list):
         is_admin = hp_guard.is_pdm_admin(self.env)
+        if not is_admin:
+            self._reject_default_context(("commit_id",))
+            self._reject_default_context(("deleted",), truthy_only=True)
         for vals in vals_list:
             if not isinstance(vals, dict):
                 raise UserError("Directory payload must be a dictionary.")
@@ -116,10 +119,19 @@ class hp_directory(models.Model):
                 if "parent_id" in vals and vals["parent_id"] not in (False, None):
                     self._validate_parent_id(vals["parent_id"], required=False)
             else:
+                if "commit_id" in vals:
+                    raise AccessError("Non-administrators cannot set commit_id on a directory.")
                 self._validate_parent_id(vals.get("parent_id"), required=True)
                 if vals.get("deleted"):
                     raise UserError("Directories cannot be created already deleted.")
-        return super().create(vals_list)
+        records = super().create(vals_list)
+        if not is_admin:
+            for rec in records:
+                if rec.commit_id or rec.deleted:
+                    raise AccessError(
+                        "Non-administrators cannot create directories with commit_id or deleted set."
+                    )
+        return records
 
     def write(self, vals):
         is_admin = hp_guard.is_pdm_admin(self.env)
